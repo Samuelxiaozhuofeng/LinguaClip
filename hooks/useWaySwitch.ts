@@ -4,6 +4,7 @@ import type { PanelChoice } from '../components/CustomPanel';
 import { Stamp } from '../components/ui';
 import * as VideoStorage from '../utils/videoStorage';
 import { isAudioRecord } from '../utils/desktop';
+import { isTextOnly } from '../utils/mediaKind';
 import { t } from '../utils/i18n';
 import { buildSections, sectionLengthOf } from '../utils/sections';
 export { sectionLengthOf };
@@ -56,7 +57,7 @@ export function useWaySwitch(params: UseWaySwitchParams) {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const saySwitched = useCallback((way: StudyWay, rec: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'>, sec: number) => {
+  const saySwitched = useCallback((way: StudyWay, rec: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>, sec: number) => {
     const label =
       way === 'read' ? t('way.read')
       : way === 'watch' ? t(hasListen && isAudioRecord(rec) ? 'way.listen' : 'way.watch')
@@ -88,6 +89,7 @@ export function useWaySwitch(params: UseWaySwitchParams) {
     const latest = await VideoStorage.getVideoRecord(fromRecord.id);
     if (launchRef.current !== token) return;
     const fresh: VideoRecord = latest ? { ...latest, videoPath: latest.videoPath ?? fromRecord.videoPath } : fromRecord;
+    if (isTextOnly(fresh) && targetWay !== 'read') return;
 
     let targetLm: LearningMode;
     let targetChoice: PanelChoice;

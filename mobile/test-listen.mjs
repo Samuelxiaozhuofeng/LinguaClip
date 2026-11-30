@@ -15,6 +15,10 @@ await build({
       "export * from './mobile/listenBoundaries';",
       "export { isMissedLineCard, missedLineIdsFromCards, canRemoveUnmarkedCard, planUnmarkCard, planSummaryRemoveCard, lineRefOf } from './mobile/listenMissed';",
       "export { newCard, schedule } from './utils/review';",
+      "export { SPEEDS as LISTEN_SPEEDS, readListenSpeed, writeListenSpeed } from './mobile/useListen';",
+      "export { READER_SPEEDS, readReaderSpeed, writeReaderSpeed } from './mobile/reader/useReaderPlayer';",
+      "export { readLinePlayerSpeed, writeLinePlayerSpeed } from './mobile/ways/useLinePlayer';",
+      "export { getWatchPrefs, saveWatchPrefs } from './utils/storage';",
     ].join('\n'),
     resolveDir: '.',
     loader: 'ts',
@@ -24,6 +28,16 @@ await build({
   platform: 'node',
   outfile: out,
   logLevel: 'error',
+  plugins: [{
+    name: 'stub-react',
+    setup(b) {
+      b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        loader: 'js',
+        contents: 'export default { createElement: () => null }; export const createElement = () => null, useCallback = f => f, useEffect = () => {}, useMemo = f => f(), useRef = v => ({ current: v }), useState = v => [typeof v === "function" ? v() : v, () => {}], useSyncExternalStore = (_s, g) => g();',
+      }));
+    },
+  }],
 });
 
 const {
@@ -42,6 +56,16 @@ const {
   lineRefOf,
   newCard,
   schedule,
+  LISTEN_SPEEDS,
+  readListenSpeed,
+  writeListenSpeed,
+  READER_SPEEDS,
+  readReaderSpeed,
+  writeReaderSpeed,
+  readLinePlayerSpeed,
+  writeLinePlayerSpeed,
+  getWatchPrefs,
+  saveWatchPrefs,
 } = await import(out);
 
 const lines = [
@@ -270,5 +294,78 @@ assert.deepEqual(ref, {
   start: 2.2,
   end: 4.5,
 });
+
+// 9. Speed persistence across mobile Listen (0.75-1.5x), Reader (0.75-2x), and LinePlayer (0.75/1x)
+{
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+
+  assert.deepEqual(LISTEN_SPEEDS, [0.75, 0.9, 1, 1.25, 1.5]);
+  assert.deepEqual(READER_SPEEDS, [0.75, 0.9, 1, 1.25, 1.5, 2]);
+
+  // Missing legacy keys fall back to 1x
+  assert.equal(readListenSpeed(), 1);
+  assert.equal(readReaderSpeed(), 1);
+  assert.equal(readLinePlayerSpeed(), 1);
+
+  // Save & read back (including new 1.5x in Listen and 2x in Reader)
+  assert.equal(writeListenSpeed(1.5), 1.5);
+  assert.equal(store.get('linguaclip_speed_listen'), '1.5');
+  assert.equal(readListenSpeed(), 1.5);
+
+  assert.equal(writeReaderSpeed(2), 2);
+  assert.equal(store.get('linguaclip_speed_watch'), '2');
+  assert.equal(readReaderSpeed(), 2);
+  assert.equal(readListenSpeed(), 1.5, 'reader speed does not overwrite listen speed');
+
+  assert.equal(writeLinePlayerSpeed(0.75), 0.75);
+  assert.equal(store.get('linguaclip_speed_dictation'), '0.75');
+  assert.equal(readLinePlayerSpeed(), 0.75);
+
+  // Invalid values & unsupported cross-device speeds safely fall back to 1x
+  for (const bad of ['', 'fast', 'NaN', '0', '-1', '3', '2']) {
+    store.set('linguaclip_speed_listen', bad);
+    assert.equal(readListenSpeed(), 1, `listen invalid/unsupported "${bad}" falls back to 1x`);
+  }
+  for (const bad of ['', 'fast', '0.5', '3']) {
+    store.set('linguaclip_speed_watch', bad);
+    assert.equal(readReaderSpeed(), 1, `reader invalid "${bad}" falls back to 1x`);
+  }
+  for (const bad of ['', 'fast', '0.5', '1.25', '1.5', '2']) {
+    store.set('linguaclip_speed_dictation', bad);
+    assert.equal(readLinePlayerSpeed(), 1, `line player non-0.75 "${bad}" falls back to 1x`);
+  }
+  // Blur offers 1.25×, so it restores it; dictation's two-step toggle still does not.
+  store.set('linguaclip_speed_dictation', '1.25');
+  assert.equal(readLinePlayerSpeed([1, 0.75, 1.25]), 1.25);
+  assert.equal(readLinePlayerSpeed(), 1);
+
+  // getWatchPrefs / saveWatchPrefs whitelist round-trip stays intact alongside speed keys
+  saveWatchPrefs({ listenSubs: 'show', listenThrough: true, listenTries: 4, kana: false, phraseMarks: true });
+  writeListenSpeed(1.25);
+  saveWatchPrefs({ listenThrough: false });
+  const prefs = getWatchPrefs();
+  assert.equal(prefs.listenSubs, 'show');
+  assert.equal(prefs.listenThrough, false);
+  assert.equal(prefs.listenTries, 4);
+  assert.equal(prefs.kana, false);
+  assert.equal(prefs.phraseMarks, true);
+  assert.equal(readListenSpeed(), 1.25);
+
+  // localStorage errors fall back safely without throwing
+  globalThis.localStorage = {
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('denied'); },
+    removeItem: () => { throw new Error('denied'); },
+  };
+  assert.equal(readListenSpeed(), 1);
+  assert.equal(readReaderSpeed(), 1);
+  assert.equal(readLinePlayerSpeed(), 1);
+  assert.equal(writeListenSpeed(1.5), 1.5);
+}
 
 console.log('mobile listen ok');

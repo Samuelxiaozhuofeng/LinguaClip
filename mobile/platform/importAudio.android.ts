@@ -10,6 +10,7 @@ import {
   startAndroidEpisodeImport,
   subscribeAndroidImports,
 } from './importAndroid';
+import { takeDeleteKeepClips } from '../pendingDelete';
 import { deleteAndroidRecord } from './deleteAndroid';
 
 export type { PodcastImport };
@@ -39,9 +40,11 @@ export function markInterrupted(): Promise<void> {
   return markAndroidInterrupted();
 }
 
-export async function deleteRecord(id: string): Promise<void> {
+export async function deleteRecord(id: string, keepCards?: boolean): Promise<void> {
+  const effectiveKeep = keepCards ?? takeDeleteKeepClips(id);
   await deleteAndroidRecord(id, {
     stopJob: jobId => cancelAndroidImport(jobId, true),
+    keepCards: effectiveKeep,
   });
   notifyAndroidImports();
 }

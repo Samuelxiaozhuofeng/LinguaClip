@@ -1,18 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Film, Headphones, Plus, Youtube } from 'lucide-react';
+import { BookMarked, BookOpen, ChevronDown, Film, Headphones, Plus, Sparkles, Youtube } from 'lucide-react';
+import { epubSupported } from '../utils/desktop';
 import { useT } from '../utils/i18n';
+import { requestAddArticle } from '../utils/importArticle';
+import { requestImportEpub } from '../utils/importEpub';
+import { getStoryStudio } from '../utils/storage';
 import { openYouTube, useYouTubeEntry } from '../utils/youtube';
 import { dialog } from './Dialog';
+import StoryStudioModal from './StoryStudioModal';
 
-// Top-bar single "+ Add ▾" entry on the Learn page: local files, optional YouTube window,
-// and optional Podcast picker (Pro). Closes on item click, outside click, or Esc.
+// Top-bar single "+ Add ▾" entry on the Learn page: local files, articles/web pages,
+// EPUB e-books (Desktop/Android), optional YouTube window, and optional Podcast picker (Pro).
 const AddMenu: React.FC<{
   onAddLocal: () => void;
   onAddPodcast?: () => void;
-}> = ({ onAddLocal, onAddPodcast }) => {
+  onAddArticle?: () => void;
+  onAddEpub?: () => void;
+}> = ({ onAddLocal, onAddPodcast, onAddArticle, onAddEpub }) => {
   const t = useT();
   const ytOn = useYouTubeEntry();
+  const storyOn = getStoryStudio();
   const [open, setOpen] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -67,6 +76,32 @@ const AddMenu: React.FC<{
               <span className="text-xs text-mute leading-snug">{t('home.addLocalSub')}</span>
             </span>
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={run(onAddArticle ?? requestAddArticle)}
+            className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left hover:bg-shade transition-colors"
+          >
+            <BookOpen size={16} className="shrink-0 text-mute" />
+            <span className="min-w-0 flex flex-col">
+              <span className="text-sm text-ink leading-snug">{t('home.addArticleMenu')}</span>
+              <span className="text-xs text-mute leading-snug">{t('home.addArticleSub')}</span>
+            </span>
+          </button>
+          {epubSupported() && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={run(onAddEpub ?? requestImportEpub)}
+              className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left hover:bg-shade transition-colors"
+            >
+              <BookMarked size={16} className="shrink-0 text-mute" />
+              <span className="min-w-0 flex flex-col">
+                <span className="text-sm text-ink leading-snug">{t('home.addEpubMenu')}</span>
+                <span className="text-xs text-mute leading-snug">{t('home.addEpubSub')}</span>
+              </span>
+            </button>
+          )}
           {ytOn && (
             <button
               type="button"
@@ -92,8 +127,23 @@ const AddMenu: React.FC<{
               </span>
             </button>
           )}
+          {storyOn && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={run(() => setStoryOpen(true))}
+              className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left hover:bg-shade transition-colors"
+            >
+              <Sparkles size={16} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex flex-col">
+                <span className="text-sm text-ink leading-snug">{t('home.addStoryMenu')}</span>
+                <span className="text-xs text-mute leading-snug">{t('home.addStorySub')}</span>
+              </span>
+            </button>
+          )}
         </div>
       )}
+      {storyOn && storyOpen && <StoryStudioModal onClose={() => setStoryOpen(false)} />}
     </div>
   );
 };

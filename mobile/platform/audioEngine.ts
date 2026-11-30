@@ -60,7 +60,7 @@ export interface AudioEngine {
   attachElement(el: HTMLAudioElement | null): void;
   load(opts: EngineLoadOpts): Promise<void>;
   play(): void;
-  pause(): void;
+  pause(): Promise<void>;
   seek(sec: number, autoPlay?: boolean): void;
   setRate(rate: number): void;
   setStops(stopsSec: number[]): void;
@@ -221,6 +221,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
   const onLoadedMetadata = () => {
     if (!el || disposed) return;
     ready = true;
+    el.defaultPlaybackRate = rate;
     el.playbackRate = rate;
     const dur = Number.isFinite(el.duration) ? el.duration : 0;
     if (initialStartSec > 0 && (dur <= 0 || initialStartSec < dur - 3)) {
@@ -295,6 +296,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     initialStartSec = opts.startSec;
     initialAutoPlay = opts.autoPlay;
     activeSource = opts.source;
+    el.defaultPlaybackRate = rate;
     el.playbackRate = rate;
     el.src = opts.source;
     el.load();
@@ -335,6 +337,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     pause() {
       stopGap();
       el?.pause();
+      return Promise.resolve();
     },
     seek(sec, autoPlay = false) {
       if (!el) return;
@@ -349,7 +352,10 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     },
     setRate(nextRate) {
       rate = nextRate;
-      if (el) el.playbackRate = nextRate;
+      if (el) {
+        el.defaultPlaybackRate = nextRate;
+        el.playbackRate = nextRate;
+      }
     },
     setStops(nextStops) {
       stops = [...nextStops];

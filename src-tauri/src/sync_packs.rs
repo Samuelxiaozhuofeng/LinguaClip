@@ -1,51 +1,42 @@
-// Streaming clip-pack zip upload/download, offline merge-pack zip read/write/unpack,
-// and local cache/media rekey commands for Desktop + Android sync (docs/sync.md).
+// Offline merge-pack zip/json read/write/unpack and local cache/media rekey commands
+// for Desktop + Android sync (docs/sync.md). Streaming clip-pack helpers live in sync_packs_clips.rs.
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::cache::valid_id;
 use crate::clips::safe_name;
 use crate::paths::own_dir;
+pub(crate) use crate::sync_packs_clips::{download_clip_pack_in, upload_clip_pack_in};
+use crate::sync_packs_clips::{unpack_clips_from_zip, MAX_ZIP_ENTRIES};
 use crate::sync_webdav::{
-  build_client, download_to_file_limited, gzip_compress, gzip_decompress_utf8, put_bytes_atomic,
-  valid_sha256_hex, validate_rel_path, Endpoint, WebDavConfig,
+  gzip_compress, gzip_decompress_utf8, valid_sha256_hex, WebDavConfig, MAX_VOCAB_GZ_BYTES,
 };
 
-const DEFAULT_PACK_MAX_BYTES: u64 = 10 * 1024 * 1024;
-const DEFAULT_CLIP_MAX_BYTES: u64 = 1_572_864; // 1.5 MiB
-const DOWNLOAD_PACK_MAX_BYTES: u64 = 20 * 1024 * 1024;
-const CLIP_EXTRACT_MAX_FILE: u64 = 20 * 1024 * 1024;
-const CLIP_EXTRACT_MAX_TOTAL: u64 = 32 * 1024 * 1024;
 const MERGE_SNAPSHOT_MAX: u64 = 64 * 1024 * 1024;
 const MERGE_SUB_GZ_MAX: u64 = 16 * 1024 * 1024;
 const MERGE_SUB_RAW_MAX: u64 = 32 * 1024 * 1024;
 const MERGE_SUBS_TOTAL_MAX: u64 = 256 * 1024 * 1024;
+const MERGE_VOCAB_TOTAL_MAX: u64 = 64 * 1024 * 1024;
 const MERGE_CLIP_MAX_FILE: u64 = 50 * 1024 * 1024;
 const MERGE_CLIP_MAX_TOTAL: u64 = 500 * 1024 * 1024;
-const MAX_ZIP_ENTRIES: usize = 50_000;
 const REKEY_CACHE_KINDS: [&str; 8] = [
   "words", "cloze", "breakdown", "segments", "levels", "trans", "keywords", "phrases",
 ];
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergePackContents {
   pub snapshot_json: String,
   pub subs: Vec<(String, String)>,
   pub clip_names: Vec<String>,
-}
-
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-  fn drop(&mut self) {
-    let _ = fs::remove_file(&self.0);
-  }
+  #[serde(default)]
+  pub vocab: Vec<(String, String)>,
 }
 
 fn tmp_sibling(dest: &Path) -> PathBuf {
@@ -58,179 +49,24 @@ fn io_err(e: impl std::fmt::Display) -> String {
   format!("sync:io:{e}")
 }
 
-// Writes a zip entry to `<clips_dir>/<name>.sync.part` (removing any stale .sync.part first
-// so the newly created file always carries a fresh current mtime), syncs, then renames atomically.
-fn extract_clip_entry<R: Read>(entry: &mut R, clips_dir: &Path, name: &str, max_file: u64) -> Result<u64, String> {
-  fs::create_dir_all(clips_dir).map_err(io_err)?;
-  let dest = clips_dir.join(name);
-  let part = clips_dir.join(format!("{name}.sync.part"));
-  let _ = fs::remove_file(&part);
-  let res = (|| -> Result<u64, String> {
-    let mut f = File::create(&part).map_err(io_err)?;
-    let got = std::io::copy(&mut entry.take(max_file + 1), &mut f).map_err(|e| format!("sync:corrupt:{e}"))?;
-    if got > max_file {
-      return Err("sync:corrupt:clip_too_large".into());
-    }
-    f.sync_all().map_err(io_err)?;
-    Ok(got)
-  })();
-  match res {
-    Ok(got) => {
-      fs::rename(&part, &dest).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        io_err(e)
-      })?;
-      Ok(got)
-    }
-    Err(e) => {
-      let _ = fs::remove_file(&part);
-      Err(e)
-    }
-  }
-}
-
-fn pack_clips_to_zip(own: &Path, zip_path: &Path, files: &[String], max_bytes: u64, max_file_bytes: u64) -> Result<Vec<String>, String> {
-  if let Some(parent) = zip_path.parent() {
-    fs::create_dir_all(parent).map_err(io_err)?;
-  }
-  let clips_dir = own.join("clips");
-  let (mut seen, mut selected, mut raw_total) = (HashSet::new(), Vec::new(), 0u64);
-  for name in files {
-    safe_name(name)?;
-    if !seen.insert(name.clone()) {
-      continue;
-    }
-    let path = clips_dir.join(name);
-    let Ok(meta) = fs::metadata(&path) else { continue };
-    let len = meta.len();
-    if !meta.is_file() || len > max_file_bytes || raw_total.saturating_add(len) > max_bytes {
-      continue;
-    }
-    raw_total += len;
-    selected.push((name.clone(), path));
-  }
-  if selected.is_empty() {
-    return Ok(vec![]);
-  }
-  let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
-  let mut z = ZipWriter::new(File::create(zip_path).map_err(io_err)?);
-  let mut packed = Vec::with_capacity(selected.len());
-  for (name, path) in selected {
-    z.start_file(&name, stored).map_err(io_err)?;
-    std::io::copy(&mut File::open(&path).map_err(io_err)?, &mut z).map_err(io_err)?;
-    packed.push(name);
-  }
-  z.finish().map_err(io_err)?.sync_all().map_err(io_err)?;
-  Ok(packed)
-}
-
-fn unpack_clips_from_zip(
-  own: &Path,
-  zip_path: &Path,
-  wanted: &HashSet<String>,
-  require_clips_prefix: bool,
-  max_file: u64,
-  max_total: u64,
-) -> Result<Vec<String>, String> {
-  let mut z = ZipArchive::new(File::open(zip_path).map_err(io_err)?).map_err(|e| format!("sync:corrupt:bad_zip:{e}"))?;
-  if z.len() > MAX_ZIP_ENTRIES {
-    return Err("sync:corrupt:too_many_entries".into());
-  }
-  let clips_dir = own.join("clips");
-  let (mut total, mut extracted, mut seen) = (0u64, Vec::new(), HashSet::new());
-  for i in 0..z.len() {
-    let mut entry = z.by_index(i).map_err(|e| format!("sync:corrupt:{e}"))?;
-    if !entry.is_file() {
-      continue;
-    }
-    let raw_name = entry.name().to_string();
-    let name = if require_clips_prefix {
-      let Some(rest) = raw_name.strip_prefix("clips/") else { continue };
-      rest
-    } else {
-      raw_name.strip_prefix("clips/").unwrap_or(&raw_name)
-    };
-    if safe_name(name).is_err() || !wanted.contains(name) || !seen.insert(name.to_string()) {
-      continue;
-    }
-    total += extract_clip_entry(&mut entry, &clips_dir, name, max_file)?;
-    if total > max_total {
-      return Err("sync:corrupt:pack_total_too_large".into());
-    }
-    extracted.push(name.to_string());
-  }
-  Ok(extracted)
-}
-
-pub(crate) async fn upload_clip_pack_in(
-  own: PathBuf,
-  config: WebDavConfig,
-  rel_path: String,
-  files: Vec<String>,
-  max_bytes: Option<u64>,
-  max_file_bytes: Option<u64>,
-) -> Result<Vec<String>, String> {
-  let ep = Endpoint::from_config(&config)?;
-  validate_rel_path(&rel_path)?;
-  if !rel_path.starts_with("clip-packs/") {
-    return Err(format!("sync:invalid_path:{rel_path}"));
-  }
-  let (pack_cap, file_cap) = (max_bytes.unwrap_or(DEFAULT_PACK_MAX_BYTES), max_file_bytes.unwrap_or(DEFAULT_CLIP_MAX_BYTES));
-  let tmp_zip = own.join("tmp").join(format!("sync-up-{}.zip", uuid::Uuid::new_v4()));
-  let _guard = TempFileGuard(tmp_zip.clone());
-
-  let zip_for_pack = tmp_zip.clone();
-  let packed = tauri::async_runtime::spawn_blocking(move || pack_clips_to_zip(&own, &zip_for_pack, &files, pack_cap, file_cap))
-    .await
-    .map_err(io_err)??;
-  if packed.is_empty() {
-    return Ok(vec![]);
-  }
-  let bytes = tokio::fs::read(&tmp_zip).await.map_err(io_err)?;
-  put_bytes_atomic(&build_client(ep.is_local, 180)?, &ep, &rel_path, bytes, "application/zip").await?;
-  Ok(packed)
-}
-
-pub(crate) async fn download_clip_pack_in(
-  own: PathBuf,
-  config: WebDavConfig,
-  rel_path: String,
-  wanted_files: Vec<String>,
-) -> Result<Vec<String>, String> {
-  let ep = Endpoint::from_config(&config)?;
-  validate_rel_path(&rel_path)?;
-  if !rel_path.starts_with("clip-packs/") {
-    return Err(format!("sync:invalid_path:{rel_path}"));
-  }
-  let mut wanted = HashSet::with_capacity(wanted_files.len());
-  for name in wanted_files {
-    safe_name(&name)?;
-    wanted.insert(name);
-  }
-  if wanted.is_empty() {
-    return Ok(vec![]);
-  }
-  let tmp_dir = own.join("tmp");
-  fs::create_dir_all(&tmp_dir).map_err(io_err)?;
-  let tmp_zip = tmp_dir.join(format!("sync-dl-{}.zip", uuid::Uuid::new_v4()));
-  let _guard = TempFileGuard(tmp_zip.clone());
-
-  let client = build_client(ep.is_local, 180)?;
-  download_to_file_limited(&client, &ep, &rel_path, &tmp_zip, DOWNLOAD_PACK_MAX_BYTES).await?;
-  let zip_for_unpack = tmp_zip.clone();
-  tauri::async_runtime::spawn_blocking(move || {
-    unpack_clips_from_zip(&own, &zip_for_unpack, &wanted, false, CLIP_EXTRACT_MAX_FILE, CLIP_EXTRACT_MAX_TOTAL)
-  })
-  .await
-  .map_err(io_err)?
-}
-
+#[cfg(test)]
 pub(crate) fn write_merge_pack_in(
   own: &Path,
   dest: Option<String>,
   snapshot_json: &str,
   subs: &[(String, String)],
   clip_files: &[String],
+) -> Result<String, String> {
+  write_merge_pack_with_vocab_in(own, dest, snapshot_json, subs, clip_files, None)
+}
+
+pub(crate) fn write_merge_pack_with_vocab_in(
+  own: &Path,
+  dest: Option<String>,
+  snapshot_json: &str,
+  subs: &[(String, String)],
+  clip_files: &[String],
+  vocab: Option<&[(String, String)]>,
 ) -> Result<String, String> {
   if snapshot_json.len() as u64 > MERGE_SNAPSHOT_MAX {
     return Err("sync:corrupt:snapshot_too_large".into());
@@ -265,6 +101,29 @@ pub(crate) fn write_merge_pack_in(
       if seen_subs.insert(hash.as_str()) {
         let gz = gzip_compress(srt.as_bytes())?;
         z.start_file(format!("subs/{hash}.srt.gz"), stored).map_err(io_err)?;
+        z.write_all(&gz).map_err(io_err)?;
+      }
+    }
+    let mut seen_vocab = HashSet::new();
+    let mut vocab_total = 0u64;
+    for (hash, json) in vocab.unwrap_or(&[]) {
+      if !valid_sha256_hex(hash) {
+        return Err(format!("sync:invalid_path:vocab/{hash}.json.gz"));
+      }
+      if seen_vocab.insert(hash.as_str()) {
+        let raw_len = json.len() as u64;
+        if raw_len > MAX_VOCAB_GZ_BYTES {
+          return Err("sync:corrupt:vocab_too_large".into());
+        }
+        vocab_total = vocab_total.saturating_add(raw_len);
+        if vocab_total > MERGE_VOCAB_TOTAL_MAX {
+          return Err("sync:corrupt:vocab_too_large".into());
+        }
+        let gz = gzip_compress(json.as_bytes())?;
+        if gz.len() as u64 > MAX_VOCAB_GZ_BYTES {
+          return Err("sync:corrupt:vocab_too_large".into());
+        }
+        z.start_file(format!("vocab/{hash}.json.gz"), stored).map_err(io_err)?;
         z.write_all(&gz).map_err(io_err)?;
       }
     }
@@ -303,7 +162,8 @@ pub(crate) fn read_merge_pack_at(path: &Path) -> Result<MergePackContents, Strin
   if z.len() > MAX_ZIP_ENTRIES {
     return Err("sync:corrupt:too_many_entries".into());
   }
-  let (mut snapshot_json, mut subs, mut clip_names, mut subs_total) = (None, Vec::new(), Vec::new(), 0u64);
+  let (mut snapshot_json, mut subs, mut clip_names, mut vocab) = (None, Vec::new(), Vec::new(), Vec::new());
+  let (mut subs_total, mut vocab_total) = (0u64, 0u64);
   for i in 0..z.len() {
     let mut entry = z.by_index(i).map_err(|e| format!("sync:corrupt:{e}"))?;
     if !entry.is_file() {
@@ -330,11 +190,30 @@ pub(crate) fn read_merge_pack_at(path: &Path) -> Result<MergePackContents, Strin
         return Err("sync:corrupt:sub_too_large".into());
       }
       let text = gzip_decompress_utf8(&gz_buf, MERGE_SUB_RAW_MAX)?;
-      subs_total += text.len() as u64;
+      subs_total = subs_total.saturating_add(text.len() as u64);
       if subs_total > MERGE_SUBS_TOTAL_MAX {
         return Err("sync:corrupt:subs_too_large".into());
       }
       subs.push((hash.to_string(), text));
+    } else if let Some(hash) = name.strip_prefix("vocab/").and_then(|r| r.strip_suffix(".json.gz")) {
+      if !valid_sha256_hex(hash) {
+        continue;
+      }
+      let mut gz_buf = Vec::new();
+      (&mut entry).take(MAX_VOCAB_GZ_BYTES + 1).read_to_end(&mut gz_buf).map_err(|e| format!("sync:corrupt:{e}"))?;
+      if gz_buf.len() as u64 > MAX_VOCAB_GZ_BYTES {
+        return Err("sync:corrupt:vocab_too_large".into());
+      }
+      let text = gzip_decompress_utf8(&gz_buf, MAX_VOCAB_GZ_BYTES)?;
+      let actual: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+      if actual != hash {
+        return Err("sync:corrupt:sha256".into());
+      }
+      vocab_total = vocab_total.saturating_add(text.len() as u64);
+      if vocab_total > MERGE_VOCAB_TOTAL_MAX {
+        return Err("sync:corrupt:vocab_too_large".into());
+      }
+      vocab.push((hash.to_string(), text));
     } else if let Some(clip) = name.strip_prefix("clips/") {
       // Never read audio/video bytes into memory here — only collect validated names.
       if safe_name(clip).is_ok() {
@@ -343,7 +222,7 @@ pub(crate) fn read_merge_pack_at(path: &Path) -> Result<MergePackContents, Strin
     }
   }
   let snapshot_json = snapshot_json.ok_or_else(|| "sync:corrupt:missing_sync_json".to_string())?;
-  Ok(MergePackContents { snapshot_json, subs, clip_names })
+  Ok(MergePackContents { snapshot_json, subs, clip_names, vocab })
 }
 
 pub(crate) fn unpack_merge_pack_in(own: &Path, path: &Path, wanted_files: Vec<String>) -> Result<Vec<String>, String> {
@@ -442,10 +321,8 @@ pub(crate) fn rekey_files_in(own: &Path, from_id: &str, to_id: &str, include_med
         if !dst.exists() {
           fs::rename(&src_path, &dst).map_err(io_err)?;
           moved += 1;
-          media_paths.push(pair);
-        } else {
-          media_paths.push(pair);
         }
+        media_paths.push(pair);
       }
     }
   }
@@ -464,7 +341,11 @@ pub async fn sync_upload_clip_pack(
 }
 
 #[tauri::command]
-pub async fn sync_download_clip_pack(config: WebDavConfig, rel_path: String, wanted_files: Vec<String>) -> Result<Vec<String>, String> {
+pub async fn sync_download_clip_pack(
+  config: WebDavConfig,
+  rel_path: String,
+  wanted_files: Vec<String>,
+) -> Result<Vec<String>, String> {
   download_clip_pack_in(own_dir()?, config, rel_path, wanted_files).await
 }
 
@@ -474,11 +355,14 @@ pub async fn sync_write_merge_pack(
   snapshot_json: String,
   subs: Vec<(String, String)>,
   clip_files: Vec<String>,
+  vocab: Option<Vec<(String, String)>>,
 ) -> Result<String, String> {
   let own = own_dir()?;
-  tauri::async_runtime::spawn_blocking(move || write_merge_pack_in(&own, dest, &snapshot_json, &subs, &clip_files))
-    .await
-    .map_err(io_err)?
+  tauri::async_runtime::spawn_blocking(move || {
+    write_merge_pack_with_vocab_in(&own, dest, &snapshot_json, &subs, &clip_files, vocab.as_deref())
+  })
+  .await
+  .map_err(io_err)?
 }
 
 #[tauri::command]

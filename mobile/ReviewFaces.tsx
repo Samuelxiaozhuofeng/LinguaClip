@@ -9,12 +9,13 @@ import type { ReviewCard } from '../utils/review';
 import type { WordFront } from '../types';
 import { letters, sentenceParts } from '../utils/textTokenizer';
 import { useJaVersion } from '../utils/japanese';
-import { getLooseJudge } from '../utils/storage';
+import { getCrossAppear, getLooseJudge } from '../utils/storage';
 import { clean } from '../utils/cleanHtml';
 import { useT, type DictKey } from '../utils/i18n';
 import { checkDictation, type Checked, type Piece } from './dictation';
 import { filterPairedNearExtras } from './gradedPieces';
 import { btnPrimary } from './ui';
+import CrossAppearRow from '../components/CrossAppearRow';
 
 export const Html: React.FC<{ html?: string; className?: string }> = ({ html, className }) =>
   html ? <div className={className} dangerouslySetInnerHTML={{ __html: clean(html) }} /> : null;
@@ -119,6 +120,7 @@ export const Dictation: React.FC<{ card: ReviewCard; trans: string | null; lang?
         ))}
       </p>
       {trans && <><div className="h-px bg-shade" /><p className="text-sm text-mute">{trans}</p></>}
+      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">AI：{card.ai}</p>}
     </div>
   );
 };
@@ -152,6 +154,7 @@ export const SilentLineFace: React.FC<{
       <p className="text-[13px] text-mute">{t('m.reviewNoAudio')}</p>
       <p className="font-serif text-[20px] leading-relaxed">{card.text}</p>
       {trans && <><div className="h-px bg-shade" /><p className="text-sm text-mute">{trans}</p></>}
+      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">AI：{card.ai}</p>}
     </div>
   );
 };
@@ -211,6 +214,7 @@ export const WordFace: React.FC<{
         {onReplay && <button type="button" onClick={onReplay} className="shrink-0 min-h-[44px] px-3.5 rounded-full bg-page text-[13px] shadow-card">{t('review.replay')}</button>}
       </div>
       <Html html={card.example} className="text-sm leading-relaxed text-mute" />
+      {word && getCrossAppear() && <CrossAppearRow word={word} excludeVideoId={card.videoId} fallbackText={card.text} compact />}
     </div>
   );
 };

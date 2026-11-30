@@ -19,6 +19,7 @@ import java.io.File
 class MainActivity : TauriActivity() {
   private var linguaBridge: LinguaBridge? = null
   private var queuedShare: JSONObject? = null
+  private var queuedLaunch: String? = null
   private var queuedVerifyVideo: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,12 +42,14 @@ class MainActivity : TauriActivity() {
     }
     persistDeviceIdentity()
     captureShareIntent(intent)
+    captureLaunchIntent(intent)
     captureVerifyIntent(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     captureShareIntent(intent)
+    captureLaunchIntent(intent)
     captureVerifyIntent(intent)
   }
 
@@ -61,6 +64,10 @@ class MainActivity : TauriActivity() {
     queuedShare?.let {
       bridge.setPendingShare(it)
       queuedShare = null
+    }
+    queuedLaunch?.let {
+      bridge.setPendingLaunch(it)
+      queuedLaunch = null
     }
     if (isDebuggable()) {
       queuedVerifyVideo?.let { path ->
@@ -144,5 +151,19 @@ class MainActivity : TauriActivity() {
     }
     val bridge = linguaBridge
     if (bridge != null) bridge.setPendingShare(payload) else queuedShare = payload
+  }
+
+  private fun captureLaunchIntent(intent: Intent?) {
+    if (intent == null) return
+    // Reopening from Recents replays the original launch intent with this flag set.
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+    // Opaque URIs (e.g. mailto:) throw on getQueryParameter, so only hierarchical ones are read.
+    val raw = intent.getStringExtra("go")
+      ?: intent.data?.takeIf { it.isHierarchical }?.getQueryParameter("go")
+      ?: return
+    val go = raw.trim().lowercase()
+    if (go != "continue" && go != "review") return
+    val bridge = linguaBridge
+    if (bridge != null) bridge.setPendingLaunch(go) else queuedLaunch = go
   }
 }

@@ -1,12 +1,55 @@
 // Stands in for utils/desktop.ts in the mobile build (vite.mobile.config.ts). Only
 // what the phone really uses; anything else imported from utils/desktop.ts fails
 // the build ("not exported"), on purpose.
-import type { CacheKind, MergePackContents, RekeyFilesResult, RemoteEntry, UploadedSyncAudio, WebDavTestResult } from '../../utils/desktop';
+import type {
+  AiStreamErrorCode,
+  AiStreamEvent,
+  AiStreamRequest,
+  CacheKind,
+  DictMetaItem,
+  EpubBook,
+  EpubChapter,
+  FetchArticleResult,
+  MergePackContents,
+  RekeyFilesResult,
+  RemoteEntry,
+  ShadowTranscribeArgs,
+  ShadowTranscript,
+  ShadowWord,
+  TtsArticleProgress,
+  TtsArticleResult,
+  TtsArticleWord,
+  UploadedSyncAudio,
+  WebDavTestResult,
+  WhisperDaemonStatus,
+} from '../../utils/desktop';
 import type { WebDavConfig } from '../../utils/syncConfig';
+import { createSseParser } from '../../utils/aiStream';
 import { deleteCache, getAudio, readCache, writeCache } from '../store';
 import { blobId } from '../backup';
+import { transcribe } from '../transcribe';
 
-export type { MergePackContents, RekeyFilesResult, RemoteEntry, UploadedSyncAudio, WebDavTestResult };
+export type {
+  AiStreamErrorCode,
+  AiStreamEvent,
+  AiStreamRequest,
+  DictMetaItem,
+  EpubBook,
+  EpubChapter,
+  FetchArticleResult,
+  MergePackContents,
+  RekeyFilesResult,
+  RemoteEntry,
+  ShadowTranscribeArgs,
+  ShadowTranscript,
+  ShadowWord,
+  TtsArticleProgress,
+  TtsArticleResult,
+  TtsArticleWord,
+  UploadedSyncAudio,
+  WebDavTestResult,
+  WhisperDaemonStatus,
+};
 
 // A record's videoPath on the phone: the episode's web address, or `blob:<id>` for
 // an audio file kept in linguaclip_audio. Blob ones need prepareSrc first.
@@ -58,13 +101,16 @@ export const unpackAndroidZip = async (_stagedZip: string): Promise<number> => 0
 export const cleanupAndroidStagedZip = async (): Promise<void> => {};
 export const prepareAndroidRestore = async (): Promise<void> => {};
 
+export const dictFreqBatch = async (_lang: string, _keys: string[]): Promise<Record<string, DictMetaItem[]>> => ({});
+export const ankiRequest = async (_url: string, _body: string): Promise<string> => { throw new Error('anki:desktop_only'); };
+
 // Cross-device sync stubs for PWA (zero @tauri-apps/* imports; offline JSON merge only).
 const unsupportedSync = () => Promise.reject(new Error('sync:unsupported'));
 export const syncWebdavSupported = (): boolean => false;
 export const syncWebdavTest = (_config: WebDavConfig): Promise<WebDavTestResult> => unsupportedSync();
 export const syncWebdavList = (
   _config: WebDavConfig,
-  _subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio',
+  _subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab',
 ): Promise<RemoteEntry[]> => unsupportedSync();
 export const syncWebdavGetGz = (_config: WebDavConfig, _relPath: string): Promise<string> => unsupportedSync();
 export const syncWebdavPutGz = (_config: WebDavConfig, _relPath: string, _content: string): Promise<string | null> =>
@@ -99,6 +145,7 @@ export const syncWriteMergePack = (
   _snapshotJson: string,
   _subs: [string, string][],
   _clipFiles: string[],
+  _vocab?: [string, string][],
 ): Promise<string> => unsupportedSync();
 export const syncWriteMergeJson = (_dest: string | null, _content: string): Promise<string> => unsupportedSync();
 export const syncReadMergePack = (_path: string): Promise<MergePackContents> => unsupportedSync();
@@ -112,3 +159,185 @@ export const pickSyncPackFile = async (): Promise<
   | null
 > => null;
 export const shareSyncPackFile = async (_path: string, _title: string, _mime?: string): Promise<void> => {};
+
+// PWA AI SSE streaming via native fetch + ReadableStream + TextDecoder({ stream: true }).
+const activeAiStreams = new Map<string, AbortController>();
+
+const hasAcceptHeader = (headers: Record<string, string>): boolean =>
+  Object.keys(headers).some(k => k.toLowerCase() === 'accept');
+
+export async function streamAiChat(
+  req: AiStreamRequest,
+  onEvent: (event: AiStreamEvent) => void,
+): Promise<void> {
+  const prev = activeAiStreams.get(req.requestId);
+  if (prev) prev.abort();
+
+  const ac = new AbortController();
+  activeAiStreams.set(req.requestId, ac);
+  const onExternalAbort = () => ac.abort();
+  if (req.signal?.aborted) {
+    ac.abort();
+  } else {
+    req.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url);
+    } catch {
+      onEvent({ type: 'error', code: 'network', message: `invalid url: ${req.url}` });
+      return;
+    }
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      onEvent({ type: 'error', code: 'network', message: 'invalid url: only http and https' });
+      return;
+    }
+    if (ac.signal.aborted) {
+      onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+      return;
+    }
+    const headers: Record<string, string> = hasAcceptHeader(req.headers)
+      ? { ...req.headers }
+      : { Accept: 'text/event-stream, application/json', ...req.headers };
+    const res = await fetch(req.url, {
+      method: 'POST',
+      headers,
+      body: req.body,
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const snippet = errText.trim().slice(0, 200) || `HTTP ${res.status}`;
+      const code = res.status === 400 || res.status === 405 || res.status === 501 ? 'http_fallback' : 'http';
+      onEvent({ type: 'error', code, status: res.status, message: snippet });
+      return;
+    }
+    const parser = createSseParser(onEvent);
+    if (!res.body) {
+      const text = await res.text();
+      if (ac.signal.aborted) {
+        onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+        return;
+      }
+      parser.feed(text);
+      parser.finish();
+      return;
+    }
+    const reader = res.body.getReader();
+    const cancelReader = () => { void reader.cancel().catch(() => {}); };
+    ac.signal.addEventListener('abort', cancelReader, { once: true });
+    const decoder = new TextDecoder('utf-8');
+    try {
+      if (ac.signal.aborted) {
+        cancelReader();
+        onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+        return;
+      }
+      while (true) {
+        const { done, value } = await reader.read();
+        if (ac.signal.aborted) {
+          onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+          return;
+        }
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          onEvent({ type: 'activity' });
+          const text = decoder.decode(value, { stream: true });
+          if (text) parser.feed(text);
+          if (parser.isDone()) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) parser.feed(tail);
+      parser.finish();
+    } finally {
+      ac.signal.removeEventListener('abort', cancelReader);
+      reader.releaseLock();
+    }
+  } catch (err) {
+    if (ac.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+    } else if (err instanceof Error && err.name === 'TimeoutError') {
+      onEvent({ type: 'error', code: 'timeout', message: err.message });
+    } else {
+      onEvent({ type: 'error', code: 'network', message: err instanceof Error ? err.message : String(err) });
+    }
+  } finally {
+    req.signal?.removeEventListener('abort', onExternalAbort);
+    if (activeAiStreams.get(req.requestId) === ac) activeAiStreams.delete(req.requestId);
+  }
+}
+
+export async function abortAiChat(requestId: string): Promise<void> {
+  const ac = activeAiStreams.get(requestId);
+  if (ac) {
+    activeAiStreams.delete(requestId);
+    ac.abort();
+  }
+}
+
+export const synthesizeSpeech = async (_text: string, _voice: string): Promise<ArrayBuffer | null> => null;
+
+export async function ttsArticle(
+  _id: string,
+  _lines: string[],
+  _voice: string,
+  _rate = '+0%',
+  _onProgress?: (p: TtsArticleProgress) => void,
+  _voices?: string[],
+): Promise<TtsArticleResult> {
+  throw new Error('tts:unsupported');
+}
+
+const DESKTOP_ONLY_DAEMON: WhisperDaemonStatus = {
+  available: false, running: false, endpoint: null, model: null, serverPath: null, idleTimeoutSecs: 300,
+};
+export const whisperDaemonStatus = async (_model?: string): Promise<WhisperDaemonStatus> => DESKTOP_ONLY_DAEMON;
+export const whisperDaemonStart = async (_model?: string): Promise<WhisperDaemonStatus> => { throw new Error('whisper_daemon:desktop_only'); };
+export const whisperDaemonStop = async (): Promise<WhisperDaemonStatus> => DESKTOP_ONLY_DAEMON;
+
+export async function fetchArticleHtml(_url: string): Promise<FetchArticleResult> {
+  throw new Error('article:pwa_paste_only');
+}
+
+// EPUB import is Desktop / Android native only; PWA returns clean unavailable signals.
+export const epubSupported = (): boolean => false;
+export async function parseEpub(_path: string, _bookId: string): Promise<EpubBook> {
+  throw new Error('epub:unsupported');
+}
+export const pickEpubFile = async (): Promise<string | null> => null;
+export const pickAudioPath = async (): Promise<string | null> => null;
+export const resolveBookCoverSrc = async (_bookId: string): Promise<string | null> => null;
+
+// PWA blind-ASR shadowing diagnosis: reuses mobile/transcribe.ts (Groq, zero prompt).
+export async function shadowTranscribe(args: ShadowTranscribeArgs): Promise<ShadowTranscript> {
+  const copy = new Uint8Array(args.wavBytes.byteLength);
+  copy.set(args.wavBytes);
+  const wavBlob = new Blob([copy], { type: 'audio/wav' });
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (args.signal) {
+    if (args.signal.aborted) ac.abort();
+    else args.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    const resp = await transcribe({ file: wavBlob, name: 'shadow.wav' }, args.lang, ac.signal);
+    const words: ShadowWord[] = (resp.words ?? [])
+      .map(w => {
+        const word = (w.word ?? '').trim();
+        const start = Number.isFinite(w.start) ? Math.max(0, w.start) : 0;
+        const end = Number.isFinite(w.end) ? Math.max(start, w.end) : start;
+        return { word, start, end };
+      })
+      .filter(w => w.word.length > 0);
+    const segText = (resp.segments ?? []).map(s => (s.text ?? '').trim()).filter(Boolean).join(' ').trim();
+    return { text: segText || words.map(w => w.word).join(' '), words };
+  } finally {
+    args.signal?.removeEventListener('abort', onAbort);
+  }
+}

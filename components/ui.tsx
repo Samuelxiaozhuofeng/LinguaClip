@@ -144,12 +144,23 @@ export const Menu: React.FC<{
   trigger: (open: boolean, toggle: () => void) => React.ReactNode;
   align?: 'left' | 'right';
   up?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children?: React.ReactNode; // extra panel content above the items (e.g. a Seg)
   footer?: React.ReactNode; // quiet content below the items (e.g. a key legend)
   className?: string; // the panel's width etc.
-}> = ({ items, trigger, align = 'right', up = false, children, footer, className = '' }) => {
+}> = ({ items, trigger, align = 'right', up = false, onOpenChange, children, footer, className = '' }) => {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const onOpenRef = useRef(onOpenChange);
+  onOpenRef.current = onOpenChange;
+  const prevOpen = useRef(false);
+  useEffect(() => {
+    if (prevOpen.current !== open) {
+      prevOpen.current = open;
+      onOpenRef.current?.(open);
+    }
+  }, [open]);
+  useEffect(() => () => { if (prevOpen.current) onOpenRef.current?.(false); }, []);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };

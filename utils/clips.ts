@@ -10,11 +10,16 @@
  * old, by when it was cut), so every way of deleting cards is covered without touching the files there.
  * A card deleted with undo still on offer holds its files (`holdClips`) until the offer ends.
  */
-import { getAllCards, hasAudio, setClip, subscribeCards, type ReviewCard } from './review';
+import type { VideoRecord } from '../types';
+import { getAllCards, setClip, subscribeCards, type ReviewCard } from './review';
+import { getAllVideosFromDB } from './fileSystemAccess';
+import { cardHasAudio } from './mediaKind';
 import { getVideoRecord } from './videoStorage';
 import { backupKeptClips, clipPath, cutClip, pathExists, sweepClips } from './desktop';
-import { clipFiles } from './backup';
 import { getPracticeConfig } from './storage';
+
+const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
+  [...new Set(cards.flatMap(c => c.clip ? [c.clip.file, ...(c.clip.image ? [c.clip.image] : [])] : []))];
 
 // Room around the line, so the lead-in / tail padding (up to 1s) still fits.
 const MARGIN = 1.5;
@@ -90,12 +95,20 @@ const settleLine = async (key: string, line: ReviewCard[], kind: 'video' | 'audi
 
 const fillOnce = async () => {
   const cards = await getAllCards(); // unreadable: throws, so nothing below (the sweep above all) runs
+  const videos = (await getAllVideosFromDB().catch(() => [])) as VideoRecord[];
+  const recById = new Map(videos.map(v => [v.id, v]));
   const { saveClips, clipKind = 'video' } = getPracticeConfig();
-  const counts = (list: ReviewCard[]) => ({ saved: list.filter(c => c.clip).length, total: list.filter(hasAudio).length });
+  const wantsAudio = (c: ReviewCard, clipped: Set<string>) =>
+    cardHasAudio(c, recById.get(c.videoId)) || clipped.has(clipKey(c));
+  const counts = (list: ReviewCard[]) => {
+    const clipped = new Set(list.filter(c => c.clip).map(clipKey));
+    return { saved: list.filter(c => c.clip).length, total: list.filter(c => wantsAudio(c, clipped)).length };
+  };
   // Every line's cards together: a card that already has the line's clip lends it to the rest
   // (a word kept while reviewing from the clip, after the video is gone) — setting on or off.
+  const initialClipped = new Set(cards.filter(c => c.clip).map(clipKey));
   const lines = new Map<string, ReviewCard[]>();
-  for (const c of cards) if (hasAudio(c)) lines.set(clipKey(c), [...(lines.get(clipKey(c)) ?? []), c]);
+  for (const c of cards) if (wantsAudio(c, initialClipped)) lines.set(clipKey(c), [...(lines.get(clipKey(c)) ?? []), c]);
   let noVideo = 0;
   if (saveClips) set({ running: true, ...counts(cards), noVideo: 0 });
   for (const [key, line] of lines) {
@@ -161,7 +174,10 @@ export const fillClips = (): Promise<void> => {
 // really have a clip on disk — what the "keep the cards?" question can promise.
 export const clipVideoNow = async (videoId: string): Promise<number> => {
   const { clipKind = 'video' } = getPracticeConfig();
-  const mine = (await getAllCards()).filter(c => c.videoId === videoId && hasAudio(c));
+  const [all, rec] = await Promise.all([getAllCards(), getVideoRecord(videoId).catch(() => null)]);
+  const allMine = all.filter(c => c.videoId === videoId);
+  const clipped = new Set(allMine.filter(c => c.clip).map(clipKey));
+  const mine = allMine.filter(c => cardHasAudio(c, rec) || clipped.has(clipKey(c)));
   const lines = new Map<string, ReviewCard[]>();
   for (const c of mine) lines.set(clipKey(c), [...(lines.get(clipKey(c)) ?? []), c]);
   for (const [key, line] of lines) if (await settleLine(key, line, clipKind, true) === 'stop') break;

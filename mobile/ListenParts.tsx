@@ -122,9 +122,11 @@ export type SummaryMissed = { line: Subtitle; saved: boolean; removed: boolean }
 export const Summary: React.FC<{
   title: string; missed: SummaryMissed[]; saved: Subtitle[]; words: Looked[];
   onward: boolean;
+  playingLineId?: number | null; canPlay?: boolean; onPlayLine?: (line: Subtitle) => void;
+  onSpeakOutput?: () => void;
   onRemoveMissed: (line: Subtitle) => void; onUndoMissed: (line: Subtitle) => void;
   onKeep: (key: string) => void; onAgain: () => void; onNext: () => void; onHome: () => void; onClose: () => void;
-}> = ({ title, missed, saved, words, onward, onRemoveMissed, onUndoMissed, onKeep, onAgain, onNext, onHome, onClose }) => {
+}> = ({ title, missed, saved, words, onward, playingLineId = null, canPlay = true, onPlayLine, onSpeakOutput, onRemoveMissed, onUndoMissed, onKeep, onAgain, onNext, onHome, onClose }) => {
   const t = useT();
   const activeMissed = missed.filter(m => !m.removed).length;
   return (
@@ -132,33 +134,60 @@ export const Summary: React.FC<{
       {missed.length > 0 && (
         <section className="flex flex-col gap-1.5">
           <p className="text-[13px] text-mute">{t('m.w1MissedHead', { n: activeMissed })}</p>
-          {missed.map(m => (
-            <div key={m.line.id} className="min-h-[44px] flex items-start gap-2.5 py-1.5 border-b border-shade last:border-0">
-              <div className="flex-1 min-w-0">
-                <p className={`font-serif text-[16px] leading-snug ${m.removed ? 'line-through text-mute' : ''}`}>
-                  {m.saved ? '★ ' : ''}{m.line.text}
-                </p>
-                {m.removed && <p className="text-xs text-mute mt-0.5">{t('m.w1RemovedReview')}</p>}
+          {missed.map(m => {
+            const isPlaying = playingLineId === m.line.id;
+            return (
+              <div key={m.line.id} className="min-h-[44px] flex items-start gap-2.5 py-1.5 border-b border-shade last:border-0">
+                {onPlayLine && (
+                  <button
+                    type="button"
+                    data-testid={`summary-play-${m.line.id}`}
+                    disabled={!canPlay}
+                    aria-pressed={isPlaying}
+                    aria-label={t(isPlaying ? 'm.summaryStopLine' : 'm.summaryPlayLine')}
+                    onClick={() => onPlayLine(m.line)}
+                    className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center disabled:opacity-40 ${
+                      isPlaying ? 'bg-accent-soft text-accent' : 'bg-shade text-ink active:bg-line'
+                    }`}
+                  >
+                    {isPlaying ? (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                        <rect x="6" y="5" width="4" height="14" rx="1" />
+                        <rect x="14" y="5" width="4" height="14" rx="1" />
+                      </svg>
+                    ) : (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5" aria-hidden>
+                        <path d="M7 5v14l12-7z" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+                <div className="flex-1 min-w-0">
+                  <p className={`font-serif text-[16px] leading-snug ${m.removed ? 'line-through text-mute' : ''}`}>
+                    {m.saved ? '★ ' : ''}{m.line.text}
+                  </p>
+                  {m.removed && <p className="text-xs text-mute mt-0.5">{t('m.w1RemovedReview')}</p>}
+                </div>
+                {m.removed ? (
+                  <button
+                    type="button"
+                    onClick={() => onUndoMissed(m.line)}
+                    className="shrink-0 min-h-[44px] px-3 rounded-[10px] bg-accent-soft text-accent text-[13px] font-medium active:opacity-80"
+                  >
+                    {t('review.undo')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveMissed(m.line)}
+                    className="shrink-0 min-h-[44px] px-3 rounded-[10px] bg-shade text-mute text-[13px] active:bg-line"
+                  >
+                    {t('m.w1RemoveReview')}
+                  </button>
+                )}
               </div>
-              {m.removed ? (
-                <button
-                  type="button"
-                  onClick={() => onUndoMissed(m.line)}
-                  className="shrink-0 min-h-[44px] px-3 rounded-[10px] bg-accent-soft text-accent text-[13px] font-medium active:opacity-80"
-                >
-                  {t('review.undo')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onRemoveMissed(m.line)}
-                  className="shrink-0 min-h-[44px] px-3 rounded-[10px] bg-shade text-mute text-[13px] active:bg-line"
-                >
-                  {t('m.w1RemoveReview')}
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </section>
       )}
       {saved.length > 0 && (
@@ -180,6 +209,9 @@ export const Summary: React.FC<{
             ))}
           </div>
         </section>
+      )}
+      {onSpeakOutput && (
+        <button type="button" className={`${btnPlain} w-full`} onClick={onSpeakOutput}>{t('speak.btn')}</button>
       )}
       <div className="grid grid-cols-2 gap-2.5">
         <button className={btnPlain} onClick={onAgain}>{t('listen.again')}</button>

@@ -47,7 +47,6 @@ export const Review: React.FC<{
   onOpenRecord?: (id: string) => void;
 }> = ({ onBack, onOpenLibrary, onOpenRecord }) => {
   const t = useT();
-  usePracticeClock();
   const [queue, setQueue] = useState<ReviewCard[] | null | 'error'>(null);
   const [langs, setLangs] = useState<Map<string, DeckLang>>(() => new Map());
   const [continueRec, setContinueRec] = useState<VideoRecord | null>(null);
@@ -143,6 +142,7 @@ export const Review: React.FC<{
     if (l && l !== 'other') return l;
     return detectLang([card.text, card.word ?? '']);
   }, [card, langs]);
+  usePracticeClock('review', cardDictLang);
 
   const speakWord = async () => {
     if (!card?.word) return;

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Search, Trash2, Play, Bookmark, MoreHorizontal } from 'lucide-react';
-import { ReviewCard, Deck, deleteCards, hasAudio, isDue, wordIndexIn, setMastered } from '../utils/review';
+import { ReviewCard, Deck, deleteCards, inReview, isDue, wordIndexIn, setMastered } from '../utils/review';
+import { cardHasAudio, type MediaRecordLike } from '../utils/mediaKind';
 import { hasKana } from '../utils/japanese';
 import { Btn, Seg, Menu, Stamp, inputCls } from './ui';
 import { dialog } from './Dialog';
@@ -18,7 +19,11 @@ type Status = 'all' | 'due' | 'later' | 'saved' | 'silent';
 
 const plain = (html?: string) => html ? new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '' : '';
 
-const CardsPage: React.FC<{ deck: Deck; cards: ReviewCard[] | null }> = ({ deck, cards }) => {
+const CardsPage: React.FC<{
+  deck: Deck;
+  cards: ReviewCard[] | null;
+  recordById?: ReadonlyMap<string, Partial<MediaRecordLike>> | null;
+}> = ({ deck, cards, recordById }) => {
   const t = useT();
   const [status, setStatus] = useState<Status>('all');
   const [search, setSearch] = useState('');
@@ -33,13 +38,14 @@ const CardsPage: React.FC<{ deck: Deck; cards: ReviewCard[] | null }> = ({ deck,
   const now = Date.now();
   const q = search.trim().toLowerCase();
   const inDeck = all.filter(c => c.deck === deck);
+  const audioOf = (c: ReviewCard) => cardHasAudio(c, recordById?.get(c.videoId) ?? null);
   const list = useMemo(() => inDeck
-    .filter(c => status === 'all' || (status === 'saved' ? !!c.saved : status === 'silent' ? !hasAudio(c) : hasAudio(c) && isDue(c, now) === (status === 'due')))
+    .filter(c => status === 'all' || (status === 'saved' ? !!c.saved : status === 'silent' ? !audioOf(c) : (inReview(c) || !!c.mastered) && isDue(c, now) === (status === 'due')))
     .filter(c => !q || [c.text, c.word, c.videoName].some(s => s?.toLowerCase().includes(q)))
-    .sort((a, b) => Number(hasAudio(b)) - Number(hasAudio(a)) || a.fsrs.due - b.fsrs.due), [all, deck, status, q]); // eslint-disable-line react-hooks/exhaustive-deps
+    .sort((a, b) => Number(audioOf(b)) - Number(audioOf(a)) || a.fsrs.due - b.fsrs.due), [all, deck, status, q, recordById]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const when = (c: ReviewCard) => {
-    if (!hasAudio(c)) return t('review.noAudio');
+    if (!inReview(c) && !c.mastered) return t('review.noAudio');
     if (c.mastered) return <Stamp tone="shade">{t('cards.mastered')}</Stamp>;
     if (c.fsrs.due <= now) return t('review.dueToday');
     const days = Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY);
@@ -141,7 +147,7 @@ const CardsPage: React.FC<{ deck: Deck; cards: ReviewCard[] | null }> = ({ deck,
               {picked ? (
                 <input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} onClick={e => e.stopPropagation()} aria-label={t('cards.pick')} className="w-4 h-4 mx-2 shrink-0 accent-accent" />
               ) : (
-                <button type="button" disabled={!hasAudio(c)} onClick={() => { listen(c).catch(console.error); }} title={t('review.play')} aria-label={t('review.play')}
+                <button type="button" disabled={!audioOf(c)} onClick={() => { listen(c).catch(console.error); }} title={t('review.play')} aria-label={t('review.play')}
                   className="press shrink-0 w-8 h-8 rounded-full bg-shade text-ink group-hover:bg-accent group-hover:text-white disabled:group-hover:bg-shade disabled:group-hover:text-ink flex items-center justify-center">
                   <Play size={12} fill="currentColor" className="ml-0.5" />
                 </button>

@@ -120,6 +120,11 @@ export interface SharePayload {
   uri?: string;
 }
 
+export interface LaunchIntentPayload {
+  go: string;
+  seq?: number;
+}
+
 export interface DecodedWav {
   wavPath: string;
   samples: number;

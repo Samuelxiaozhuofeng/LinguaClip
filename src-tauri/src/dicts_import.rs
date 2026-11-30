@@ -178,10 +178,16 @@ fn write_db(
   db.execute_batch("BEGIN").map_err(sql)?;
 
   let term_banks = banks(zip, "term_bank_");
-  if term_banks.is_empty() {
+  let meta_banks = banks(zip, "term_meta_bank_");
+  if term_banks.is_empty() && meta_banks.is_empty() {
     return Err("noTerms".into());
   }
-  let total: u64 = term_banks.iter().filter_map(|n| zip.by_name(n).ok().map(|e| e.size())).sum::<u64>().max(1);
+  let total: u64 = term_banks
+    .iter()
+    .chain(meta_banks.iter())
+    .filter_map(|n| zip.by_name(n).ok().map(|e| e.size()))
+    .sum::<u64>()
+    .max(1);
   let (mut done, mut block, mut sample) = (0u64, 0i64, Vec::new());
   let (mut rows, mut keys) = (Vec::with_capacity(BLOCK_ROWS), Vec::new());
   for name in &term_banks {
@@ -202,7 +208,7 @@ fn write_db(
       }
     }
     done += buf.len() as u64;
-    on_pct((done * 99 / total) as u32);
+    on_pct((done.saturating_mul(99) / total).min(99) as u32);
   }
   if !rows.is_empty() {
     write_block(&db, block, &mut rows, &mut keys)?;
@@ -217,16 +223,22 @@ fn write_db(
       ins.execute(params![tag, cell(1), cell(3)]).map_err(sql)?;
     }
   }
-  // Kept for later (IPA, frequency); nothing reads it yet.
-  for name in banks(zip, "term_meta_bank_") {
-    let buf = read_entry(zip, &name)?;
+  for name in &meta_banks {
+    let buf = read_entry(zip, name)?;
     let mut ins = db.prepare_cached("INSERT INTO meta VALUES (?1, ?2, ?3)").map_err(sql)?;
-    for row in parse_rows(&buf, &name)? {
+    for row in parse_rows(&buf, name)? {
       match (row.first().and_then(|v| text(v)), row.get(1).and_then(|v| text(v)), row.get(2)) {
-        (Some(k), Some(mode), Some(data)) => ins.execute(params![k, mode, data.get()]).map_err(sql)?,
+        (Some(k), Some(mode), Some(data)) => {
+          if term_banks.is_empty() && !k.is_empty() && sample.len() < 200 {
+            sample.push(k.clone());
+          }
+          ins.execute(params![k, mode, data.get()]).map_err(sql)?;
+        }
         _ => return Err(format!("badRow:{name}")),
       };
     }
+    done += buf.len() as u64;
+    on_pct((done.saturating_mul(99) / total).min(99) as u32);
   }
 
   let v: Value = serde_json::from_str(&index.raw).unwrap_or(Value::Null);

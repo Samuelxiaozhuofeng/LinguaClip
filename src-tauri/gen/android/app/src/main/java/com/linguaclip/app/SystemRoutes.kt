@@ -74,6 +74,10 @@ internal object SystemRoutes {
         val item = bridge.takePendingShare()
         JSONObject().put("share", item ?: JSONObject.NULL)
       }
+      "system.getPendingLaunch" -> {
+        val item = bridge.takePendingLaunch()
+        JSONObject().put("launch", item ?: JSONObject.NULL)
+      }
       else -> throw IllegalArgumentException("unknown method: $method")
     }
   }

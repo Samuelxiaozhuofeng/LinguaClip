@@ -1,15 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Plus, Volume2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Plus, Volume2 } from 'lucide-react';
 import type { VideoRecord } from '../types';
-import { Btn, Card } from './ui';
+import { Btn, Card, Stamp } from './ui';
 import { useClip } from './ReviewSession';
 import { useT } from '../utils/i18n';
 import { canCloze } from '../utils/aiDrills';
-import { addWordIfNew, getAllCards, wordCardId } from '../utils/review';
+import { getAllCards, wordCardId } from '../utils/review';
+import { saveWordGuarded } from '../utils/storyStudio';
+import { inferVideoLang } from '../utils/vocabBrain';
 import { keywordLines, keywordsOn, prepareKeywords, readKeywords, type Keyword, type Keywords } from '../utils/keywordPrep';
 import { loadWords } from '../utils/wordTimes';
 import { locateWord } from '../utils/wordAudio';
-import { getWordVoice } from '../utils/storage';
+import { formatTimeCode, getWordVoice } from '../utils/storage';
 import { wordVoiceUrl } from '../utils/wordVoice';
 
 // This episode's keywords (docs/keywords.md): the summary and the words, each opening the line
@@ -23,9 +25,12 @@ const KeywordView: React.FC<{ record: VideoRecord; data: Keywords }> = ({ record
   const t = useT();
   const lines = useMemo(() => keywordLines(record.subtitleText), [record.subtitleText]);
   const [open, setOpen] = useState<number | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [openAns, setOpenAns] = useState<Set<number>>(new Set());
   const [kept, setKept] = useState<Set<string> | 'error' | null>(null); // word card ids already there; unreadable ≠ none
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [failed, setFailed] = useState<string | null>(null);
+  const [alreadyHint, setAlreadyHint] = useState(false);
   const clip = useClip();
   const playing = useRef(0); // the latest play asked for; an older one still loading word times stays quiet
 
@@ -52,31 +57,41 @@ const KeywordView: React.FC<{ record: VideoRecord; data: Keywords }> = ({ record
     if (getWordVoice() === 'tts') clip.playVoice(wordVoiceUrl(k.word, record.id, 2000), () => { fromVideo().catch(() => {}); });
     else await fromVideo();
   };
-  const playLine = (k: Keyword) => {
-    const l = lines[k.line];
+  const playLineIdx = (idx: number) => {
+    const l = lines[idx];
     playing.current++;
     if (record.videoPath && l) clip.play({ path: record.videoPath, offset: 0 }, l.startTime, l.endTime);
   };
+  const playLine = (k: Keyword) => playLineIdx(k.line);
   const toggle = (i: number) => {
     if (open === i) { setOpen(null); playing.current++; clip.stop(); return; }
     setOpen(i);
     playWord(data.words[i]).catch(() => {});
   };
+  const toggleAns = (i: number) => setOpenAns(s => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; });
 
   const keep = (k: Keyword) => {
     const id = idOf(k), l = lines[k.line];
     if (!(kept instanceof Set) || kept.has(id) || busy.has(id) || !l) return;
     setBusy(b => new Set(b).add(id));
     setFailed(null);
+    setAlreadyHint(false);
     const definition = `<b>${esc(k.word)}</b><br/>${esc(k.meaning)}${k.note ? `<br/>${esc(k.note)}` : ''}`;
     // The list of kept cards may be stale: one made meanwhile elsewhere is left as it is.
-    addWordIfNew({ videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime }, k.word, definition)
-      .then(() => setKept(s => (s instanceof Set ? new Set(s).add(id) : s)), () => setFailed(id))
+    saveWordGuarded({
+      ref: { videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime },
+      word: k.word, definition, generated: record.generated, lang: inferVideoLang(record), ifNewOnly: true,
+    })
+      .then(res => {
+        if (res === 'already_exists') setAlreadyHint(true);
+        setKept(s => (s instanceof Set ? new Set(s).add(id) : s));
+      }, () => setFailed(id))
       .finally(() => setBusy(b => { const n = new Set(b); n.delete(id); return n; }));
   };
 
   const cur = open !== null ? data.words[open] : null;
   const curLine = cur ? lines[cur.line] : null;
+  const hasGuide = (data.chapters?.length ?? 0) > 0 || (data.questions?.length ?? 0) > 0;
   return (
     <div className="flex flex-col gap-2.5" data-keywords>
       <p className="text-sm leading-relaxed">{data.summary}</p>
@@ -103,6 +118,7 @@ const KeywordView: React.FC<{ record: VideoRecord; data: Keywords }> = ({ record
       </div>
       {kept === 'error' && <span className="text-xs text-mute">{t('keywords.cardsUnreadable')}</span>}
       {failed && <span className="text-xs text-mute">{t('keywords.addFail')}</span>}
+      {alreadyHint && <span className="text-xs text-mute" role="status">{t('story.alreadyInDeck')}</span>}
       {cur && curLine && (
         <div className="px-3.5 py-3 rounded-[10px] bg-shade flex flex-col gap-2" data-keyword-line>
           <p className="font-serif text-[17px] leading-relaxed">
@@ -115,6 +131,77 @@ const KeywordView: React.FC<{ record: VideoRecord; data: Keywords }> = ({ record
             <Btn size="sm" onClick={() => { playWord(cur).catch(() => {}); }} disabled={!record.videoPath}><Volume2 size={14} />{t('keywords.playWord')}</Btn>
             <Btn size="sm" onClick={() => playLine(cur)} disabled={!record.videoPath}><Volume2 size={14} />{t('keywords.playLine')}</Btn>
           </div>
+        </div>
+      )}
+      {hasGuide && (
+        <div className="rounded-[10px] border border-line bg-paper overflow-hidden" data-episode-guide>
+          <button
+            type="button"
+            aria-expanded={guideOpen}
+            onClick={e => { if (e.detail) e.currentTarget.blur(); setGuideOpen(v => !v); }}
+            className="w-full px-3 py-2 flex items-center gap-2 text-left text-xs font-medium text-ink hover:bg-shade"
+          >
+            {guideOpen ? <ChevronDown size={14} className="text-mute shrink-0" /> : <ChevronRight size={14} className="text-mute shrink-0" />}
+            <span>{t('guide.title')}</span>
+            <Stamp tone="shade" className="!py-0 !text-[11px]">{t('guide.spoilerFree')}</Stamp>
+          </button>
+          {guideOpen && (
+            <div className="px-3 pb-3 pt-1 flex flex-col gap-3 border-t border-line">
+              {data.chapters && data.chapters.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-mute">{t('guide.chapters')}</span>
+                  <ul className="flex flex-col gap-1">
+                    {data.chapters.map(c => (
+                      <li key={c.line}>
+                        <button
+                          type="button"
+                          disabled={!record.videoPath}
+                          onClick={e => { if (e.detail) e.currentTarget.blur(); playLineIdx(c.line); }}
+                          className="w-full text-left px-2 py-1 rounded-lg hover:bg-shade flex items-baseline gap-2 text-xs disabled:opacity-70"
+                        >
+                          <span className="tabular-nums text-mute shrink-0">{formatTimeCode(c.start)}</span>
+                          <span className="text-ink leading-snug">{c.title}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {data.questions && data.questions.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] text-mute">{t('guide.questions')}</span>
+                  {data.questions.map((q, qi) => {
+                    const shown = openAns.has(qi);
+                    return (
+                      <div key={qi} className="rounded-lg bg-shade px-2.5 py-2 flex flex-col gap-1.5 text-xs">
+                        <p className="text-ink leading-snug">{q.q}</p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={shown}
+                            onClick={e => { if (e.detail) e.currentTarget.blur(); toggleAns(qi); }}
+                            className="text-accent hover:underline"
+                          >
+                            {t(shown ? 'guide.hideAnswer' : 'guide.revealAnswer')}
+                          </button>
+                          {record.videoPath && (
+                            <button
+                              type="button"
+                              onClick={e => { if (e.detail) e.currentTarget.blur(); playLineIdx(q.line); }}
+                              className="text-mute hover:text-ink"
+                            >
+                              {t('keywords.playLine')}
+                            </button>
+                          )}
+                        </div>
+                        {shown && <p className="text-mute leading-snug pt-0.5">{q.a}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       {clip.video('hidden')}

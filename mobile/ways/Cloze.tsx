@@ -14,7 +14,9 @@ import { addLine, clearMastered } from '../../utils/review';
 import { getLooseJudge, getPracticeConfig, savePracticeConfig } from '../../utils/storage';
 import { getWordTokens, judgeWord, tokenizeText } from '../../utils/textTokenizer';
 import { countLine } from '../../utils/today';
+import { recordVocabListenKnown, recordVocabListenMissed } from '../../utils/vocabBrain';
 import { autoAddOn } from '../autoAdd';
+import { haptic } from '../haptic';
 import { errText } from '../ui';
 import { useWordLookup } from '../useWordLookup';
 import { WordSheet } from '../WordSheet';
@@ -55,9 +57,7 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
 
   const player = useLinePlayer(record, lines);
   const { savedIds, toggleSave } = useSavedLines({
-    videoId: record.id,
-    fullSubtitles: lines,
-    videoFileName: record.videoFileName,
+    videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated,
   });
   const { def, lookup, explain, close: closeDef, keep } = useWordLookup(lang, ja);
   const kbInset = useKeyboardInset();
@@ -191,6 +191,7 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
   const recordStuck = useCallback((reason: 'wrong' | 'peek') => {
     if (!line || stuckLineRef.current) return;
     stuckLineRef.current = true;
+    if (record.generated) return;
     clearMastered(record.id, line.startTime).catch(() => {});
     if (autoAddOn()) {
       addLine(
@@ -205,9 +206,16 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
         reason,
       ).catch(console.error);
     }
-  }, [line, record.id, record.videoFileName, record.videoPath]);
+  }, [line, record.generated, record.id, record.videoFileName, record.videoPath]);
 
   const finishRight = useCallback(() => {
+    if (!stuckLineRef.current) {
+      haptic('success');
+      if (lang && blanks.length > 0) {
+        const ws = blanks.map(b => wordTokens[b]?.value ?? '').filter(Boolean);
+        if (ws.length) void recordVocabListenKnown(lang, ws).catch(console.error);
+      }
+    }
     setAllRight(true);
     setSubmitted(true);
     countOnce();
@@ -216,7 +224,7 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
       autoTimer.current = null;
       advance();
     }, AUTO_NEXT_MS);
-  }, [advance, clearAuto, countOnce]);
+  }, [advance, blanks, clearAuto, countOnce, lang, wordTokens]);
 
   const isBlankRight = useCallback((bi: number, map: Record<number, string>) => {
     const tk = wordTokens[bi];
@@ -249,8 +257,13 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
     if (blanks.every(b => isBlankRight(b, inputs))) {
       finishRight();
     } else {
+      haptic('error');
       setSubmitted(true);
       recordStuck('wrong');
+      if (lang) {
+        const missed = blanks.filter(b => !isBlankRight(b, inputs)).map(b => wordTokens[b]?.value ?? '').filter(Boolean);
+        if (missed.length) void recordVocabListenMissed(lang, missed).catch(console.error);
+      }
     }
   };
 
@@ -263,8 +276,8 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
   };
 
   const wordRef = useMemo(
-    () => ({ videoId: record.id, videoName: record.videoFileName }),
-    [record.id, record.videoFileName],
+    () => ({ videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang }),
+    [record.id, record.videoFileName, record.generated, lang],
   );
 
   if (lines.length === 0) {
@@ -464,6 +477,7 @@ export const ClozeWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, 
         <WordSheet
           key={`${def.word}|${def.line.id}`}
           def={def}
+          videoId={record.id}
           onClose={closeDef}
           onExplain={explain}
           onKeep={k => keep(k, wordRef)}

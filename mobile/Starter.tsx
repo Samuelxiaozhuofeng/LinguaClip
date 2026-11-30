@@ -13,6 +13,7 @@ import { getLang, useLang, useT } from '../utils/i18n';
 import { epKey, episodeName, parseStarter, type StarterItem } from '../pro/podcastFeed';
 import { writeTransCache } from '../pro/transPrep';
 import { fetch as httpFetch } from '@tauri-apps/plugin-http';
+import { flushPendingDelete } from './pendingDelete';
 import { LangBar, btnSmall, btnSoft, sheet } from './ui';
 import { isAndroidNative } from './platform/androidBridge';
 
@@ -35,9 +36,28 @@ const loadList = () => (listed ??= get('/starter/index.json').then(x => parseSta
 
 export const starterKey = (it: StarterItem) => epKey(STARTER_FEED, `${it.id}@${it.version}`);
 
+export async function fetchStarterSources(
+  it: StarterItem,
+  to: 'zh' | 'en',
+  fetchText: (url: string) => Promise<string> = get,
+  onTransError: (err: unknown) => void = err => console.error('[starter] translation fetch failed', err),
+): Promise<{ srt: string; transPromise: Promise<unknown | null> }> {
+  const srtPromise = fetchText(it.srtFor[to] ?? it.srt);
+  const transPromise = it.trans[to]
+    ? fetchText(it.trans[to]!)
+      .then(x => JSON.parse(x) as unknown)
+      .catch(err => {
+        onTransError(err);
+        return null;
+      })
+    : Promise.resolve(null);
+  const srt = await srtPromise;
+  return { srt, transPromise };
+}
+
 async function create(it: StarterItem): Promise<string> {
   const to = getLang() === 'en' ? 'en' : 'zh';
-  const [srt, trans] = await Promise.all([get(it.srtFor[to] ?? it.srt), it.trans[to] ? get(it.trans[to]!).then(x => JSON.parse(x) as unknown) : null]);
+  const { srt, transPromise } = await fetchStarterSources(it, to);
   const lines = parseSRT(srt);
   if (!lines.length) throw new Error('empty srt');
   const guid = `${it.id}@${it.version}`;
@@ -52,10 +72,14 @@ async function create(it: StarterItem): Promise<string> {
     podcast: { show: it.show, feed: STARTER_FEED, guid, name: episodeName(it.title, starterKey(it)), audio: audioUrl },
   });
   // One translation per subtitle line, in the order the pages sort them (by start time).
-  if (Array.isArray(trans) && trans.length === lines.length) {
-    const pairs = lines.map((l, i) => ({ l, tr: typeof trans[i] === 'string' && trans[i] ? trans[i] as string : null })).sort((a, b) => a.l.startTime - b.l.startTime);
-    await writeTransCache(id, pairs.map(p => p.l.text), to, pairs.map(p => p.tr)).catch(console.error);
-  }
+  // Translation failure or slowness never blocks opening practice.
+  const writeTrans = transPromise.then(async trans => {
+    if (Array.isArray(trans) && trans.length === lines.length) {
+      const pairs = lines.map((l, i) => ({ l, tr: typeof trans[i] === 'string' && trans[i] ? trans[i] as string : null })).sort((a, b) => a.l.startTime - b.l.startTime);
+      await writeTransCache(id, pairs.map(p => p.l.text), to, pairs.map(p => p.tr)).catch(console.error);
+    }
+  }).catch(console.error);
+  await Promise.race([writeTrans, new Promise<void>(resolve => setTimeout(resolve, 1500))]);
   return id;
 }
 
@@ -65,13 +89,23 @@ export const Starter: React.FC<{ records: VideoRecord[]; onOpen: (id: string) =>
   const [items, setItems] = useState<StarterItem[] | null | 'error'>(null);
   const [lang, setLang] = useState<string>(ui === 'en' ? 'ja' : 'en');
   const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ id: string; msg: string } | null>(null);
   const load = () => {
     setItems(null);
     loadList().then(setItems, err => { console.error(err); setItems('error'); });
   };
   useEffect(load, []);
 
-  if (items === null) return null;
+  if (items === null) return (
+    <section className="flex flex-col gap-3" aria-busy="true">
+      <div>
+        <h2 className="text-[17px] font-semibold">{t('starter.title')}</h2>
+      </div>
+      <div className={`${sheet} px-4 py-4 text-[14px] text-mute`}>
+        {t('m.starterLoading')}
+      </div>
+    </section>
+  );
   if (items === 'error') return (
     <div className={`${sheet} p-4 flex items-center gap-3 text-sm`}>
       <span className="flex-1 text-mute">{t('m.starterLoadFail')}</span>
@@ -87,9 +121,19 @@ export const Starter: React.FC<{ records: VideoRecord[]; onOpen: (id: string) =>
   const start = async (it: StarterItem) => {
     if (busy || mine.has(starterKey(it))) return;
     setBusy(it.id);
-    try { const id = await create(it); onChanged(); onOpen(id); }
-    catch (err) { console.error(err); alert(t('starter.fetchFail')); }
-    finally { setBusy(null); }
+    setFailed(cur => (cur?.id === it.id ? null : cur));
+    try {
+      await flushPendingDelete();
+      const kept = await VideoStorage.getVideoRecord(episodeUuid(STARTER_FEED, `${it.id}@${it.version}`));
+      const id = kept ? kept.id : await create(it);
+      onChanged();
+      onOpen(id);
+    } catch (err) {
+      console.error(err);
+      setFailed({ id: it.id, msg: t('starter.fetchFail') });
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -101,16 +145,32 @@ export const Starter: React.FC<{ records: VideoRecord[]; onOpen: (id: string) =>
       <ul className={`${sheet} flex flex-col`}>
         {here.map(it => {
           const r = mine.get(starterKey(it));
+          const errMsg = failed?.id === it.id ? failed.msg : null;
           return (
-            <li key={it.id} className="px-4 py-3.5 flex items-center gap-3 border-b border-shade last:border-0">
-              <div className="flex-1 min-w-0">
-                <p className="text-[13px] font-semibold text-accent">{t(`starter.level_${it.level}` as 'starter.level_1')} · <span className="font-normal text-mute">{t(`starter.levelHint_${it.level}` as 'starter.levelHint_1')}</span></p>
-                <p className="mt-0.5 font-serif text-[16px] leading-snug break-words">{it.title}</p>
-                <p className="mt-0.5 text-[13px] text-mute break-words">{[it.seconds && t('podcast.minutes', { n: Math.max(1, Math.round(it.seconds / 60)) }), it.credit].filter(Boolean).join(' · ')}</p>
+            <li key={it.id} className="px-4 py-3.5 flex flex-col gap-2 border-b border-shade last:border-0">
+              <div className="flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[13px] font-semibold text-accent">{t(`starter.level_${it.level}` as 'starter.level_1')} · <span className="font-normal text-mute">{t(`starter.levelHint_${it.level}` as 'starter.levelHint_1')}</span></p>
+                  <p className="mt-0.5 font-serif text-[16px] leading-snug break-words">{it.title}</p>
+                  <p className="mt-0.5 text-[13px] text-mute break-words">{[it.seconds && t('podcast.minutes', { n: Math.max(1, Math.round(it.seconds / 60)) }), it.credit].filter(Boolean).join(' · ')}</p>
+                </div>
+                {r
+                  ? <button className={btnSoft} onClick={() => onOpen(r.id)}>{t('m.open')}</button>
+                  : <button className={btnSmall} disabled={!!busy} onClick={() => { void start(it); }}>{t('m.start')}</button>}
               </div>
-              {r
-                ? <button className={btnSoft} onClick={() => onOpen(r.id)}>{t('m.open')}</button>
-                : <button className={btnSmall} disabled={!!busy} onClick={() => { void start(it); }}>{t('m.start')}</button>}
+              {errMsg && (
+                <div role="alert" className="flex items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-[13px] text-[#8A2E1B] dark:text-accent">
+                  <span className="flex-1">{errMsg}</span>
+                  <button
+                    type="button"
+                    disabled={!!busy}
+                    onClick={() => { void start(it); }}
+                    className="shrink-0 min-h-[36px] px-2.5 rounded-lg bg-page text-ink font-medium disabled:opacity-50"
+                  >
+                    {t('m.retry')}
+                  </button>
+                </div>
+              )}
             </li>
           );
         })}

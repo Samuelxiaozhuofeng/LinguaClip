@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import * as Anki from '../utils/anki';
+import { fetchAnkiDeckFields } from '../utils/vocabAnki';
 
 export type AnkiConnectionStatus = 'idle' | 'loading' | 'success' | 'error';
 
@@ -19,6 +20,7 @@ export interface UseAnkiConnectionReturn {
   // Pass the url when it was just set: state hasn't caught up in this render yet.
   connect: (targetUrl?: string) => void;
   fetchModelFields: (modelName: string) => Promise<string[]>;
+  fetchDeckFields: (deckName: string) => Promise<string[]>;
 }
 
 export const useAnkiConnection = (initialUrl: string = 'http://127.0.0.1:8765'): UseAnkiConnectionReturn => {
@@ -57,6 +59,15 @@ export const useAnkiConnection = (initialUrl: string = 'http://127.0.0.1:8765'):
     }
   }, [url]);
 
+  const fetchDeckFields = useCallback(async (deckName: string): Promise<string[]> => {
+    try {
+      return await fetchAnkiDeckFields(url, deckName);
+    } catch (err) {
+      console.error('Failed to fetch deck fields', err);
+      return [];
+    }
+  }, [url]);
+
   return {
     url,
     setUrl,
@@ -66,6 +77,7 @@ export const useAnkiConnection = (initialUrl: string = 'http://127.0.0.1:8765'):
     models,
     connect,
     fetchModelFields,
+    fetchDeckFields,
   };
 };
 

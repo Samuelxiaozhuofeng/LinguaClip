@@ -2,14 +2,27 @@
 // meaning with its own "＋" into the word deck, where it came from, optional Android aux-channel
 // pronunciation speaker, and "let AI explain" when an AI is set up.
 // All text is rendered as React text nodes (no raw HTML injection); glyph images allow https:// only.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import type { Subtitle } from '../types';
+import { aiRouter } from '../utils/aiConfig';
 import type { DictEntry, Seg } from '../utils/dictionary';
+import type { DictEntryWithMeta } from '../utils/dictRecommend';
 import { useT } from '../utils/i18n';
-import { getWordVoice } from '../utils/storage';
+import { getCrossAppear, getWordVoice } from '../utils/storage';
+import { recordVocabLookup } from '../utils/vocabBrain';
+import CrossAppearRow from '../components/CrossAppearRow';
 import { useBackClose } from './backClose';
 import { CAN_SPEAK_WORD, WORD_PLATFORM, speakWordAux } from './platform/wordPlatform';
+import type { WordSaveOutcome } from '../utils/storyStudio';
 import { aiFields, cardWordOf, isSafeImgUrl, jaBaseForm, phraseSaveFields, senseFields, type Def, type Keep } from './useWordLookup';
+
+export interface MobileTutorOpenRequest {
+  line: Subtitle;
+  word?: string;
+  extra?: string;
+}
+
+export const MobileTutorContext = React.createContext<((req: MobileTutorOpenRequest) => void) | null>(null);
 
 const ERROR_KEY = {
   offline: 'definition.dictOffline',
@@ -52,17 +65,26 @@ const SpeakerIcon: React.FC<{ speaking: boolean }> = ({ speaking }) => (
 
 export const WordSheet: React.FC<{
   def: Def;
+  videoId?: string;
   onClose: () => void;
-  onKeep: (k: Keep) => void;
+  onKeep: (k: Keep) => Promise<boolean | WordSaveOutcome | 'failed'>;
   onExplain?: () => void;
+  onAskTutor?: () => void;
   onPlayLine?: (line: Subtitle) => void;
-}> = ({ def, onClose, onKeep, onExplain, onPlayLine }) => {
+}> = ({ def, videoId, onClose, onKeep, onExplain, onAskTutor, onPlayLine }) => {
   const t = useT();
+  const openMobileTutor = useContext(MobileTutorContext);
   useBackClose(true, onClose);
   const [kept, setKept] = useState<Set<string>>(new Set());
+  const [saving, setSaving] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState<Set<string>>(new Set());
+  const [alreadyInDeck, setAlreadyInDeck] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [speakFail, setSpeakFail] = useState<'' | 'fail' | 'clip'>('');
   const aliveRef = useRef(true);
+  const savingRef = useRef<Set<string>>(new Set());
+  const keptRef = useRef<Set<string>>(new Set());
+  const sheetSeqRef = useRef(0);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -70,10 +92,53 @@ export const WordSheet: React.FC<{
   }, []);
 
   useEffect(() => {
+    sheetSeqRef.current++;
+    savingRef.current = new Set();
+    keptRef.current = new Set();
     setKept(new Set());
+    setSaving(new Set());
+    setFailed(new Set());
+    setAlreadyInDeck(false);
     setSpeaking(false);
     setSpeakFail('');
-  }, [def.word, def.line.id]);
+    if (def.word && def.lang && !def.phrase) {
+      void recordVocabLookup(def.lang, def.word).catch(console.error);
+    }
+  }, [def.word, def.line.id, def.lang, def.phrase]);
+
+  const runKeep = async (id: string, k: Keep) => {
+    if (savingRef.current.has(id) || keptRef.current.has(id)) return;
+    const seq = sheetSeqRef.current;
+    savingRef.current.add(id);
+    setSaving(s => new Set(s).add(id));
+    setFailed(s => {
+      if (!s.has(id)) return s;
+      const n = new Set(s);
+      n.delete(id);
+      return n;
+    });
+    let res: boolean | WordSaveOutcome | 'failed' = 'failed';
+    try {
+      res = await onKeep(k);
+    } catch {
+      res = 'failed';
+    }
+    if (!aliveRef.current || seq !== sheetSeqRef.current) return;
+    savingRef.current.delete(id);
+    setSaving(s => {
+      if (!s.has(id)) return s;
+      const n = new Set(s);
+      n.delete(id);
+      return n;
+    });
+    if (res === true || res === 'saved' || res === 'already_exists') {
+      keptRef.current.add(id);
+      setKept(s => new Set(s).add(id));
+      if (res === 'already_exists') setAlreadyInDeck(true);
+    } else {
+      setFailed(s => new Set(s).add(id));
+    }
+  };
 
   const onSpeak = async () => {
     if (speaking) return;
@@ -96,19 +161,21 @@ export const WordSheet: React.FC<{
 
   const plus = (id: string, k: Keep) => {
     const saved = kept.has(id);
+    const busy = saving.has(id);
     return (
       <button
         type="button"
         data-testid="keep-word-btn"
-        aria-label={saved ? t('m.w4KeptWordBtn') : t('m.w4KeepWordBtn')}
+        aria-label={saved ? t('m.w4KeptWordBtn') : busy ? t('m.keepingWord') : t('m.w4KeepWordBtn')}
         aria-pressed={saved}
-        disabled={saved}
-        onClick={() => { setKept(s => new Set(s).add(id)); onKeep(k); }}
-        className={`shrink-0 w-10 h-10 rounded-[10px] text-[18px] font-medium flex items-center justify-center ${
-          saved ? 'bg-accent-soft text-accent' : 'bg-shade text-ink active:bg-line'
+        aria-busy={busy}
+        disabled={saved || busy}
+        onClick={() => { void runKeep(id, k); }}
+        className={`shrink-0 w-10 h-10 rounded-[10px] text-[18px] font-medium flex items-center justify-center disabled:cursor-default ${
+          saved ? 'bg-accent-soft text-accent' : busy ? 'bg-shade text-mute opacity-60' : 'bg-shade text-ink active:bg-line'
         }`}
       >
-        {saved ? '✓' : '＋'}
+        {saved ? '✓' : busy ? '…' : '＋'}
       </button>
     );
   };
@@ -117,6 +184,8 @@ export const WordSheet: React.FC<{
   const pickAiNote = [def.pickNote, def.pickCulture].filter(Boolean).join('\n');
   const phraseFields = phraseSaveFields(def);
   const phraseKept = kept.has('phrase');
+  const phraseSaving = saving.has('phrase');
+  const phraseFailed = failed.has('phrase');
   const baseForm = jaBaseForm(def);
   const canSpeak = (CAN_SPEAK_WORD && !!def.lang) || !!onPlayLine;
   let n = 0;
@@ -169,10 +238,21 @@ export const WordSheet: React.FC<{
         {def.dict?.map((e, ei) => {
           const hasMultiDicts = new Set(def.dict?.map(x => x.dictName).filter(Boolean)).size > 1;
           const showDictHead = hasMultiDicts && !!e.dictName && (ei === 0 || def.dict?.[ei - 1]?.dictName !== e.dictName);
+          const meta = (e as DictEntryWithMeta).meta;
           return (
             <div key={ei} className="flex flex-col gap-2.5">
               {showDictHead && <p className="text-[11px] font-medium text-mute tracking-wide">{e.dictName}</p>}
               {(ei > 0 || e.note) && <p className="text-[13px] text-mute">{e.word}{e.note ? ` · ${e.note}` : ''}</p>}
+              {(meta?.freq?.length || meta?.pitch?.length) && (
+                <div className="flex flex-wrap gap-1.5 -mt-1">
+                  {meta.pitch?.slice(0, 2).map((p, pi) => (
+                    <span key={`p-${pi}`} className="px-2 py-0.5 rounded-full bg-shade text-[11px] text-mute font-mono">[{p.positions.join(',')}]</span>
+                  ))}
+                  {meta.freq?.slice(0, 2).map((f, fi) => (
+                    <span key={`f-${fi}`} className="px-2 py-0.5 rounded-full bg-shade text-[11px] text-mute">{f.dict} {f.label}</span>
+                  ))}
+                </div>
+              )}
               {e.senses.map((s, si) => {
                 const id = `${ei}.${si}`;
                 const num = ++n;
@@ -185,6 +265,7 @@ export const WordSheet: React.FC<{
                       {s.examples[0] && <span className="font-serif text-sm text-mute"><SegText line={s.examples[0]} /></span>}
                       {isPicked && def.pickNote && <span className="text-[13px] text-accent leading-snug">AI：{def.pickNote}</span>}
                       {isPicked && def.pickCulture && <span className="text-[13px] text-ink/80 leading-snug whitespace-pre-line">{def.pickCulture}</span>}
+                      {failed.has(id) && <span role="status" data-testid="keep-word-error" className="text-xs text-accent">{t('m.keepFailed')}</span>}
                     </div>
                     {!def.phrase && plus(id, {
                       ...senseFields(e, s, def.ai, isPicked ? pickAiNote : ''),
@@ -204,45 +285,82 @@ export const WordSheet: React.FC<{
             <div className="flex-1 min-w-0 text-[15px] leading-relaxed whitespace-pre-line">
               <span className="text-xs text-accent font-medium block mb-0.5">AI{def.ai.partOfSpeech ? ` · ${def.ai.partOfSpeech}` : ''}</span>
               {def.ai.definition}{def.ai.culture ? `\n${def.ai.culture}` : ''}
+              {failed.has('ai') && <span role="status" data-testid="keep-word-error" className="block mt-1 text-xs text-accent">{t('m.keepFailed')}</span>}
             </div>
             {!def.dict && !def.phrase && plus('ai', { ...aiFields(def.ai), word: cardWordOf(def) })}
           </div>
         )}
-        {!def.phrase && kept.size > 0 && <p role="status" className="text-xs text-accent">{t('m.w4KeptWordHint')}</p>}
+        {!def.phrase && kept.size > 0 && (
+          <p role="status" className={`text-xs ${alreadyInDeck ? 'text-mute' : 'text-accent'}`}>
+            {t(alreadyInDeck ? 'story.alreadyInDeck' : 'm.w4KeptWordHint')}
+          </p>
+        )}
         {def.aiBusy && <p className="text-sm text-mute">{t('m.aiAsking')}</p>}
         {def.aiError && <p className="text-sm text-accent">{t('m.aiFail')}</p>}
         {def.dict && def.dict.length > 0 && <p className="text-xs text-mute">{dictSourceLabel(def.dict, t, WORD_PLATFORM, !!onExplain)}</p>}
+        {!def.loading && !def.phrase && def.word && getCrossAppear() && (
+          <CrossAppearRow
+            word={def.word}
+            lang={def.lang}
+            excludeVideoId={videoId}
+            excludeLine={{ text: def.line.text, start: def.line.startTime }}
+            fallbackText={def.line.text}
+            compact
+          />
+        )}
         {onExplain && def.dict && !def.ai && (
           <button className="h-12 rounded-xl border border-line bg-page text-[15px] font-medium disabled:opacity-50" disabled={def.aiBusy} onClick={onExplain}>{t('m.aiExplain')}</button>
         )}
         {def.phrase && (
-          <div className="pt-1 flex items-center gap-2.5">
-            {canSpeak && (
+          <div className="pt-1 flex flex-col gap-1.5">
+            <div className="flex items-center gap-2.5">
+              {canSpeak && (
+                <button
+                  type="button"
+                  disabled={speaking}
+                  onClick={() => { void onSpeak(); }}
+                  className="min-h-[48px] px-4 rounded-[12px] bg-shade text-ink text-[15px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <SpeakerIcon speaking={speaking} />
+                  <span>{t('m.phraseListen')}</span>
+                </button>
+              )}
               <button
                 type="button"
-                disabled={speaking}
-                onClick={() => { void onSpeak(); }}
-                className="min-h-[48px] px-4 rounded-[12px] bg-shade text-ink text-[15px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                disabled={!phraseFields || phraseKept || phraseSaving}
+                aria-busy={phraseSaving}
+                onClick={() => {
+                  if (!phraseFields) return;
+                  void runKeep('phrase', phraseFields);
+                }}
+                className={`flex-1 min-h-[48px] px-4 rounded-[12px] text-[15px] font-semibold disabled:opacity-50 ${
+                  phraseKept ? 'bg-accent-soft text-accent' : 'bg-accent text-white'
+                }`}
               >
-                <SpeakerIcon speaking={speaking} />
-                <span>{t('m.phraseListen')}</span>
+                {phraseKept ? `✓ ${t('m.phraseSavedCard')}` : phraseSaving ? t('m.keepingWord') : t('m.phraseSaveCard')}
               </button>
-            )}
-            <button
-              type="button"
-              disabled={!phraseFields || phraseKept}
-              onClick={() => {
-                if (!phraseFields || phraseKept) return;
-                setKept(s => new Set(s).add('phrase'));
-                onKeep(phraseFields);
-              }}
-              className={`flex-1 min-h-[48px] px-4 rounded-[12px] text-[15px] font-semibold disabled:opacity-50 ${
-                phraseKept ? 'bg-accent-soft text-accent' : 'bg-accent text-white'
-              }`}
-            >
-              {phraseKept ? `✓ ${t('m.phraseSavedCard')}` : t('m.phraseSaveCard')}
-            </button>
+            </div>
+            {phraseFailed && <p role="status" data-testid="keep-phrase-error" className="text-xs text-accent">{t('m.keepFailed')}</p>}
+            {alreadyInDeck && <p role="status" className="text-xs text-mute">{t('story.alreadyInDeck')}</p>}
           </div>
+        )}
+        {!def.loading && (onAskTutor || openMobileTutor) && aiRouter('tutor') && (
+          <button
+            type="button"
+            data-testid="word-ask-tutor"
+            onClick={() => {
+              if (onAskTutor) {
+                onAskTutor();
+                return;
+              }
+              const extra = [def.pickNote, def.pickCulture, def.ai?.definition].filter(Boolean).join('\n');
+              onClose();
+              openMobileTutor?.({ line: def.line, word: def.word, extra: extra || undefined });
+            }}
+            className="min-h-[44px] rounded-xl bg-shade text-ink text-[14px] font-medium"
+          >
+            {t('tutor.askBtn')}
+          </button>
         )}
       </div>
     </div>

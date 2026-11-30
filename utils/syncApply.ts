@@ -4,30 +4,35 @@
  * Zero @tauri-apps/* imports, zero `utils/clips.ts` imports (PWA-safe), zero IDB `clear()`.
  */
 import type { VideoRecord } from '../types';
-import { clipFiles } from './backup';
 import type { RekeyFilesResult } from './desktop';
 import { getAllVideosFromDB, initDB } from './fileSystemAccess';
-import { getAllReadGloss, getAllReadLooked, getAllReadPos } from './readLooked';
 import { readAll, setClip, type Clip, type ReviewCard } from './review';
-import { getAllCustomPos, getAllLastWay, getAllWatchPos } from './storage';
 import { srtHash } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
-import { mergeCard, mergeSnapshots } from './syncMerge';
+import { mergeCard, type SyncMergeResult } from './syncMerge';
 import {
   META_SYNC_CARDS, META_SYNC_PENDING_CLIPS, META_SYNC_REDIRECTS, META_SYNC_TOMBSTONES,
-  readPosAt, readSyncMetaFromReviewMeta, type PendingClipEntry,
+  readSyncMetaFromReviewMeta, type PendingClipEntry,
 } from './syncMeta';
+import { META_SYNC_SETTINGS, SAFE_SYNC_SETTING_KEYS, applyLiveLocalStorageMerge } from './syncSettingsApply';
+import { headerToVideoRecord, isReadableLocalVideo } from './syncSnapshotBuild';
+import type { CardSyncMeta, MergeResult, NeededClip, SyncPlatform, SyncTombstones } from './syncTypes';
+import { applyDaysDev } from './today';
 import {
-  META_SYNC_SETTINGS, SAFE_SYNC_SETTING_KEYS, applyLiveLocalStorageMerge,
-  collectSafeSettings, extractSettingsMeta, readKeptOrphans,
-} from './syncSettingsApply';
+  extractLedgerFromReviewMeta, mergeLedgerDev, mergeVocabMonthly, META_SYNC_LEDGER, refreshLedgerCache,
+} from './growthLedger';
+import { mergeRelistenState } from './relisten';
+import { refreshVocabCache } from './vocabBrain';
 import {
-  SYNC_FORMAT, type CardSyncMeta, type DeviceSnapshot, type MergeOptions, type MergeResult,
-  type NeededClip, type SyncAudioOffer, type SyncPlatform, type SyncTombstones, type SyncVideoHeader,
-} from './syncTypes';
-import { applyDaysDev, readDaysDev } from './today';
+  entryDominatedBy, extractVocabFromReviewMeta, mergeVocabMaps, META_VOCAB_PEER_CACHE, prunePeerCache,
+  VOCAB_BASE_PREFIX, VOCAB_DELTA_PREFIX, type VocabEntry,
+} from './vocabSync';
 
 export { SAFE_SYNC_SETTING_KEYS };
+export {
+  buildLocalSnapshot, parsePeerSnapshot, remergeWithoutUnreadyRekeys,
+  type BuildSnapshotOptions, type LocalSnapshotBundle,
+} from './syncSnapshotBuild';
 export const RESTORE_LOCK = 'linguaclip-restore';
 const REVIEW_DB = 'linguaclip_review';
 
@@ -62,87 +67,10 @@ function openReviewDB(): Promise<IDBDatabase> {
   });
 }
 
-export interface BuildSnapshotOptions {
-  platform: SyncPlatform;
-  ownDir: string;
-  clipPacks?: Record<string, string[]>;
-  audioOffers?: Record<string, SyncAudioOffer>;
-  audioHave?: string[];
-  audioAck?: Record<string, string>;
-  lastMergedAt?: number;
-  now?: number;
-}
-export interface LocalSnapshotBundle {
-  snapshot: DeviceSnapshot; subsByHash: Record<string, string>; localClipFiles: string[];
-  rawVideos: VideoRecord[]; rawCards: ReviewCard[]; pendingClips: Record<string, PendingClipEntry>;
-}
-
-/** Collect a complete local L1a DeviceSnapshot plus local subtitle bodies & clip names. */
-export async function buildLocalSnapshot(opts: BuildSnapshotOptions): Promise<LocalSnapshotBundle> {
-  const now = opts.now ?? Date.now();
-  const devId = getSyncDeviceId();
-  const [rawVideos, review] = await Promise.all([getAllVideosFromDB() as Promise<VideoRecord[]>, readAll()]);
-  const { cardMeta, tombstones, pendingClips, idRedirects } = readSyncMetaFromReviewMeta(review.meta);
-  const prevSettingsMeta = extractSettingsMeta(review.meta);
-
-  const subsByHash: Record<string, string> = {};
-  const videos: SyncVideoHeader[] = [];
-  for (const r of rawVideos) {
-    if (r.importJob) continue; // skip unfinished / failed imports
-    const hash = r.subtitleText ? srtHash(r.subtitleText) : '';
-    if (hash && r.subtitleText) subsByHash[hash] = r.subtitleText;
-    const { subtitleText: _st, videoFileHandle: _fh, importJob: _ij, ...rest } = r;
-    videos.push({ ...rest, srtHash: hash, bornAt: r.dateAdded || 0 });
-  }
-
-  const readLooked = getAllReadLooked(), readGloss = getAllReadGloss();
-  const keptOrphans = [...new Set(readKeptOrphans())].sort();
-  const settings = collectSafeSettings(prevSettingsMeta, devId, now);
-  const localClipFiles = clipFiles(review.cards);
-
-  const audioOffers = opts.audioOffers && Object.keys(opts.audioOffers).length > 0 ? opts.audioOffers : undefined;
-  const audioHave = opts.audioHave
-    ? [...new Set(opts.audioHave.filter(x => typeof x === 'string' && !!x))].sort()
-    : [];
-  const audioAck: Record<string, string> = {};
-  if (opts.audioAck) {
-    for (const k of Object.keys(opts.audioAck).sort()) {
-      const v = opts.audioAck[k];
-      if (k && typeof v === 'string' && v) audioAck[k] = v;
-    }
-  }
-
-  const snapshot: DeviceSnapshot = {
-    v: SYNC_FORMAT, devId, platform: opts.platform, ownDir: opts.ownDir,
-    exportedAt: now, lastMergedAt: opts.lastMergedAt ?? 0,
-    videos, cards: review.cards, cardMeta, tombstones,
-    daysDev: readDaysDev(now),
-    positions: { watch: getAllWatchPos(), custom: getAllCustomPos(), read: getAllReadPos(), lastWay: getAllLastWay() },
-    posAt: readPosAt(),
-    ...(Object.keys(readLooked).length > 0 ? { readLooked } : {}),
-    ...(Object.keys(readGloss).length > 0 ? { readGloss } : {}),
-    ...(keptOrphans.length > 0 ? { keptOrphans } : {}),
-    ...(Object.keys(idRedirects).length > 0 ? { idRedirects } : {}),
-    ...(Object.keys(settings).length > 0 ? { settings } : {}),
-    ...(opts.clipPacks && Object.keys(opts.clipPacks).length > 0 ? { clipPacks: opts.clipPacks } : {}),
-    ...(audioOffers ? { audioOffers } : {}),
-    ...(audioHave.length > 0 ? { audioHave } : {}),
-    ...(Object.keys(audioAck).length > 0 ? { audioAck } : {}),
-  };
-  return { snapshot, subsByHash, localClipFiles, rawVideos, rawCards: review.cards, pendingClips };
-}
-
-function headerToVideoRecord(v: SyncVideoHeader, subtitleText: string, videoPath?: string): VideoRecord {
-  const { srtHash: _h, bornAt: _b, updatedBy: _u, importing: _i, ...base } = v;
-  const rec: VideoRecord = { ...base, subtitleText };
-  if (videoPath !== undefined) rec.videoPath = videoPath;
-  else delete rec.videoPath;
-  return rec;
-}
-
 export interface ApplyMergeArgs {
-  result: MergeResult;
+  result: MergeResult | SyncMergeResult;
   downloadedSubs: Record<string, string>;
+  downloadedVocabBases?: Record<string, Record<string, VocabEntry>>;
   platform: SyncPlatform;
   localOwnDir: string;
   candidatePathExists?: (p: string) => Promise<boolean>;
@@ -153,33 +81,6 @@ export interface ApplyMergeArgs {
 export interface ApplyMergeStats {
   skippedMissingSubVideos: string[];
   pendingClipsCount: number;
-}
-
-const isReadableLocalVideo = (r: VideoRecord | undefined): boolean => !!r && !r.importJob && !!r.subtitleText.trim();
-
-/** Re-run `mergeSnapshots` omitting unready rekey targets whose winning subtitle is missing locally & remotely. */
-export function remergeWithoutUnreadyRekeys(
-  localBundle: LocalSnapshotBundle,
-  peers: DeviceSnapshot[],
-  initialResult: MergeResult,
-  downloadedSubs: Record<string, string>,
-  mergeOpts: MergeOptions,
-): MergeResult {
-  const readableLocalIds = new Set(localBundle.rawVideos.filter(isReadableLocalVideo).map(v => v.id));
-  const missingTargets = new Set(
-    initialResult.rekeys.map(r => r.to).filter(to => {
-      if (readableLocalIds.has(to)) return false;
-      const w = initialResult.snapshot.videos.find(v => v.id === to);
-      return !w?.srtHash || !downloadedSubs[w.srtHash];
-    }),
-  );
-  if (missingTargets.size === 0) return initialResult;
-  const safePeers = peers.map(p => ({
-    ...p,
-    videos: p.videos.filter(v => !missingTargets.has(v.id)),
-    cards: p.cards.filter(c => !c.videoId || !missingTargets.has(c.videoId)),
-  }));
-  return mergeSnapshots(localBundle.snapshot, safePeers, mergeOpts);
 }
 
 /** Incrementally apply a `MergeResult` to IDB & localStorage without ever clearing stores or reloading. */
@@ -242,10 +143,22 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
           liveVideoIds.add(v.id);
           if (local.importJob) continue;
           const localHash = local.subtitleText ? srtHash(local.subtitleText) : '';
+          const subMissing = !!(v.srtHash && v.srtHash !== localHash && !downloadedSubs[v.srtHash]);
           const nextSub = v.srtHash && v.srtHash !== localHash && downloadedSubs[v.srtHash] ? downloadedSubs[v.srtHash] : local.subtitleText;
           const localP = remapPathIfMoved(local.videoPath);
           const nextPath = localP !== undefined ? localP : (movedMediaByWinner.get(v.id) ?? verifiedPaths[v.id] ?? remapPathIfMoved(v.videoPath));
           const mergedRec = headerToVideoRecord(v, nextSub, nextPath);
+          if (subMissing) {
+            mergedRec.subtitleText = local.subtitleText;
+            mergedRec.totalSubtitles = local.totalSubtitles;
+            mergedRec.videoFileName = local.videoFileName;
+            if (local.mediaKind !== undefined) mergedRec.mediaKind = local.mediaKind;
+            else delete mergedRec.mediaKind;
+            if (local.subsAt !== undefined) mergedRec.subsAt = local.subsAt;
+            else delete mergedRec.subsAt;
+            if (local.subsBy !== undefined) mergedRec.subsBy = local.subsBy;
+            else delete mergedRec.subsBy;
+          }
           if ((local.lastPracticed || 0) > (v.lastPracticed || 0)) {
             Object.assign(mergedRec, {
               currentSubtitleIndex: local.currentSubtitleIndex, currentSectionIndex: local.currentSectionIndex,
@@ -253,6 +166,9 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
               totalPracticeTime: Math.max(local.totalPracticeTime || 0, v.totalPracticeTime || 0),
             });
           }
+          const mergedRelisten = mergeRelistenState(local.relisten, v.relisten);
+          if (mergedRelisten) mergedRec.relisten = mergedRelisten;
+          else delete mergedRec.relisten;
           store.put(mergedRec);
         } else {
           const subText = v.srtHash ? downloadedSubs[v.srtHash] : undefined;
@@ -355,6 +271,52 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
       mStore.put({ id: META_SYNC_PENDING_CLIPS, map: nextPendingClips });
       mStore.put({ id: META_SYNC_REDIRECTS, map: nextRedirects });
       if (result.snapshot.settings) mStore.put({ id: META_SYNC_SETTINGS, map: result.snapshot.settings });
+
+      // Atomically persist merged vocab_base (adopted), vocab_delta (re-merged with live lookups & pruned against effectiveBase), and vocab_peer_cache.
+      const liveMetaRows = (mAllReq.result as Record<string, unknown>[] | undefined) ?? [];
+      const liveVocab = extractVocabFromReviewMeta(liveMetaRows);
+      const syncRes = result as Partial<SyncMergeResult>;
+      const adoptedBases = syncRes.adoptedVocabBases ?? {};
+      for (const [lang, adopted] of Object.entries(adoptedBases)) {
+        if (!liveVocab.bases[lang]) {
+          mStore.put({ id: `${VOCAB_BASE_PREFIX}${lang}`, hash: adopted.hash, entries: adopted.entries });
+        }
+      }
+      const incomingDeltas = result.snapshot.vocabDelta ?? {};
+      const vocabLangs = new Set<string>([
+        ...Object.keys(incomingDeltas),
+        ...Object.keys(adoptedBases),
+        ...Object.keys(liveVocab.deltas),
+      ]);
+      for (const lang of vocabLangs) {
+        const effectiveBase = liveVocab.bases[lang]?.entries ?? adoptedBases[lang]?.entries;
+        const mergedDelta = mergeVocabMaps(incomingDeltas[lang], liveVocab.deltas[lang]?.entries);
+        const cleanedDelta: Record<string, VocabEntry> = {};
+        for (const k of Object.keys(mergedDelta).sort()) {
+          const e = mergedDelta[k];
+          if (effectiveBase && entryDominatedBy(e, effectiveBase[k])) continue;
+          cleanedDelta[k] = e;
+        }
+        if (Object.keys(cleanedDelta).length > 0) {
+          mStore.put({ id: `${VOCAB_DELTA_PREFIX}${lang}`, entries: cleanedDelta });
+        } else if (liveVocab.deltas[lang]) {
+          mStore.delete(`${VOCAB_DELTA_PREFIX}${lang}`);
+        }
+      }
+      const activeVocabHashes = syncRes.activeVocabHashes ?? [];
+      if (args.downloadedVocabBases || Object.keys(liveVocab.peerCache).length > 0) {
+        const nextPeerCache = prunePeerCache(liveVocab.peerCache, args.downloadedVocabBases, activeVocabHashes);
+        if (Object.keys(nextPeerCache).length > 0) mStore.put({ id: META_VOCAB_PEER_CACHE, byHash: nextPeerCache });
+        else if (Object.keys(liveVocab.peerCache).length > 0) mStore.delete(META_VOCAB_PEER_CACHE);
+      }
+
+      // Atomically re-merge & persist permanent monthly growth ledger so in-flight ticks are never lost.
+      const liveLedgerData = extractLedgerFromReviewMeta(liveMetaRows);
+      const nextLedger = mergeLedgerDev(liveLedgerData.ledger, result.snapshot.ledger);
+      const nextVocabMonthly = mergeVocabMonthly(liveLedgerData.vocabMonthly, result.snapshot.vocabMonthly);
+      if (Object.keys(nextLedger).length > 0 || Object.keys(nextVocabMonthly).length > 0) {
+        mStore.put({ id: META_SYNC_LEDGER, ledger: nextLedger, vocabMonthly: nextVocabMonthly });
+      }
     };
     cAllReq.onsuccess = () => { cardsReady = true; run(); };
     mAllReq.onsuccess = () => { metaReady = true; run(); };
@@ -362,6 +324,8 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   }
 
   await setClip([], { kind: 'audio', file: '', from: 0 }).catch(() => {});
+  await refreshVocabCache().catch(() => {});
+  await refreshLedgerCache().catch(() => {});
 
   // 5. Re-read live stats, playback/reading positions, readLooked/readGloss & settings before committing.
   applyDaysDev(result.snapshot.daysDev);
@@ -411,44 +375,6 @@ export async function clearPendingClips(cardIds: string[]): Promise<void> {
     if (changed) mStore.put({ id: META_SYNC_PENDING_CLIPS, map });
   };
   await settleTx(tx, 'clear pending clips');
-}
-
-/** Validate and parse a remote/offline `DeviceSnapshot` JSON string; returns null if malformed. */
-export function parsePeerSnapshot(raw: string): DeviceSnapshot | null {
-  try {
-    const obj = JSON.parse(raw) as Partial<DeviceSnapshot> | null;
-    if (!isRecord(obj) || typeof obj.devId !== 'string' || !obj.devId || typeof obj.v !== 'number') return null;
-    if (!Array.isArray(obj.videos) || !Array.isArray(obj.cards)) return null;
-    const snap = obj as DeviceSnapshot;
-    if ('audioHave' in snap) {
-      snap.audioHave = Array.isArray(snap.audioHave)
-        ? snap.audioHave.filter((x): x is string => typeof x === 'string' && !!x)
-        : undefined;
-    }
-    if ('audioAck' in snap) {
-      if (isRecord(snap.audioAck)) {
-        const clean: Record<string, string> = {};
-        for (const [k, v] of Object.entries(snap.audioAck)) if (k && typeof v === 'string' && v) clean[k] = v;
-        snap.audioAck = clean;
-      } else snap.audioAck = undefined;
-    }
-    if ('audioOffers' in snap) {
-      if (isRecord(snap.audioOffers)) {
-        const clean: Record<string, SyncAudioOffer> = {};
-        for (const [k, v] of Object.entries(snap.audioOffers)) {
-          if (!k || !isRecord(v)) continue;
-          if (typeof v.file !== 'string' || !v.file || typeof v.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(v.sha256) ||
-            typeof v.bytes !== 'number' || !Number.isFinite(v.bytes) || v.bytes < 0 ||
-            typeof v.durSec !== 'number' || !Number.isFinite(v.durSec) || v.durSec < 0 ||
-            typeof v.createdAt !== 'number' || !Number.isFinite(v.createdAt)) continue;
-          const offerId = typeof v.offerId === 'string' && v.offerId ? v.offerId : undefined;
-          clean[k] = { file: v.file, sha256: v.sha256, bytes: v.bytes, durSec: v.durSec, createdAt: v.createdAt, ...(offerId ? { offerId } : {}) };
-        }
-        snap.audioOffers = clean;
-      } else snap.audioOffers = undefined;
-    }
-    return snap;
-  } catch { return null; }
 }
 
 /** Skip needed clips whose source video exists locally (can be cut locally for free). */

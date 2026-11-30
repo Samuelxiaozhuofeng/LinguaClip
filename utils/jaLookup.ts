@@ -1,5 +1,5 @@
 import { DictEntry, getDictChoice, getDictSources, lookupWord } from './dictionary';
-import { localDictsReady, lookupLocal } from './localDict';
+import * as LocalDict from './localDict';
 import { jaLemma, jaMorphs, kanaFold } from './japanese';
 import { JA_ALSO } from './jaPhrases';
 
@@ -33,10 +33,10 @@ export async function lookupJa(word: string): Promise<DictEntry[] | null> {
   // Local dictionaries find the dictionary form themselves from the clicked
   // word; what they lack goes the usual way below (lookupWord asks local again
   // for the lemma — cheap, and it may be all there is).
-  await localDictsReady(); // until the list is read, local dictionaries are not there yet
+  await LocalDict.localDictsReady(); // until the list is read, local dictionaries are not there yet
   const { online, local, localFirst } = getDictSources();
   if (local && localFirst) {
-    const found = await lookupLocal(word, 'ja');
+    const found = await LocalDict.lookupLocal(word, 'ja');
     if (found) return found;
   }
   const lemma = jaLemma(word);
@@ -58,7 +58,7 @@ export async function lookupJa(word: string): Promise<DictEntry[] | null> {
   if (found.length === 0 && parts.length > 1 && parts.every(p => /^[\p{Script=Katakana}ー]+$/u.test(p))) {
     for (const r of await Promise.all(parts.map(ask))) found.push(...(r ?? []));
   }
-  if (found.length) return found;
+  if (found.length) return local && found.some(e => e.source !== 'local') && LocalDict.attachLocalMeta ? LocalDict.attachLocalMeta(found, 'ja') : found;
   if (failure) throw failure;
   return null;
 }

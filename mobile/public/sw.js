@@ -4,11 +4,11 @@
 // /app/assets/: cache first. Never audio, /starter/, Groq, AI or feeds
 // (other origins and paths outside /app/ are not touched at all).
 // Some servers add Vary: Origin to build files, which would make the cached copies miss offline.
-const CACHE = 'linguaclip-app-v1';
+const CACHE = 'linguaclip-app-v2';
 const SCOPE = new URL(self.registration.scope).pathname; // '/app/'
 
-// The page, the build files it names and the first-paint theme script, so the first
-// visit already opens offline.
+// The page, the build files it names, the first-paint theme script, and the
+// shadowing AudioWorklet, so the first visit already opens and records offline.
 // Failing never holds the install up.
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(async c => {
@@ -16,7 +16,13 @@ self.addEventListener('install', e => {
     if (!res.ok) return;
     const html = await res.clone().text();
     await c.put(SCOPE, res);
-    await c.addAll([...new Set([...(html.match(new RegExp(`${SCOPE}assets/[^"'\\s)>]+`, 'g')) ?? []), `${SCOPE}theme-boot.js`])]);
+    await c.addAll([
+      ...new Set([
+        ...(html.match(new RegExp(`${SCOPE}assets/[^"'\\s)>]+`, 'g')) ?? []),
+        `${SCOPE}theme-boot.js`,
+        `${SCOPE}recorderWorklet.js`,
+      ]),
+    ]);
   }).catch(() => {}));
   self.skipWaiting();
 });

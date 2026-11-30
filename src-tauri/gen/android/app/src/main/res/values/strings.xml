@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">"LinguaClip"</string>
     <string name="main_activity_title">"LinguaClip"</string>
+    <string name="shortcut_continue_short">Continue</string>
+    <string name="shortcut_continue_long">Continue listening</string>
+    <string name="shortcut_review_short">Review</string>
+    <string name="shortcut_review_long">Review due cards</string>
 </resources>

@@ -17,10 +17,30 @@ export const VOICES: Record<string, string> = {
   nb: 'nb-NO-PernilleNeural',
 };
 
+// Second distinct Edge neural voice per language for dual-host AI dialogues (A/B).
+export const VOICES_B: Record<string, string> = {
+  en: 'en-US-GuyNeural',
+  es: 'es-ES-AlvaroNeural',
+  fr: 'fr-FR-HenriNeural',
+  de: 'de-DE-ConradNeural',
+  it: 'it-IT-DiegoNeural',
+  pt: 'pt-BR-AntonioNeural',
+  ja: 'ja-JP-KeitaNeural',
+  ko: 'ko-KR-InJoonNeural',
+  zh: 'zh-CN-YunxiNeural',
+  no: 'nb-NO-FinnNeural',
+  nb: 'nb-NO-FinnNeural',
+};
+
+export function voicePairFor(lang: string): [string, string] {
+  const key = lang.trim().toLowerCase().split(/[-_]/)[0];
+  return [VOICES[key] ?? VOICES.en, VOICES_B[key] ?? VOICES_B.en];
+}
+
 export type Clip = { text: string; lang: string; url: string | null };
 
-export async function loadClip(text: string, lang: string): Promise<Clip> {
-  const voice = VOICES[lang];
+export async function loadClip(text: string, lang: string, voiceOverride?: string): Promise<Clip> {
+  const voice = voiceOverride || VOICES[lang];
   const bytes = voice ? await synthesizeSpeech(text, voice) : null;
   const url = bytes ? URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' })) : null;
   return { text, lang, url };
@@ -38,15 +58,20 @@ export function stopClip() {
   if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
 }
 
-export function playClip(clip: Clip) {
+export function playClip(clip: Clip, onEnd?: () => void) {
   stopClip();
   if (clip.url) {
-    playing = new Audio(clip.url);
-    playing.play().catch(() => {});
+    const el = new Audio(clip.url);
+    playing = el;
+    el.onended = () => { if (playing === el) playing = null; onEnd?.(); };
+    el.onerror = () => { if (playing === el) playing = null; onEnd?.(); };
+    el.play().catch(() => { if (playing === el) playing = null; onEnd?.(); });
     return;
   }
-  if (typeof speechSynthesis === 'undefined') return;
+  if (typeof speechSynthesis === 'undefined') { onEnd?.(); return; }
   const u = new SpeechSynthesisUtterance(clip.text);
   u.lang = clip.lang;
+  u.onend = () => onEnd?.();
+  u.onerror = () => onEnd?.();
   speechSynthesis.speak(u);
 }

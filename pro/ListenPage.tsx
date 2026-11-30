@@ -5,9 +5,6 @@ import { Btn, Seg, useToast } from '../components/ui';
 import WayBar from '../components/WayBar';
 import type { StudyWay } from '../utils/studyWays';
 import ReaderLine from './ReaderLine';
-import DefinitionPanel from '../components/DefinitionPanel';
-import WatchSummary from '../components/WatchSummary';
-import ReviewSession from '../components/ReviewSession';
 import { JaBanner } from '../components/JaSetup';
 import { useSavedLines } from '../hooks/useSavedLines';
 import { lineAt, lineEnded, parseSRT, passed } from '../utils/srtParser';
@@ -23,13 +20,14 @@ import { lineKey, loose, matches } from '../utils/shortcuts';
 import { IS_WINDOWS } from '../utils/platform';
 import { useT, type DictKey } from '../utils/i18n';
 import { useListenText } from './useListenText';
-import { useListenWords, type Word } from './useListenWords';
-import { DrillBar, ListenBlind, PassCard, StepBar, rateText, useHeardAsk } from './ListenCoach';
+import { useListenWords } from './useListenWords';
+import { DrillBar, ListenBlind, StepBar, rateText, useHeardAsk } from './ListenCoach';
 import ListenBar from './ListenBar';
 import { useListenCards } from './useListenCards';
 import { recordRate } from './listenLevel';
-import PodcastPicker from './PodcastPicker';
 import type { Pick } from './podcastShows';
+import { recordVocabListenMissed } from '../utils/vocabBrain';
+import { ListenOverlays, useListenCondensed, useListenRelisten, useListenTutor } from './ListenOverlays';
 
 // Intensive listening for audio-only records (docs/private/podcast.md): 3 steps per section
 // (blind + mark hard -> loop hard lines blind until got-it/text -> summary), plus free mode.
@@ -215,11 +213,16 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
     }
     if (!cards.blocking.current) a.play().catch(() => {});
   };
+  const condensed = useListenCondensed(record.id);
   const lastSaved = useRef(0);
   const onTime = () => {
     check.current();
     const a = audio.current;
-    if (a && Math.abs(a.currentTime - lastSaved.current) > 5) { lastSaved.current = a.currentTime; setWatchPos(record.id, a.currentTime); }
+    if (!a) return;
+    const canCondense = !loop.on && !opts.current.autoPause && opts.current.target === null && !gap.current && !summaryRef.current && !cards.blocking.current;
+    const jumpTo = condensed.checkSkip(a, canCondense, opts.current.through ? lines : (sections[opts.current.sec]?.subtitles ?? lines));
+    if (jumpTo !== null) { seek(jumpTo, true); return; }
+    if (Math.abs(a.currentTime - lastSaved.current) > 5) { lastSaved.current = a.currentTime; setWatchPos(record.id, a.currentTime); }
   };
   useEffect(() => {
     const a = audio.current;
@@ -252,12 +255,15 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
     noteWord(word, line);
   }, [record.id, ja]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeLookup = () => { closeDef(); if (resumeAfter.current && !summaryRef.current) seek(resumeFrom.current, true); resumeAfter.current = false; };
+  const { tutorReady, tutorTarget, openListenTutor, openDefTutor, closeTutor } = useListenTutor({
+    record, lines, indexOf, dictLang, audio, gap, stopGap, resumeFrom, resumeAfter, summaryRef, seek, def, lookLine, cur, closeDef,
+  });
   // --- Saved lines (the same star as reading / watching) ---
-  const { savedIds, savedItems, toggleSave } = useSavedLines({ videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName });
+  const toast = useToast(); // S has no star under the finger: say what it did
+  const { savedIds, savedItems, toggleSave } = useSavedLines({ videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated });
   const saveRef = useRef(toggleSave);
   saveRef.current = toggleSave;
-  const onSave = useCallback((line: Subtitle) => saveRef.current(line), []);
-  const toast = useToast(); // S has no star under the finger: say what it did
+  const onSave = useCallback((line: Subtitle) => { if (record.generated) { toast.say(t('story.noReviewSave')); return; } saveRef.current(line); }, [record.generated]); // eslint-disable-line react-hooks/exhaustive-deps
   const { said, canAsk, ask } = useHeardAsk(record, sec, playing && effMode === 'hide', p => setPickerShow(p)); // "how much did you follow"
   // --- The summary at a section's end (or "done with this section") ---
   const summed = useRef(-1); // the section last summed up: its passes are over
@@ -274,8 +280,11 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
   const since = useRef(0);
   useEffect(() => { if (!summary) { since.current = sec; setWords([]); } }, [summary, duration]); // eslint-disable-line react-hooks/exhaustive-deps
   const heard = (id: number) => { const s = sectionOf.get(id) ?? -1; return s >= Math.min(since.current, sec) && s <= Math.max(since.current, sec); };
+  const [relistenRun, setRelistenRun] = useState(0);
   const lastSec = sec === sections.length - 1;
+  useListenRelisten(record.id, !!summary && (summary.ended || lastSec), marks.size, relistenRun, toast.say);
   const goSection = (i: number) => {
+    if (i === 0) setRelistenRun(n => n + 1);
     summed.current = -1; // heard again: its steps aren't over (the last section's end would skip them)
     setSummary(null);
     setFollow(true);
@@ -329,6 +338,7 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
     const on = marks.has(id);
     toast.say(t(on ? 'listen.unmarked' : onMsg));
     setMarks(m => { const n = new Map(m); if (on) n.delete(id); else n.set(id, 'open'); return n; });
+    if (!on && dictLang) { const ln = lines[indexOf.get(id) ?? -1]; if (ln) void recordVocabListenMissed(dictLang, ln.text).catch(console.error); }
   };
   const toggleMark = () => { if (cur) flipMark(cur.id, 'listen.marked'); };
   // A: the line just heard — in the gap after a line (or stopped at its end: pause() parks 0.02s before it) that's still it,
@@ -356,7 +366,7 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
   // --- Keys (a dictation round, while open, keeps every key to itself) ---
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229 || drill || pickerShow) return;
+    if (e.isComposing || e.keyCode === 229 || drill || pickerShow || tutorTarget) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (cards.blocking.current) { if (loose(e, 'watch.close') && cards.intro) { e.preventDefault(); cards.closeIntro(); } return; }
     if (loose(e, 'watch.close')) { if (def.word !== null || summary || passCard) e.preventDefault(); if (def.word !== null) closeLookup(); else if (summary) setSummary(null); else if (passCard) setPassCard(null); return; }
@@ -380,6 +390,7 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
     else if (matches(e, 'watch.autoPause')) act = () => { setAutoPause(!autoPause); saveWatchPrefs({ autoPause: !autoPause }); };
     else if (matches(e, 'watch.subs')) act = () => changeMode(MODES[(MODES.indexOf(effMode) + 1) % MODES.length]);
     else if (matches(e, 'watch.peek')) act = togglePeek;
+    else if (matches(e, 'watch.tutor') && tutorReady && cur && def.word === null && (effMode !== 'hide' || peek === cur.id)) act = () => openListenTutor(cur);
     if (!act) return;
     e.preventDefault();
     act();
@@ -400,7 +411,7 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
         <button type="button" onClick={onExit} className="press h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[26%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade">
           <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{record.podcast ? `${record.podcast.show} · ${record.displayName}` : record.displayName}</span>
         </button>
-        {onSwitchWay && <WayBar current="watch" record={record} hasReader={!!hasReader} hasListen variant="compact" blocked={!!drill || !!summary || !!pickerShow || cards.open || def.word !== null || passCard !== null || inDrill} onSelect={switchWay} />}
+        {onSwitchWay && <WayBar current="watch" record={record} hasReader={!!hasReader} hasListen variant="compact" blocked={!!drill || !!summary || !!pickerShow || cards.open || def.word !== null || passCard !== null || inDrill || !!tutorTarget} onSelect={switchWay} />}
         <div className="flex-1 flex justify-center">
           {passes ? <StepBar step={summary ? 3 : pass} onStep={goStep} onHelp={help} />
             : <Seg<WatchSubs> size="sm" value={effMode} onChange={changeMode} options={MODES.map(m => ({ value: m, label: t(`listen.mode_${m}` as DictKey), title: t('listen.modeKey') }))} />}
@@ -454,43 +465,32 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
             <Btn size="sm" onClick={() => goFree(false)} title={t('listen.routeTitle')}>{t('listen.route')}</Btn>
           </>}
         keys={inDrill ? t('listen.keysDrill') : undefined}
-        onSeek={seek} onPrev={prev} onNext={inDrill ? drillNext : next} onToggle={togglePlay}
-        onBack={() => seek((audio.current?.currentTime ?? 0) - SEEK)} onFwd={() => seek((audio.current?.currentTime ?? 0) + SEEK)} />
+        onSeek={s => { condensed.reset(); seek(s); }} onPrev={prev} onNext={inDrill ? drillNext : next} onToggle={togglePlay}
+        onBack={() => { condensed.reset(); seek((audio.current?.currentTime ?? 0) - SEEK); }} onFwd={() => { condensed.reset(); seek((audio.current?.currentTime ?? 0) + SEEK); }} />
 
-      {summary && !pickerShow && (
-        <WatchSummary
-          title={summary.ended || lastSec ? t('listen.allDone') : t('listen.sectionDone', { n: sec + 1 })}
-          savedEmpty={t('listen.savedEmpty')} saved={sumSaved} missed={sumMissed} busy={adding} looked={words} pickAll={passes}
-          top={canAsk && (!passes || pass === 1 || said.has(sec)) ? ask : null}
-          words={{
-            kept: w => kept.has((w as Word).key),
-            can: w => !!(w as Word).fields,
-            onKeep: w => keepOne(w as Word),
-            onKeepAll: () => words.filter(w => w.fields && !kept.has(w.key)).forEach(keepOne),
-          }}
-          actions={<>
-            {(drillMissing || addFail) && <span className="mr-auto text-[13px] text-mute">{t(addFail ? 'listen.addFail' : 'watch.drillMissing')}</span>}
-            <Btn onClick={onPractice}>{t('reader.pickPractice')}</Btn>
-            <Btn onClick={() => goSection(sec)}>{t('listen.again')}</Btn>
-            {onward && passes && <Btn onClick={() => { goFree(true); setThrough(true); goSection(sec + 1); }} title={t('listen.throughRestTitle')}>{t('listen.throughRest')}</Btn>}
-            {onward && <Btn tone={passes && (sumSaved.length || sumMissed.length) ? 'white' : 'accent'} autoFocus={passes && !sumSaved.length && !sumMissed.length} onClick={() => goSection(sec + 1)}>{t('listen.next')}</Btn>}
-          </>}
-          onClose={() => setSummary(null)}
-          onJump={line => { setSummary(null); pick(line); }}
-          onWord={w => lookUp(w.word, w.line)}
-          onDrill={picked => { startDrill(picked).catch(console.error); }}
-          onKeep={picked => { keepEnd(picked).catch(console.error); }} />
-      )}
-      {passCard !== null && !summary && !pickerShow && (
-        <PassCard hard={hard} ask={canAsk ? ask : null} on={easy ? t(hasSaved ? 'listen.toDrill' : lastSec ? 'listen.done' : 'listen.next') : null}
-          onStart={() => startPass(passCard + 1)} onOn={moveOn} onClose={() => setPassCard(null)} />
-      )}
-      {pickerShow && <PodcastPicker initialShow={pickerShow} onClose={() => setPickerShow(null)} onOpen={r => onOpen?.(r)} />}
-      {drill && <ReviewSession cards={drill} onClose={() => setDrill(null)} onFinish={passes && onward ? () => { setDrill(null); goSection(sec + 1); } : undefined} />}
-      {cards.node}
-      {def.word !== null && (
-        <DefinitionPanel key={def.word} def={def} onClose={closeLookup} onExplain={explain} onKeepWord={lookLine.current ? (w, d, x, ai) => keep(w, lookLine.current!, d, x, ai) : undefined} say={lookLine.current ? { videoId: record.id, text: lookLine.current.text, start: lookLine.current.startTime, end: lookLine.current.endTime } : null} />
-      )}
+      <ListenOverlays
+        record={record} dictLang={dictLang} sec={sec} lastSec={lastSec} passes={passes} onward={!!onward}
+        summary={summary} pickerShow={pickerShow} sumSaved={sumSaved} sumMissed={sumMissed}
+        adding={adding} words={words} canAsk={canAsk} pass={pass} hasSaid={said.has(sec)} ask={ask}
+        kept={kept} keepOne={keepOne} drillMissing={drillMissing} addFail={addFail}
+        onPractice={onPractice} onGoSection={goSection}
+        onThroughRest={() => { goFree(true); setThrough(true); goSection(sec + 1); }}
+        onCloseSummary={() => setSummary(null)}
+        onJumpLine={line => { setSummary(null); pick(line); }}
+        onWord={w => lookUp(w.word, w.line)}
+        onDrill={picked => { startDrill(picked).catch(console.error); }}
+        onKeepEnd={picked => { keepEnd(picked).catch(console.error); }}
+        passCard={passCard} hard={hard} easy={easy} hasSaved={hasSaved}
+        onStartPass={startPass} onMoveOn={moveOn} onClosePassCard={() => setPassCard(null)}
+        onClosePicker={() => setPickerShow(null)} onOpenRecord={onOpen}
+        drill={drill} onCloseDrill={() => setDrill(null)}
+        onFinishDrill={passes && onward ? () => { setDrill(null); goSection(sec + 1); } : undefined}
+        cardsNode={cards.node}
+        def={def} lookLine={lookLine.current} onCloseLookup={closeLookup} onExplain={explain}
+        onKeepWord={lookLine.current ? (w, d, x, ai) => keep(w, lookLine.current!, d, x, ai) : undefined}
+        onAskTutorFromDef={tutorReady ? openDefTutor : undefined}
+        tutorTarget={tutorTarget} onCloseTutor={closeTutor}
+      />
     </div>
   );
 };

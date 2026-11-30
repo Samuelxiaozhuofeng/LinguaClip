@@ -7,8 +7,10 @@ import { canCloze } from '../../utils/aiDrills';
 import { useT } from '../../utils/i18n';
 import { keywordLines } from '../../utils/keywordPrep';
 import { phrasesOn, preparePhrases, readPhrases, type Phrase } from '../../utils/phrasePrep';
-import { addWordIfNew, getAllCards, wordCardId } from '../../utils/review';
+import { getAllCards, wordCardId } from '../../utils/review';
 import { getWatchPrefs, saveWatchPrefs } from '../../utils/storage';
+import { inferVideoLang } from '../../utils/vocabBrain';
+import { saveWordCard } from '../useWordLookup';
 import type { TextMark } from './phrasePick';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -91,6 +93,7 @@ export const PhrasesCard: React.FC<{
   const [kept, setKept] = useState<Set<string> | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [alreadyHint, setAlreadyHint] = useState(false);
   const aliveRef = useRef(true);
 
   useEffect(() => {
@@ -119,6 +122,7 @@ export const PhrasesCard: React.FC<{
     const next = open === g ? g.places[(nth + 1) % g.places.length] : g.places[0];
     setActive(next);
     setFailed(false);
+    setAlreadyHint(false);
     onJump(next.sub);
   };
 
@@ -131,13 +135,20 @@ export const PhrasesCard: React.FC<{
     const id = idOf(p);
     setBusy(true);
     setFailed(false);
+    setAlreadyHint(false);
     const definition = `<b>${esc(p.base)}</b><br/>${esc(p.meaning)}${p.note ? `<br/>${esc(p.note)}` : ''}`;
-    addWordIfNew(
+    saveWordCard(
       { videoId: record.id, videoName: record.videoFileName, text: p.sub.text, start: p.sub.startTime, end: p.sub.endTime },
       p.text,
-      definition,
+      { definition, example: '', ai: '' },
+      undefined,
+      { generated: record.generated, lang: inferVideoLang(record), ifNewOnly: true },
     )
-      .then(() => { if (aliveRef.current) setKept(s => (s instanceof Set ? new Set(s).add(id) : s)); })
+      .then(res => {
+        if (!aliveRef.current) return;
+        if (res === 'already_exists') setAlreadyHint(true);
+        setKept(s => (s instanceof Set ? new Set(s).add(id) : s));
+      })
       .catch(e => { console.error(e); if (aliveRef.current) setFailed(true); })
       .finally(() => { if (aliveRef.current) setBusy(false); });
   };
@@ -222,6 +233,7 @@ export const PhrasesCard: React.FC<{
                       </div>
                     )}
                     {failed && <div className="text-xs text-accent mt-1">{t('keywords.addFail')}</div>}
+                    {alreadyHint && <div role="status" className="text-xs text-mute mt-1">{t('story.alreadyInDeck')}</div>}
                     {kept === 'error' && <div className="text-xs text-mute mt-1">{t('keywords.cardsUnreadable')}</div>}
                   </div>
                   <button

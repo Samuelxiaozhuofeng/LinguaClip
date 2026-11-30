@@ -14,8 +14,11 @@ import { buildSections, sectionLengthOf } from '../../utils/sections';
 import { getLooseJudge } from '../../utils/storage';
 import { getWordTokens } from '../../utils/textTokenizer';
 import { countLine } from '../../utils/today';
+import { persistEpisodeListenDone } from '../../utils/relisten';
+import { recordVocabListenKnown, recordVocabListenMissed } from '../../utils/vocabBrain';
 import { autoAddOn } from '../autoAdd';
 import { checkDictation, tokenizeDictation, type Checked } from '../dictation';
+import { haptic } from '../haptic';
 import { errText } from '../ui';
 import { useWordLookup } from '../useWordLookup';
 import { WordSheet } from '../WordSheet';
@@ -44,6 +47,7 @@ import type { WayProps } from './types';
 import { useCachedTrans } from './useCachedTrans';
 import { useKeyboardBackClose, useKeyboardInset } from './useKeyboardInset';
 import { PlayerAudio, useLinePlayer } from './useLinePlayer';
+import { MobileShadowingBar, useMobileShadowing } from '../ShadowingBar';
 
 export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, onExit, onReview }) => {
   const t = useT();
@@ -65,9 +69,7 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
   const trans = useCachedTrans(record.id, lines);
   const player = useLinePlayer(record, lines);
   const { savedIds, toggleSave } = useSavedLines({
-    videoId: record.id,
-    fullSubtitles: lines,
-    videoFileName: record.videoFileName,
+    videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated,
   });
   const { def, lookup, explain, close: closeDef, keep } = useWordLookup(lang, ja);
   const kbInset = useKeyboardInset();
@@ -86,6 +88,10 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
 
   const autoTimer = useRef<number | null>(null);
   const countedLinesRef = useRef<Set<number>>(new Set());
+  const episodeMissedRef = useRef<Set<number>>(new Set());
+  const relistenFiredRef = useRef<string | null>(null);
+  const [relistenRun, setRelistenRun] = useState(0);
+  const [relistenCompare, setRelistenCompare] = useState<{ prevMissed: number; lastMissed: number } | null>(null);
   const stuckLineRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const lenient = useMemo(getLooseJudge, []);
@@ -106,10 +112,24 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
   useEffect(() => {
     clearAuto();
     countedLinesRef.current = new Set();
+    episodeMissedRef.current = new Set();
+    relistenFiredRef.current = null;
+    setRelistenRun(0);
+    setRelistenCompare(null);
     setIdx(startIndexForSec(lines, startSec));
     setSectionSummary(null);
     setStatsBySec({});
   }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (sectionSummary === null || ranges.length === 0 || sectionSummary < ranges.length - 1) return;
+    const key = `${record.id}:${relistenRun}`;
+    if (relistenFiredRef.current === key) return;
+    relistenFiredRef.current = key;
+    void persistEpisodeListenDone(record.id, episodeMissedRef.current.size).then(res => {
+      if (res?.comparison) setRelistenCompare({ prevMissed: res.comparison.prevMissed, lastMissed: res.comparison.lastMissed });
+    }).catch(() => {});
+  }, [sectionSummary, ranges.length, record.id, relistenRun]);
 
   const line: Subtitle | undefined = lines[idx];
   const curRange = useMemo(() => sectionForLine(ranges, idx), [ranges, idx]);
@@ -168,7 +188,9 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
   const recordStuck = useCallback((reason: 'wrong' | 'peek') => {
     if (!line || stuckLineRef.current) return;
     stuckLineRef.current = true;
+    episodeMissedRef.current.add(line.id);
     setStatsBySec(prev => recordSectionStuck(prev, curSecIdx, line.id));
+    if (record.generated) return;
     clearMastered(record.id, line.startTime).catch(() => {});
     if (autoAddOn()) {
       addLine(
@@ -183,7 +205,7 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
         reason,
       ).catch(console.error);
     }
-  }, [curSecIdx, line, record.id, record.videoFileName, record.videoPath]);
+  }, [curSecIdx, line, record.generated, record.id, record.videoFileName, record.videoPath]);
 
   const handleSubmit = useCallback(() => {
     if (!line || !typed.trim()) return;
@@ -194,6 +216,8 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     if (checked.correct) {
       if (!everRevealed && hinted.size === 0 && !stuckLineRef.current) {
         setStatsBySec(prev => recordSectionIndependent(prev, curSecIdx, line.id));
+        haptic('success');
+        if (lang) void recordVocabListenKnown(lang, line.text).catch(console.error);
       }
       clearAuto();
       autoTimer.current = window.setTimeout(() => {
@@ -201,8 +225,13 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
         advance();
       }, AUTO_NEXT_MS);
     } else {
+      haptic('error');
       setWrongTries(n => n + 1);
       recordStuck('wrong');
+      if (lang) {
+        const missed = checked.pieces.filter(p => p.kind === 'miss').map(p => p.s);
+        void recordVocabListenMissed(lang, missed.length ? missed : line.text).catch(console.error);
+      }
     }
   }, [advance, clearAuto, countOnce, curSecIdx, everRevealed, hinted.size, lang, lenient, line, recordStuck, typed]);
 
@@ -211,12 +240,14 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     const nextIdx = nextHintIndex(line.text, typed, hinted, lenient, lang);
     if (nextIdx < 0) return;
     recordStuck('peek');
+    const hintedWord = getWordTokens(tokens)[nextIdx]?.value;
+    if (lang && hintedWord) void recordVocabListenMissed(lang, [hintedWord]).catch(console.error);
     setHinted(prev => {
       const next = new Set(prev);
       next.add(nextIdx);
       return next;
     });
-  }, [hinted, lang, lenient, line, recordStuck, result?.correct, revealed, typed]);
+  }, [hinted, lang, lenient, line, recordStuck, result?.correct, revealed, tokens, typed]);
 
   const handleReveal = useCallback(() => {
     if (!line || revealed) return;
@@ -226,7 +257,8 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     setEverRevealed(true);
     setResult(null);
     recordStuck('peek');
-  }, [clearAuto, countOnce, line, recordStuck, revealed]);
+    if (lang) void recordVocabListenMissed(lang, line.text).catch(console.error);
+  }, [clearAuto, countOnce, lang, line, recordStuck, revealed]);
 
   const prevIdx = prevLineInSection(idx, curRange);
   const handlePrev = useCallback(() => {
@@ -255,9 +287,23 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     void lookup(word, line, aroundOf(lines, idx));
   };
 
+  const answered = revealed || result !== null;
+  const shadow = useMobileShadowing({
+    line,
+    lang,
+    playing: player.playing,
+    holdEndCount: player.holdEndCount,
+    blocked: !!def || showBreakdown,
+    gapBlocked: typed.length > 0 && !answered,
+    disabled: sectionSummary !== null,
+    onPauseMain: player.pause,
+    onPlayOriginal: handleReplay,
+    onAdvance: advance,
+  });
+
   const wordRef = useMemo(
-    () => ({ videoId: record.id, videoName: record.videoFileName }),
-    [record.id, record.videoFileName],
+    () => ({ videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang }),
+    [record.id, record.videoFileName, record.generated, lang],
   );
 
   if (lines.length === 0) {
@@ -283,6 +329,11 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     return (
       <>
         <PlayerAudio player={player} />
+        {!nextSec && relistenCompare && (
+          <p role="status" className="mx-5 mt-3 px-4 py-2 rounded-xl bg-page shadow-card text-center text-[13px] font-medium text-ink">
+            {t('relisten.compare', { prev: relistenCompare.prevMissed, now: relistenCompare.lastMissed })}
+          </p>
+        )}
         <DictSectionSummary
           sectionNum={sectionSummary + 1}
           totalSections={ranges.length}
@@ -291,6 +342,12 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
           autoAddEnabled={autoAddOn()}
           onReview={onReview}
           onRetrySection={() => {
+            if (sectionSummary === 0) {
+              episodeMissedRef.current = new Set();
+              relistenFiredRef.current = null;
+              setRelistenCompare(null);
+              setRelistenRun(n => n + 1);
+            }
             setStatsBySec(prev => clearSectionStats(prev, sectionSummary));
             setSectionSummary(null);
             setIdx(finished ? finished.startIdx : 0);
@@ -313,7 +370,6 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
   const isSaved = !!line && savedIds.has(line.id);
   const curSecStats = getSectionStats(statsBySec, curSecIdx);
   const canHint = !!line && !revealed && !result?.correct && nextHintIndex(line.text, typed, hinted, lenient, lang) >= 0;
-  const answered = revealed || result !== null;
 
   return (
     <div
@@ -359,6 +415,8 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
             />
           )}
         </div>
+
+        <MobileShadowingBar shadow={shadow} />
       </div>
 
       <DictDock
@@ -394,6 +452,7 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
         <WordSheet
           key={`${def.word}|${def.line.id}`}
           def={def}
+          videoId={record.id}
           onClose={closeDef}
           onExplain={explain}
           onKeep={k => keep(k, wordRef)}

@@ -249,8 +249,13 @@ export const LocalDictPanel: React.FC = () => {
               <div className="flex flex-col gap-2">
                 {recommendedFor(ui, lang).map(r => {
                   const installed = isInstalled(r, list);
-                  const gloss = t(r.gloss === 'zh' ? 'localDict.glossZh' : 'localDict.glossEn');
-                  const desc = `${gloss}${r.gloss === 'zh' ? `（${t('localDict.fewer')}）` : ''} · ${r.mb} MB`;
+                  const gloss = r.kind === 'freq'
+                    ? t('localDict.kindFreq')
+                    : r.kind === 'pitch'
+                      ? t('localDict.kindPitch')
+                      : t(r.gloss === 'zh' ? 'localDict.glossZh' : 'localDict.glossEn');
+                  const note = !r.kind || r.kind === 'def' ? (r.gloss === 'zh' ? `（${t('localDict.fewer')}）` : '') : '';
+                  const desc = `${gloss}${note} · ${r.mb} MB`;
                   return (
                     <div key={r.title} className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">

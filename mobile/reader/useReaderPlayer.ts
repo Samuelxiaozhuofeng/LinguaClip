@@ -12,8 +12,21 @@ import {
   type EngineCue,
 } from '../platform/audioEngine';
 import { clearPlayingProbe, setPlayingProbe } from '../../utils/today';
+import { getSpeed, saveSpeed, SPEEDS as DESKTOP_SPEEDS } from '../../utils/speedPref';
 
 export type ReadPlayMode = 'single' | 'continuous';
+export const READER_SPEEDS = DESKTOP_SPEEDS.watch;
+
+export function readReaderSpeed(): number {
+  const v = getSpeed('watch');
+  return READER_SPEEDS.includes(v) ? v : 1;
+}
+
+export function writeReaderSpeed(r: number): number {
+  const safe = READER_SPEEDS.includes(r) ? r : 1;
+  saveSpeed('watch', safe);
+  return safe;
+}
 
 export interface ReaderPlayer {
   bindAudio: (el: HTMLAudioElement | null) => void;
@@ -30,8 +43,10 @@ export interface ReaderPlayer {
   playLine: (i: number, overrideMode?: ReadPlayMode) => void;
   /** Update highlighted line without starting playback (e.g., jumping to a phrase or resuming). */
   focusLine: (i: number) => void;
-  pause: () => void;
+  pause: () => Promise<void>;
   toggle: () => void;
+  /** Monotonic count incremented only when single-line playback reaches holdAt end. */
+  holdEndCount: number;
 }
 
 export function useReaderPlayer(
@@ -44,12 +59,15 @@ export function useReaderPlayer(
   const [ready, setReady] = useState(false);
   const [errorCode, setErrorCode] = useState('');
   const [playing, setPlaying] = useState(false);
-  const [rate, setRateState] = useState(1);
+  const [rate, setRateState] = useState(readReaderSpeed);
   const [mode, setModeState] = useState<ReadPlayMode>('single');
   const [current, setCurrent] = useState(initialIndex);
+  const [holdEndCount, setHoldEndCount] = useState(0);
 
   const engine = useRef<AudioEngine | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
   const linesRef = useRef(lines);
   linesRef.current = lines;
   const modeRef = useRef<ReadPlayMode>(mode);
@@ -125,6 +143,7 @@ export function useReaderPlayer(
         if (cancelled) return;
         playingRef.current = false;
         setPlaying(false);
+        setHoldEndCount(n => n + 1);
       },
       onEnded: () => {
         if (cancelled) return;
@@ -164,7 +183,7 @@ export function useReaderPlayer(
           artworkUri: record.podcast?.image ?? '',
           startSec: linesRef.current[Math.max(0, currentRef.current)]?.startTime ?? 0,
           autoPlay: false,
-          rate: 1,
+          rate: rateRef.current,
           cues,
           stopsSec: [],
         });
@@ -210,13 +229,13 @@ export function useReaderPlayer(
 
   const pause = useCallback(() => {
     pending.current = null;
-    engine.current?.pause();
+    return engine.current?.pause() ?? Promise.resolve();
   }, []);
 
   const toggle = useCallback(() => {
     if (noAudio) return;
     if (playingRef.current) {
-      pause();
+      void pause();
       return;
     }
     const idx = currentRef.current >= 0 ? currentRef.current : 0;
@@ -224,8 +243,10 @@ export function useReaderPlayer(
   }, [noAudio, pause, playLine]);
 
   const setRate = useCallback((r: number) => {
-    setRateState(r);
-    engine.current?.setRate(r);
+    const safe = writeReaderSpeed(r);
+    rateRef.current = safe;
+    setRateState(safe);
+    engine.current?.setRate(safe);
   }, []);
 
   const setMode = useCallback((m: ReadPlayMode) => {
@@ -237,7 +258,7 @@ export function useReaderPlayer(
     eng.holdAt(m === 'single' && curLine ? curLine.endTime : null);
   }, []);
 
-  return { bindAudio, ready, noAudio, errorCode, playing, rate, mode, current, setRate, setMode, playLine, focusLine, pause, toggle };
+  return { bindAudio, ready, noAudio, errorCode, playing, rate, mode, current, setRate, setMode, playLine, focusLine, pause, toggle, holdEndCount };
 }
 
 export const ReaderAudio: React.FC<{ player: ReaderPlayer }> = ({ player }) =>

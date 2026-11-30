@@ -5,13 +5,14 @@ import { DeckLang, DECK_LANGS, cardLangs, langName } from '../utils/deckLang';
 import { getAllVideoRecords } from '../utils/videoStorage';
 import { parseSRT } from '../utils/srtParser';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { getLastWay, getWatchPos } from '../utils/storage';
+import { getLastWay, getStoryStudio, getWatchPos } from '../utils/storage';
 import { ShelfPos, cardFinished, cardWhere, lastWayName, lastWaySec } from '../utils/lastWayCard';
 import { Listen } from '@pro';
-import { Play } from 'lucide-react';
+import { Play, Sparkles } from 'lucide-react';
 import { Btn, Seg } from './ui';
 import CardsPage from './CardsPage';
 import ReviewSession from './ReviewSession';
+import StoryStudioModal from './StoryStudioModal';
 import { useT, getLang } from '../utils/i18n';
 
 // A library page (sentences, or words): start reviewing what is due, the week ahead, every card below.
@@ -59,6 +60,8 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
   const [deck, setDeck] = useState<Deck>(initialDeck);
   useEffect(() => { setDeck(initialDeck); }, [initialDeck]);
   const [session, setSession] = useState<{ cards: ReviewCard[]; deck: Deck | 'all' } | null>(null);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const storyOn = getStoryStudio();
   const [picked, setPicked] = useState(loadLang);
   const pickLang = (v: DeckLang | 'all') => {
     setPicked(v);
@@ -94,6 +97,10 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
     return records.find(r => !r.importJob && !!r.subtitleText && !isFinished(r));
   }, [records, t]);
 
+  const recordById = useMemo(
+    () => (records ? new Map(records.map(r => [r.id, r])) : null),
+    [records],
+  );
   const langs = useMemo(() => cards && records ? cardLangs(cards, records) : null, [cards, records]);
   const langOf = (c: ReviewCard) => langs?.get(c.id) ?? cardLangs([c], records ?? []).get(c.id)!;
   const allCards = cards ?? [];
@@ -141,6 +148,11 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
               <Btn size="sm" flat onClick={() => startSession('word')}>{t('review.onlyWords', { n: counts.word.due })}</Btn>
             </>
           )}
+          {storyOn && (
+            <Btn size="sm" onClick={() => setStoryOpen(true)}>
+              <Sparkles size={14} className="text-accent" /> {t('story.entryBtn')}
+            </Btn>
+          )}
           <span className="text-sm text-mute">{t('review.total', { n: totalAll })}</span>
         </div>
       </section>
@@ -164,7 +176,7 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
         </div>}
       </div>
 
-      <CardsPage key={deck} deck={deck} cards={cards && all} />
+      <CardsPage key={deck} deck={deck} cards={cards && all} recordById={recordById} />
 
       {session && (
         <ReviewSession
@@ -178,6 +190,13 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
             label: t('home.continueMode', { mode: t(lead.podcast && Listen ? 'custom.listen' : lastWayName(lead, getLastWay(lead.id), !!Listen)) }),
             onClick: () => { setSession(null); onResume(lead); },
           } : undefined}
+        />
+      )}
+      {storyOn && storyOpen && (
+        <StoryStudioModal
+          initialLang={lang !== 'all' && lang !== 'other' ? lang : undefined}
+          onClose={() => setStoryOpen(false)}
+          onOpen={onResume ? r => { setStoryOpen(false); onResume(r); } : undefined}
         />
       )}
     </div>

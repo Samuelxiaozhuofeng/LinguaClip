@@ -6,12 +6,12 @@ const STORAGE_KEY_PRACTICE = 'linguaclip_practice_config';
 const STORAGE_KEY_AUDIO_PADDING = 'linguaclip_audio_padding';
 export const STORAGE_KEY_LIBRARY_FILTER = 'linguaclip_library_filter';
 
-export type LibraryFilter = 'all' | 'video' | 'podcast';
+export type LibraryFilter = 'all' | 'video' | 'podcast' | 'article';
 
 export const getLibraryFilter = (): LibraryFilter => {
   try {
     const v = localStorage.getItem(STORAGE_KEY_LIBRARY_FILTER);
-    return v === 'video' || v === 'podcast' ? v : 'all';
+    return v === 'video' || v === 'podcast' || v === 'article' ? v : 'all';
   } catch {
     return 'all';
   }
@@ -84,7 +84,18 @@ export const getTodayBar = () => getPracticeConfig().todayBar !== false;
 export const getLooseJudge = () => getPracticeConfig().looseJudge !== false;
 export const getSubtitleMaskOn = () => getPracticeConfig().subtitleMask !== false;
 export const getSlowReplay = () => getPracticeConfig().slowReplay !== false;
-export const setPracticeFlag = (key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay', on: boolean) => savePracticeConfig({ ...getPracticeConfig(), [key]: on });
+export const getVocabPct = () => getPracticeConfig().vocabPct !== false;
+export const getVocabMarks = () => getPracticeConfig().vocabMarks === true;
+export const getCrossAppear = () => getPracticeConfig().crossAppear !== false;
+export const getShadowing = () => getPracticeConfig().shadowing === true;
+export const getRelistenOn = () => getPracticeConfig().relistenOn !== false;
+export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
+export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
+export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
+export const setPracticeFlag = (
+  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay',
+  on: boolean,
+) => savePracticeConfig({ ...getPracticeConfig(), [key]: on });
 
 // --- Audio Padding Config Storage ---
 
@@ -248,7 +259,7 @@ export type ReaderSize = 's' | 'm' | 'l'; // the reader's video column (docs/rea
 // listenSubs / podLang / listenThrough: the podcast page's (docs/private/podcast.md) — how much text shows, which
 // language's shows are listed, whether a section's end plays on (free listening). listenIntro: the four-step card was seen.
 // listenTries: step 2 plays each hard line this many times blind before showing its text.
-export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; phraseMarks: boolean };
+export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; phraseMarks: boolean; watchTrans: boolean };
 export const LISTEN_TRIES = [2, 3, 4, 5];
 export const LIST_PCT = { min: 20, max: 50, def: 30 };
 
@@ -259,10 +270,10 @@ export const getWatchPrefs = (): WatchPrefs => {
     return {
       subs: v.subs === 'blur' || v.subs === 'hide' ? v.subs : 'show', autoPause: v.autoPause === true, chosen: v.chosen !== false, pin: v.pin === true, list: v.list === true, listPct: pct, readBy: v.readBy === 'section' ? 'section' : 'all', kana: v.kana !== false, autoClip: v.autoClip === true,
       listenSubs: v.listenSubs === 'blur' || v.listenSubs === 'show' ? 'show' : 'hide', podLang: typeof v.podLang === 'string' ? v.podLang : '', listenThrough: v.listenThrough === true, listenIntro: v.listenIntro === true, listenTries: LISTEN_TRIES.includes(v.listenTries) ? v.listenTries : 3,
-      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', phraseMarks: v.phraseMarks === true,
+      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', phraseMarks: v.phraseMarks === true, watchTrans: v.watchTrans === true,
     };
   } catch {
-    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', phraseMarks: false };
+    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', phraseMarks: false, watchTrans: false };
   }
 };
 

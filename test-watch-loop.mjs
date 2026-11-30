@@ -135,4 +135,205 @@ assert.equal(shouldLoopAtVideoEnd({ ...base, loopOn: true, times: 0, plays: 1, b
   assert.equal(clock2.tryEndLoop(), false, 'ending in end credits must not loop last line');
 }
 
+// 8. D2: One-shot single-line playback ("原声" in watch shadowing) stops at line end even when autoPause & loopOn are OFF.
+{
+  const lines = [
+    { id: 1, startTime: 0, endTime: 10, text: 'first' },
+    { id: 2, startTime: 10, endTime: 20, text: 'second' },
+  ];
+  let curState = { at: 0, on: true };
+  const video = { currentTime: 5, duration: 20, paused: true, playbackRate: 1, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+  const loop = useWatchLoop(); // loopOn = false
+  const clock = useWatchClock({
+    videoRef: { current: video }, lines, loop, autoPause: false, busy: () => false, blocked: false,
+    onCur: (at, on) => { curState = { at, on }; },
+  });
+
+  assert.equal(typeof clock.playLineOnce, 'function', 'D2: useWatchClock must expose playLineOnce');
+  clock.playLineOnce(lines[0]);
+  assert.equal(video.currentTime, 0, 'D2: playLineOnce seeks to line start');
+  assert.equal(video.paused, false, 'D2: playLineOnce starts playback');
+
+  video.currentTime = 5;
+  clock.checkClock();
+  assert.equal(video.paused, false, 'D2: still playing mid-line');
+  assert.equal(curState.at, 0, 'D2: still on line 0');
+
+  // Playback crosses into abutting line 1 (10.05 >= 10.00): must pause & hold on line 0 so recording is NOT reset!
+  video.currentTime = 10.05;
+  clock.checkClock();
+  assert.equal(video.paused, true, 'D2: one-shot original playback must pause at line end even with autoPause=false');
+  assert.ok(video.currentTime < 10 && video.currentTime >= 0, 'D2: rewinds slightly inside line 0');
+  assert.equal(curState.at, 0, 'D2: target stays on line 0 (does not advance to line 1)');
+
+  // One-shot was consumed: resuming playback manually plays through normally into line 1.
+  video.play();
+  video.currentTime = 10.2;
+  clock.checkClock();
+  assert.equal(video.paused, false, 'D2: normal playback continues after one-shot is consumed');
+  assert.equal(curState.at, 1, 'D2: normal playback advances to line 1');
+
+  // One-shot on the final line hitting video `ended` must stay on line 1 instead of jumping to summary.
+  clock.playLineOnce(lines[1]);
+  video.currentTime = 19.95;
+  clock.checkClock();
+  video.currentTime = 20.0;
+  video.paused = true;
+  assert.equal(clock.tryEndLoop(), true, 'D2: one-shot on last line intercepts ended instead of opening summary');
+  assert.ok(video.currentTime < 20.0 && video.currentTime >= 10.0, 'D2: rewinds slightly off duration on last line');
+}
+
+// 9. Item 3 & Item 4: blocked mid-one-shot preserves one-shot boundary (with real effects), and overlapping subtitles stay pinned
+{
+  const effOut = join(tmpdir(), `watch-loop-eff-${process.pid}.mjs`);
+  await build({
+    stdin: {
+      contents: `export { useWatchClock, useWatchLoop } from './hooks/useWatchLoop'; export { __reset, __render } from 'react';`,
+      resolveDir: '.',
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'esm',
+    outfile: effOut,
+    logLevel: 'error',
+    plugins: [{
+      name: 'react-eff-watch',
+      setup(b) {
+        b.onResolve({ filter: /^react$/ }, () => ({ path: 'react-eff', namespace: 'shim' }));
+        b.onLoad({ filter: /^react-eff$/, namespace: 'shim' }, () => ({
+          loader: 'js',
+          contents: `
+            let states = [], refs = [], cbs = [], effects = [], si = 0, ri = 0, ci = 0, ei = 0;
+            const same = (a, b) => !!a && !!b && a.length === b.length && a.every((d, k) => Object.is(d, b[k]));
+            export const __reset = () => { for (const e of effects) e?.cleanup?.(); states = []; refs = []; cbs = []; effects = []; si = ri = ci = ei = 0; };
+            export const __render = (fn) => {
+              si = ri = ci = ei = 0;
+              let out = fn();
+              for (const e of effects) { if (e && e.pending) { e.pending = false; e.cleanup?.(); e.cleanup = e.cb() || undefined; } }
+              return out;
+            };
+            export const useState = init => { const i = si++; if (!(i in states)) states[i] = typeof init === 'function' ? init() : init; return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; };
+            export const useRef = init => { const i = ri++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; };
+            export const useCallback = (fn, deps) => { const i = ci++; if (cbs[i] && same(deps, cbs[i].deps)) return cbs[i].fn; cbs[i] = { fn, deps }; return fn; };
+            export const useEffect = (cb, deps) => { const i = ei++; const prev = effects[i]; if (!prev || !deps || !same(deps, prev.deps)) effects[i] = { cb, deps, cleanup: prev?.cleanup, pending: true }; };
+            export const useSyncExternalStore = (_s, g) => g();
+          `,
+        }));
+      },
+    }],
+  });
+  const W = await import(effOut);
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    // 9a. Item 3: Opening lookup / tutor / subtitle-edit (blocked=true) mid-one-shot must NOT clear one-shot
+    W.__reset();
+    let lines = [
+      { id: 1, startTime: 0, endTime: 10, text: 'first' },
+      { id: 2, startTime: 10, endTime: 20, text: 'second' },
+    ];
+    let blocked = false;
+    let curState = { at: 0, on: true };
+    const video = { currentTime: 5, duration: 20, paused: true, playbackRate: 1, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+    const render = () => W.__render(() => {
+      const loop = W.useWatchLoop();
+      return W.useWatchClock({ videoRef: { current: video }, lines, loop, autoPause: false, busy: () => false, blocked, onCur: (at, on) => { curState = { at, on }; } });
+    });
+
+    let clock = render();
+    clock.playLineOnce(lines[0]);
+    video.currentTime = 4;
+    clock.checkClock();
+    assert.equal(video.paused, false);
+
+    // Mid-playback lookup / tutor / edit opens: video pauses & blocked becomes true
+    video.pause();
+    blocked = true;
+    clock = render();
+    clock.checkClock();
+
+    // Even if user saved a subtitle text edit while blocked (new lines array), one-shot must survive!
+    lines = [
+      { id: 1, startTime: 0, endTime: 10, text: 'first edited' },
+      { id: 2, startTime: 10, endTime: 20, text: 'second' },
+    ];
+    blocked = false;
+    clock = render();
+    video.play(); // simulates unpause()
+    video.currentTime = 10.05;
+    clock.checkClock();
+    assert.equal(video.paused, true, 'Item3: closing overlay & resuming must still stop at line 0 end');
+    assert.equal(curState.at, 0, 'Item3: cur stays on line 0 so shadowing recording is NOT reset');
+
+    // Manual Space (clearOneShot) or seek still clears one-shot
+    clock.playLineOnce(lines[0]);
+    clock.clearOneShot();
+    video.currentTime = 10.05;
+    clock.checkClock();
+    assert.equal(video.paused, false, 'Item3: manual clearOneShot lets playback continue past line end');
+    assert.equal(curState.at, 1);
+
+    // 9b. Item 4: Overlapping subtitles (line 0: 0-4s, line 1: 3-6s) stay pinned on line 0 during & after one-shot
+    W.__reset();
+    const overlapLines = [
+      { id: 1, startTime: 0, endTime: 4, text: 'overlap first' },
+      { id: 2, startTime: 3, endTime: 6, text: 'overlap second' },
+    ];
+    lines = overlapLines;
+    blocked = false;
+    curState = { at: 0, on: true };
+    const vOv = { currentTime: 0, duration: 10, paused: true, playbackRate: 1, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+    const renderOv = () => W.__render(() => {
+      const loop = W.useWatchLoop();
+      return W.useWatchClock({ videoRef: { current: vOv }, lines, loop, autoPause: false, busy: () => false, blocked, onCur: (at, on) => { curState = { at, on }; } });
+    });
+
+    clock = renderOv();
+    clock.playLineOnce(overlapLines[0]);
+    // At 3.2s (inside overlap with line 1): must remain on line 0!
+    vOv.currentTime = 3.2;
+    clock.checkClock();
+    assert.equal(vOv.paused, false, 'Item4: still playing line 0 at 3.2s');
+    assert.equal(curState.at, 0, 'Item4: overlapping line 1 at 3.2s must NOT steal current line during one-shot');
+
+    // Reaches line 0 end (4.02s): pauses and stays on line 0
+    vOv.currentTime = 4.02;
+    clock.checkClock();
+    assert.equal(vOv.paused, true, 'Item4: pauses at line 0 end (4s)');
+    assert.equal(curState.at, 0, 'Item4: stays on line 0 when stopping at 4s');
+
+    // Subsequent rAF ticks while paused at 3.98s must KEEP line 0 pinned (not jump to line 1!)
+    clock.checkClock();
+    clock.checkClock();
+    assert.equal(curState.at, 0, 'Item4: stays pinned on line 0 across paused frames after stop');
+
+    // Shadowing playMine/startRec calls clearOneShot(true) while paused: must KEEP pin on line 0
+    clock.clearOneShot(true);
+    clock.checkClock();
+    assert.equal(curState.at, 0, 'Item4: clearOneShot(true) keeps pin on line 0 while paused');
+
+    // Resuming normal playback unpins and advances to line 1
+    vOv.play();
+    vOv.currentTime = 4.1;
+    clock.checkClock();
+    assert.equal(curState.at, 1, 'Item4: resuming normal playback releases pin and moves to line 1');
+
+    // Seeking while pinned also releases pin
+    clock.playLineOnce(overlapLines[0]);
+    vOv.currentTime = 4.02;
+    clock.checkClock();
+    assert.equal(curState.at, 0);
+    clock.seek(3.5, false);
+    clock.checkClock();
+    assert.equal(curState.at, 1, 'Item4: seeking releases pin and updates to line 1');
+  } finally {
+    W.__reset();
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCaf;
+  }
+}
+
 console.log('test-watch-loop: all passed');

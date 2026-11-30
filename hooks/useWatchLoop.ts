@@ -127,16 +127,46 @@ export function useWatchClock(opts: {
   const lastPlayT = useRef(0);
   const heldAt = useRef(-1);
   const completedAt = useRef(-1);
+  const oneShotRef = useRef<{ lineId: number; index: number; startTime: number; endTime: number } | null>(null);
+  const pinnedRef = useRef<{ lineId: number; index: number; endTime: number } | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
   useEffect(() => { if (opts.blocked) opts.loop.clearGap(); }, [opts.blocked, opts.loop.clearGap]);
-  useEffect(() => { opts.loop.clearGap(); opts.loop.resetPlays(); completedAt.current = -1; }, [opts.lines, opts.loop.clearGap, opts.loop.resetPlays]);
+  useEffect(() => {
+    opts.loop.clearGap();
+    opts.loop.resetPlays();
+    completedAt.current = -1;
+    const os = oneShotRef.current;
+    if (os) {
+      const idx = opts.lines.findIndex(l => l.id === os.lineId);
+      oneShotRef.current = idx >= 0
+        ? { lineId: opts.lines[idx].id, index: idx, startTime: opts.lines[idx].startTime, endTime: opts.lines[idx].endTime }
+        : null;
+    }
+    const pin = pinnedRef.current;
+    if (pin) {
+      const idx = opts.lines.findIndex(l => l.id === pin.lineId);
+      pinnedRef.current = idx >= 0 ? { lineId: opts.lines[idx].id, index: idx, endTime: opts.lines[idx].endTime } : null;
+    }
+  }, [opts.lines, opts.loop.clearGap, opts.loop.resetPlays]);
+
+  const clearOneShot = useCallback((keepPin = false) => {
+    const os = oneShotRef.current;
+    oneShotRef.current = null;
+    if (keepPin) {
+      if (os && os.index >= 0) pinnedRef.current = { lineId: os.lineId, index: os.index, endTime: os.endTime };
+    } else {
+      pinnedRef.current = null;
+    }
+  }, []);
 
   const seek = useCallback((sec: number, play = false, keepPlays = false) => {
     const o = optsRef.current;
     const v = o.videoRef.current;
     if (!v || o.busy()) return;
+    oneShotRef.current = null;
+    pinnedRef.current = null;
     o.loop.clearGap();
     if (!keepPlays) o.loop.resetPlays();
     heldAt.current = -1;
@@ -148,6 +178,31 @@ export function useWatchClock(opts: {
     if (play) v.play().catch(() => {});
   }, []);
 
+  // One-shot single-line playback (e.g. Watch shadowing "原声" A/B compare):
+  // stops cleanly at line end even when autoPause & loopOn are OFF, keeping target & recording intact.
+  const playLineOnce = useCallback((line: Subtitle) => {
+    const o = optsRef.current;
+    const v = o.videoRef.current;
+    if (!v || o.busy()) return;
+    o.loop.clearGap();
+    o.loop.resetPlays();
+    heldAt.current = -1;
+    completedAt.current = -1;
+    const byId = o.lines.findIndex(l => l.id === line.id);
+    const index = byId >= 0 ? byId : lineAt(o.lines, line.startTime);
+    oneShotRef.current = { lineId: line.id, index, startTime: line.startTime, endTime: line.endTime };
+    pinnedRef.current = null;
+    const to = Math.max(0, Math.min(line.startTime, Number.isFinite(v.duration) ? v.duration - 0.05 : line.startTime));
+    v.currentTime = to;
+    prevT.current = to;
+    lastPlayT.current = to;
+    if (index >= 0) o.onCur(index, true);
+    v.play().catch(() => {
+      oneShotRef.current = null;
+      if (index >= 0) pinnedRef.current = { lineId: line.id, index, endTime: line.endTime };
+    });
+  }, []);
+
   const gapLine = useCallback(() => (optsRef.current.loop.inGap() ? heldAt.current : -1), []);
 
   const checkClock = useCallback(() => {
@@ -155,6 +210,47 @@ export function useWatchClock(opts: {
     const v = o.videoRef.current;
     if (!v) return;
     const now = v.currentTime, before = prevT.current;
+    const oneShot = oneShotRef.current;
+    if (oneShot) {
+      if (o.busy()) {
+        oneShotRef.current = null;
+        pinnedRef.current = null;
+      } else if (o.blocked) {
+        return;
+      } else if (!v.paused && now >= oneShot.endTime - 0.001) {
+        oneShotRef.current = null;
+        const back = Math.max(oneShot.startTime, oneShot.endTime - 0.02);
+        v.pause();
+        v.currentTime = back;
+        prevT.current = back;
+        lastPlayT.current = back;
+        const atBack = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, back);
+        heldAt.current = atBack;
+        completedAt.current = atBack;
+        pinnedRef.current = atBack >= 0 ? { lineId: oneShot.lineId, index: atBack, endTime: oneShot.endTime } : null;
+        o.onCur(atBack, atBack >= 0 && back < o.lines[atBack].endTime);
+        return;
+      } else {
+        prevT.current = now;
+        if (!v.paused) lastPlayT.current = now;
+        const at = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, now);
+        o.onCur(at, at >= 0 && now < o.lines[at].endTime);
+        return;
+      }
+    }
+    const pinned = pinnedRef.current;
+    if (pinned) {
+      if (o.busy() || !v.paused) {
+        pinnedRef.current = null;
+      } else {
+        prevT.current = now;
+        if (pinned.index >= 0 && pinned.index < o.lines.length) {
+          o.onCur(pinned.index, true);
+          return;
+        }
+        pinnedRef.current = null;
+      }
+    }
     const was = lineAt(o.lines, before);
     if (!v.paused && was >= 0 && was !== heldAt.current
       && lineEnded(o.lines[was], before, now) && now - before < 0.5 * Math.max(1, v.playbackRate)) {
@@ -210,6 +306,21 @@ export function useWatchClock(opts: {
     const o = optsRef.current;
     const v = o.videoRef.current;
     if (!v) return false;
+    const oneShot = oneShotRef.current;
+    if (oneShot) {
+      oneShotRef.current = null;
+      const endCap = Number.isFinite(v.duration) ? Math.min(oneShot.endTime, v.duration) : oneShot.endTime;
+      const back = Math.max(oneShot.startTime, endCap - 0.05);
+      v.currentTime = back;
+      prevT.current = back;
+      lastPlayT.current = back;
+      const atBack = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, back);
+      heldAt.current = atBack;
+      completedAt.current = atBack;
+      pinnedRef.current = atBack >= 0 ? { lineId: oneShot.lineId, index: atBack, endTime: oneShot.endTime } : null;
+      o.onCur(atBack, atBack >= 0 && back < o.lines[atBack].endTime);
+      return true;
+    }
     if (o.loop.inGap()) return true;
     const lastIdx = o.lines.length - 1;
     if (lastIdx < 0 || !o.loop.loopOnRef.current) return false;
@@ -260,7 +371,7 @@ export function useWatchClock(opts: {
     return () => cancelAnimationFrame(raf);
   }, [checkClock]);
 
-  return { seek, checkClock, tryEndLoop, gapLine };
+  return { seek, playLineOnce, clearOneShot, checkClock, tryEndLoop, gapLine };
 }
 
 export const watchLegend = (key: (id: string) => string, t: (k: DictKey) => string, ankiReady: boolean): [string, string][] => [

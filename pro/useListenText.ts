@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
 import type { WatchSubs } from '../utils/storage';
 import { canCloze } from '../utils/aiDrills';
 import { getLang } from '../utils/i18n';
+import { resolveDictLang } from '../utils/resolveDictLang';
 import { getTransJob, prepareTrans, subscribeTrans } from './transPrep';
 import { usePracticeClock } from '../utils/today';
 
@@ -12,7 +13,8 @@ import { usePracticeClock } from '../utils/today';
 export function useListenText(record: VideoRecord, lines: Subtitle[], audio: RefObject<{ paused: boolean } | null>, curId: number | null, effMode: WatchSubs, sec: number, playing: boolean) {
   // The page's practice clock lives here: ListenPage is at its 500-line cap, and this hook
   // is held exactly as long as the page is open (utils/today.ts, docs/stats.md).
-  usePracticeClock();
+  const clockLang = useMemo(() => resolveDictLang(record.lang, lines.map(l => l.text)), [record.lang, lines]);
+  usePracticeClock('listen', clockLang);
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   useEffect(() => {

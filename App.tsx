@@ -6,7 +6,7 @@ import Home from './components/Home';
 import Shell from './components/Shell';
 import Studio from './components/Studio';
 import WatchPage from './components/WatchPage';
-import CustomPanel, { PanelChoice, nextPick, paceOf, resumeChoice } from './components/CustomPanel';
+import CustomPanel, { paceOf } from './components/CustomPanel';
 import { Listen, PodcastPicker, ProHost, Reader, StarterHost } from '@pro';
 import SyncHost from './components/SyncHost';
 import { DialogHost, dialog } from './components/Dialog';
@@ -20,21 +20,24 @@ import { useSavedLines } from './hooks/useSavedLines';
 import { useVideoController } from './hooks/useVideoController';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePracticeActions } from './hooks/usePracticeActions';
-import { resolveAnchorPos, sectionLengthOf, useWaySwitch } from './hooks/useWaySwitch';
+import { useWaySwitch } from './hooks/useWaySwitch';
+import { useImportEvents } from './hooks/useImportEvents';
+import { useSessionLaunch, type CustomSession, type ListenSession, type PanelSession, type ReadSession, type WatchSession } from './hooks/useSessionLaunch';
 import * as VideoStorage from './utils/videoStorage';
-import { fileNameFromPath, isAudioRecord, pathExists, pickVideoPath, videoSrcFromPath } from './utils/desktop';
-import { parseSRT } from './utils/srtParser';
 import { t, useLang } from './utils/i18n';
-import { markInterruptedJobs, startImportListener } from './utils/importJob';
 import { isDefault, loose, matches } from './utils/shortcuts';
 import { getLoop, pageLoopHeld, setLoopOn, useLoop } from './utils/loop';
 import { countLine } from './utils/today';
 import { deleteCards, keepOrphans, orphanCards } from './utils/review';
 import { startClips } from './utils/clips';
-import { CustomConfig, CustomPick } from './utils/customPick';
-import { setCustomPos, setLastWay, type ReadBy } from './utils/storage';
+import { setCustomPos } from './utils/storage';
 import { initAutoAddDefault } from './utils/autoAddReview';
+import { subscribeAddArticle, subscribeArticleUpdated } from './utils/importArticle';
+import { subscribeBookChapterUpdated, subscribeImportEpub, subscribeOpenBookChapter } from './utils/importEpub';
+import { isTextOnly } from './utils/mediaKind';
 import type { DictLang } from './utils/dictionary';
+import { subscribeSubtitleEdit } from './components/SubtitleEditModal';
+import { parseSRT } from './utils/srtParser';
 
 let orphansAsked = false; // StrictMode runs effects twice in dev
 async function askAboutOrphans() {
@@ -64,40 +67,51 @@ export default function App() {
   // Cards' own clips: fill in what's missing, now and after card changes (utils/clips.ts).
   useEffect(() => startClips(), []);
 
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    markInterruptedJobs().catch(console.error)
-      .then(() => startImportListener())
-      .then(fn => { if (cancelled) fn(); else unlisten = fn; })
-      .catch(console.error);
-    return () => { cancelled = true; unlisten?.(); };
-  }, []);
+  // Global import listeners stay mounted at App root so practice screens never miss progress events.
+  useImportEvents();
 
+  // Only the latest start wins: two starts in quick succession must not mix one
+  // video's lines with the other's custom session.
+  const launchRef = useRef(0);
   const [appState, setAppState] = useState<AppState>(AppState.UPLOAD);
   const goHome = () => { ++launchRef.current; setAppState(AppState.UPLOAD); };
   const [homeEmpty, setHomeEmpty] = useState(false); // library is empty: the top bar drops its add menu
   const [addAsked, setAddAsked] = useState(false); // top bar "+ Add → local file": Home opens AddVideo
   const [podcastAsked, setPodcastAsked] = useState(false); // top bar "+ Add → Find podcasts": Home opens PodcastPicker
+  const [articleAsked, setArticleAsked] = useState(false); // top bar "+ Add → Article / web page": Home opens AddArticle
+  const [epubAsked, setEpubAsked] = useState(false); // top bar "+ Add → Import EPUB": Home triggers EPUB picker
+  useEffect(() => subscribeAddArticle(() => { setAppState(AppState.UPLOAD); setArticleAsked(true); }), []);
+  useEffect(() => subscribeImportEpub(() => { setAppState(AppState.UPLOAD); setEpubAsked(true); }), []);
+  useEffect(() => subscribeArticleUpdated(next => setReading(r => (r && r.record.id === next.id ? { ...r, record: next, audioMissing: false } : r))), []);
+  useEffect(() => subscribeBookChapterUpdated(next => setReading(r => (r && r.record.id === next.id ? { ...r, record: next, audioMissing: false } : r))), []);
   const [videoFileName, setVideoFileName] = useState<string | null>(null);
   const [videoLang, setVideoLang] = useState<DictLang | undefined>(undefined);
   const [learningMode, setLearningMode] = useState<LearningMode>(LearningMode.DICTATION);
   const [blurPlaybackMode, setBlurPlaybackModeState] = useState<BlurPlaybackMode>(BlurPlaybackMode.SENTENCE_BY_SENTENCE);
   const [showComplete, setShowComplete] = useState(false);
   // The start-of-practice panel, and the custom set being practised (null = section by section).
-  const [panel, setPanel] = useState<{ record: VideoRecord; lm: LearningMode; read?: number } | null>(null);
-  type CustomSession = { record: VideoRecord; lm: LearningMode; cfg: CustomConfig; watch: Set<number>; end: number };
+  const [panel, setPanel] = useState<PanelSession | null>(null);
   const [custom, setCustom] = useState<CustomSession | null>(null);
-  const [watching, setWatching] = useState<{ record: VideoRecord; startSec?: number } | null>(null); // watch mode's video, its path checked
-  const [reading, setReading] = useState<{ record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number } | null>(null); // the reader's, likewise
-  const [listening, setListening] = useState<{ record: VideoRecord; lm: LearningMode; startSec?: number } | null>(null); // no picture: listen instead of watch
+  const [watching, setWatching] = useState<WatchSession | null>(null); // watch mode's video, its path checked
+  const [reading, setReading] = useState<ReadSession | null>(null); // the reader's, likewise
+  const [listening, setListening] = useState<ListenSession | null>(null); // no picture: listen instead of watch
   const [practiceRecord, setPracticeRecord] = useState<VideoRecord | null>(null);
+  useEffect(() => subscribeSubtitleEdit((videoId, subtitleText, subsAt, subsBy) => {
+    const patch = (r: VideoRecord): VideoRecord =>
+      r.id === videoId ? { ...r, subtitleText, totalSubtitles: parseSRT(subtitleText).length || r.totalSubtitles, subsAt, subsBy } : r;
+    setReading(s => (s && s.record.id === videoId ? { ...s, record: patch(s.record) } : s));
+    setWatching(s => (s && s.record.id === videoId ? { ...s, record: patch(s.record) } : s));
+    setListening(s => (s && s.record.id === videoId ? { ...s, record: patch(s.record) } : s));
+    setPanel(s => (s && s.record.id === videoId ? { ...s, record: patch(s.record) } : s));
+    setPracticeRecord(r => (r && r.id === videoId ? patch(r) : r));
+  }), []);
   const customRef = useRef<CustomSession | null>(null);
   // Every write of the record's section progress goes through here, so a custom
   // set can never move the shelf's "part 3 of 12" or where "continue" lands.
   const saveProgress = useCallback((id: string, subIndex: number, sectionIndex: number, done?: number) => {
     if (!customRef.current) VideoStorage.updateProgress(id, subIndex, sectionIndex, done);
   }, []);
+  const exitPractice = () => { setShowComplete(false); goHome(); customRef.current = null; setCustom(null); setPracticeRecord(null); };
 
   const {
     currentVideoId, setCurrentVideoId, createVideoRecord,
@@ -115,7 +129,7 @@ export default function App() {
     savedIds, showSavedList, savedItems, setShowSavedList,
     toggleSave: savedLinesToggleSave, deleteSavedItem: savedLinesDeleteSavedItem,
     isCurrentSaved: savedLinesIsCurrentSaved,
-  } = useSavedLines({ videoId: currentVideoId, fullSubtitles, videoFileName });
+  } = useSavedLines({ videoId: currentVideoId, fullSubtitles, videoFileName, generated: practiceRecord?.generated });
 
   const finishPractice = useCallback(() => {
     setShowComplete(true);
@@ -179,140 +193,24 @@ export default function App() {
 
   // --- Starting a session ---
 
-  const startPractice = async (
-    videoName: string, videoPath: string, sf: File, lm: LearningMode, bpm: BlurPlaybackMode,
-    startIndex?: number, startSectionIndex?: number, videoId?: string, pick?: number[], stale?: () => boolean, sectionLength?: number,
-  ): Promise<boolean> => {
-    let subText: string;
-    try {
-      subText = await sf.text();
-    } catch {
-      dialog.alert(t('app.subtitleReadFailTitle'), t('app.subtitleReadFailBody'));
-      return false;
-    }
-    if (stale?.()) return false;
-    const result = initializePractice(subText, startIndex, startSectionIndex, pick, sectionLength);
-    if (!result) {
-      dialog.alert(t('app.noSubtitlesTitle'), t('app.noSubtitlesBody', { name: sf.name }));
-      return false;
-    }
+  const {
+    handleResume, otherWay, openPractice, nextSet, stopAfterSection, restartPractice,
+  } = useSessionLaunch({
+    hasListen: !!Listen, currentVideoId, learningMode, blurPlaybackMode, currentSectionIndex, sections,
+    launchRef, customRef, videoRef,
+    setAppState, setVideoFileName, setVideoLang, setLearningMode, setBlurPlaybackModeState,
+    setShowComplete, setShowSectionComplete, setCurrentVideoId, setVideoSrc, setIsPlaying,
+    setPanel, setCustom, setWatching, setReading, setListening, setPracticeRecord,
+    createVideoRecord, getSubtitleFileFromRecord, initializePractice, switchSection, saveProgress, exitPractice,
+  });
 
-    setLearningMode(lm);
-    setBlurPlaybackModeState(bpm);
-
-    let recordId = videoId;
-    if (!recordId) {
-      try {
-        const record = await createVideoRecord(videoName, sf, subText, result.parsed.length, { learningMode: lm, blurPlaybackMode: bpm, videoPath });
-        recordId = record.id;
-      } catch (error) {
-        console.error('Failed to save video record:', error);
-      }
-    }
-
-    setVideoFileName(videoName);
-    setIsPlaying(false);
-    setCurrentVideoId(recordId || null);
-    setVideoSrc(videoSrcFromPath(videoPath));
-    setShowComplete(false);
-    setAppState(AppState.PRACTICE);
-    return true;
-  };
-
-  // Only the latest start wins: two starts in quick succession must not mix one
-  // video's lines with the other's custom session.
-  const launchRef = useRef(0);
-  // Every way into practice lands here. A podcast episode goes straight to intensive listening, a video
-  // started before starts the same way again (docs/watch.md); else the panel asks ("…" → another way opens it).
-  const handleResume = (record: VideoRecord, lm: LearningMode = record.learningMode ?? LearningMode.DICTATION, practiceOnly = false) => {
-    if (record.importJob) return;
-    if (record.podcast && Listen) return void openPractice(record, lm, { kind: 'listen' }).catch(console.error);
-    const launch = ++launchRef.current;
-    resumeChoice(record, lm, practiceOnly).catch(() => null).then(choice => {
-      if (launchRef.current !== launch) return;
-      if (choice) openPractice(record, lm, choice); else setPanel({ record, lm });
-    });
-  };
-  const otherWay = (r: VideoRecord) => setPanel({ record: r, lm: r.learningMode ?? LearningMode.DICTATION });
-  const openPractice = async (record: VideoRecord, lm: LearningMode, choice: PanelChoice, anchorSec?: number, existingToken?: number): Promise<boolean> => {
-    const launch = existingToken ?? ++launchRef.current;
-    const stale = () => launchRef.current !== launch;
-    const clearViews = () => { setWatching(null); setReading(null); setListening(null); };
-    try {
-      let videoPath = record.videoPath;
-      if (!videoPath || !(await pathExists(videoPath))) {
-        if (stale()) return false;
-        const ok = await dialog.confirm(t('app.pickVideoTitle'), t('app.pickVideoBody', { name: record.videoFileName }), { ok: t('app.pickVideoOk') });
-        if (!ok || stale()) return false;
-        const picked = await pickVideoPath();
-        if (!picked || stale()) return false;
-        videoPath = picked;
-        await VideoStorage.patchVideoRecord(record.id, { videoPath });
-      }
-      if (stale()) return false;
-
-      if (choice.kind === 'watch' || choice.kind === 'listen' || choice.kind === 'read') {
-        if (parseSRT(record.subtitleText).length === 0) {
-          dialog.alert(t('app.noSubtitlesTitle'), t('app.noSubtitlesBody', { name: record.videoFileName }));
-          return false;
-        }
-        clearViews(); customRef.current = null; setCustom(null); setPracticeRecord(null); setShowComplete(false); setIsPlaying(false);
-        const withPath = { ...record, videoPath };
-        if (choice.kind === 'read') { // before practice: the record is left as it is, only the last way is kept
-          if (!record.podcast) setLastWay(record.id, 'read');
-          setReading({ record: withPath, lm, by: choice.by, startSec: anchorSec });
-          setAppState(AppState.READ);
-          return true;
-        }
-        // Watching (or listening) moves the video up the shelf; its practice mode and progress stay.
-        VideoStorage.patchVideoRecord(record.id, { lastPracticed: Date.now() }).catch(console.error);
-        if (!record.podcast) setLastWay(record.id, 'watch');
-        if (choice.kind === 'listen') {
-          setListening({ record: withPath, lm, startSec: anchorSec });
-          setAppState(AppState.LISTEN);
-          return true;
-        }
-        setWatching({ record: withPath, startSec: anchorSec });
-        setAppState(AppState.WATCH);
-        return true;
-      }
-
-      const secLen = sectionLengthOf(record);
-      const bpm = record.blurPlaybackMode ?? BlurPlaybackMode.SENTENCE_BY_SENTENCE;
-      const withPath = { ...record, videoPath, learningMode: lm };
-      if (choice.kind === 'custom') {
-        const { lines, practise } = choice.pick;
-        const keep = new Set(practise);
-        const subs = parseSRT(record.subtitleText);
-        const session: CustomSession = {
-          record: withPath, lm, cfg: choice.cfg,
-          watch: new Set(lines.filter(i => !keep.has(i)).map(i => subs[i].id)),
-          end: subs[lines[lines.length - 1]].endTime,
-        };
-        const started = await startPractice(record.videoFileName, videoPath, getSubtitleFileFromRecord(record), lm, bpm, 0, 0, record.id, lines, stale, secLen);
-        if (!started || stale()) return false;
-        clearViews(); setVideoLang(record.lang); customRef.current = session; setCustom(session); setPracticeRecord(withPath);
-        if (!record.podcast) setLastWay(record.id, 'custom');
-        VideoStorage.patchVideoRecord(record.id, { learningMode: lm, lastPracticed: Date.now() }).catch(console.error);
-        return true;
-      }
-      const anchor = anchorSec !== undefined ? resolveAnchorPos(withPath, anchorSec) : null;
-      const finished = record.completionRate >= 100;
-      const startSub = anchor ? anchor.subtitleIndex : finished ? 0 : record.currentSubtitleIndex;
-      const startSecIdx = anchor ? anchor.sectionIndex : finished ? 0 : record.currentSectionIndex;
-      const started = await startPractice(record.videoFileName, videoPath, getSubtitleFileFromRecord(record), lm, bpm, startSub, startSecIdx, record.id, undefined, stale, secLen);
-      if (!started || stale()) return false;
-      clearViews(); setVideoLang(record.lang); customRef.current = null; setCustom(null); setPracticeRecord(withPath);
-      if (!record.podcast) setLastWay(record.id, 'all');
-      VideoStorage.patchVideoRecord(record.id, { learningMode: lm }).catch(console.error);
-      if (anchor) saveProgress(record.id, anchor.subtitleIndex, anchor.sectionIndex, anchor.absIndex);
-      return true;
-    } catch (error) {
-      console.error('Failed to continue from library:', error);
-      dialog.alert(t('app.openVideoFailTitle'), t('app.openVideoFailBody'));
-      return false;
-    }
-  };
+  const readingByRef = useRef<'all' | 'section'>('all');
+  readingByRef.current = reading?.by ?? 'all';
+  useEffect(() => subscribeOpenBookChapter(ch => {
+    const now = Date.now();
+    VideoStorage.patchVideoRecord(ch.id, { lastPracticed: now }).catch(console.error);
+    openPractice({ ...ch, lastPracticed: now }, ch.learningMode ?? LearningMode.DICTATION, { kind: 'read', by: readingByRef.current }).catch(console.error);
+  }), [openPractice]);
 
   const setBlurPlaybackMode = (bpm: BlurPlaybackMode) => {
     setBlurPlaybackModeState(bpm);
@@ -356,42 +254,10 @@ export default function App() {
     else togglePlay();
   }, [togglePlay, isPlaying]);
 
-  const exitPractice = () => { setShowComplete(false); goHome(); customRef.current = null; setCustom(null); setPracticeRecord(null); };
   const { switchWay, wayToast } = useWaySwitch({
     appState, currentVideoId, learningMode, mode, hasListen: !!Listen, launchRef, customRef,
     setLearningMode, setMode, setPracticeRecord, openPractice,
   });
-
-  // "Next set" on the custom done overlay: same choices, from where this set ended.
-  const nextSet = async () => {
-    const c = customRef.current;
-    if (!c) return;
-    const lm = learningMode;
-    const pick = await nextPick(c.record, c.cfg, paceOf(lm, blurPlaybackMode));
-    if (customRef.current !== c) return; // left the page meanwhile
-    // The playback style or learning mode may have changed mid-set.
-    if (pick) openPractice({ ...c.record, learningMode: lm, blurPlaybackMode }, lm, { kind: 'custom', cfg: c.cfg, pick });
-    else exitPractice();
-  };
-
-  // "That's enough for today" from the section-done overlay. The autosave has
-  // us parked on the last line of the finished section, so resuming there would
-  // replay that line and pop the same overlay again; park at the top of the
-  // next section instead.
-  const stopAfterSection = () => {
-    const next = Math.min(currentSectionIndex + 1, sections.length - 1);
-    if (currentVideoId) {
-      const done = sections.slice(0, next).reduce((n, s) => n + s.subtitles.length, 0);
-      saveProgress(currentVideoId, 0, next, done);
-    }
-    setShowSectionComplete(false);
-    exitPractice();
-  };
-  const restartPractice = () => {
-    setShowComplete(false);
-    switchSection(0, videoRef, setIsPlaying);
-    if (currentVideoId) saveProgress(currentVideoId, 0, 0);
-  };
 
   // --- Keyboard ---
   // Recording an Anki clip plays the video itself: nothing may move or pause it meanwhile.
@@ -431,10 +297,16 @@ export default function App() {
       onPractice={() => { setListening(null); goHome(); setPanel({ record: listening.record, lm: listening.lm }); }}
       onOpen={r => { setListening(null); goHome(); handleResume(r); }} />
   ) : appState === AppState.READ && reading && Reader ? (
-    // Done reading: back to the panel to pick how to practise.
+    // Done reading: text-only articles return directly to Home; media items return to pick practice.
     <Reader key={reading.record.id} record={reading.record} by={reading.by} startSec={reading.startSec} hasListen={!!Listen}
       onSwitchWay={(w, sec) => switchWay(reading.record, w, sec)}
-      onExit={n => { setReading(null); goHome(); setPanel({ record: reading.record, lm: reading.lm, read: n }); }} />
+      onExit={n => {
+        const rec = reading.record;
+        const skipPanel = isTextOnly(rec) || !!reading.audioMissing;
+        setReading(null);
+        goHome();
+        if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });
+      }} />
   ) : appState !== AppState.PRACTICE ? (
     <Shell active={appState} onNav={setAppState} hideAdd={isLearn && homeEmpty}
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
@@ -443,7 +315,9 @@ export default function App() {
        appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} /> :
        <Home onResume={handleResume} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
-         podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)} />}
+         podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}
+         articleAsked={articleAsked} onArticleHandled={() => setArticleAsked(false)}
+         epubAsked={epubAsked} onEpubHandled={() => setEpubAsked(false)} />}
     </Shell>
   ) : (
     <PracticeProvider

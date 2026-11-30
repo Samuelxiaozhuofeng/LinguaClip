@@ -5,6 +5,7 @@
  * ones go. Reading / writing happens in utils/backupData.ts and utils/restore.ts.
  */
 import type { ReviewCard } from './review';
+import { REMAP_PENDING_KEY } from './reviewRemap';
 import { DAYS_DEV_KEY, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY } from './syncConfig';
 
 export const FORMAT = 1;
@@ -17,6 +18,7 @@ export const SECRET_KEYS = ['linguaclip_ai_config', 'linguaclip_transcribe_confi
 const LOCAL_ONLY = [
   LICENSE_KEY, 'linguaclip_anki_tpl', 'linguaclip_today', 'linguaclip_days', PENDING_KEY,
   SYNC_DEVICE_KEY, SYNC_STATE_KEY, DAYS_DEV_KEY, 'linguaclip_auto_add_default',
+  'linguaclip_ai_usage', REMAP_PENDING_KEY,
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
@@ -29,6 +31,7 @@ export const DEVICE_ONLY = [
   'linguaclip_podcast_wifi_only',
   'linguaclip_phone_ways_off',
   'linguaclip_phone_last_way',
+  'linguaclip_phone_haptic',
   'linguaclip_native_pos_ts',
   'linguaclip_youtube_entry',
   'linguaclip_youtube_quality',
@@ -68,7 +71,21 @@ export interface Pending { staged: string; pre: string | null; use: 'staged' | '
 export const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
   [...new Set(cards.flatMap(c => c.clip ? [c.clip.file, ...(c.clip.image ? [c.clip.image] : [])] : []))];
 
-export const isEmpty = (d: Pick<Data, 'videos' | 'cards'>) => d.videos.length === 0 && d.cards.length === 0;
+const isUserAssetMetaId = (id: unknown): boolean =>
+  typeof id === 'string' && (
+    id.startsWith('vocab_base:')
+    || id.startsWith('vocab_delta:')
+    || id.startsWith('vocab_anki:')
+    || id === 'sync_ledger'
+  );
+
+// Vocab brain and lifetime ledger live in linguaclip_review.meta: deleting all videos/cards after
+// sending to Anki must never make auto/pre backups treat the user's library as empty.
+export const hasUserAssetMeta = (reviewMeta?: Record<string, unknown>[]): boolean =>
+  Array.isArray(reviewMeta) && reviewMeta.some(row => isObj(row) && isUserAssetMetaId(row.id));
+
+export const isEmpty = (d: Pick<Data, 'videos' | 'cards'> & { reviewMeta?: Data['reviewMeta'] }) =>
+  d.videos.length === 0 && d.cards.length === 0 && !hasUserAssetMeta(d.reviewMeta);
 
 // 1.2.10 > 1.2.9; anything after "-" is ignored.
 export const compareVersions = (a: string, b: string) => {

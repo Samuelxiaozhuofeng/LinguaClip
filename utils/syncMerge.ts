@@ -8,19 +8,38 @@
 import type { ReviewCard } from './review';
 import { compareStamp } from './syncClock';
 import { mergeCard } from './syncCardMerge';
+import { mergeAudioRelay } from './syncAudioMerge';
 import {
-  buildRedirects, buildWinnerAlignmentIndex, isHttpUrl, mergeDaysDev, mergeSettings, mergeTwoVideos,
+  buildRedirects, buildWinnerAlignmentIndex, mergeDaysDev, mergeSettings, mergeTwoVideos,
   remapCardIdString, remapSnapshot, resolveVideoPathForLocal, sortObj,
 } from './syncRekey';
 import {
-  ACTIVE_PEER_WINDOW_MS, AUDIO_ACTIVE_ANDROID_WINDOW_MS, AUDIO_OFFER_TTL_MS, SYNC_FORMAT, TOMBSTONE_GC_AGE_MS,
+  ACTIVE_PEER_WINDOW_MS, SYNC_FORMAT, TOMBSTONE_GC_AGE_MS,
   type CardSyncMeta, type DeviceSnapshot, type MergeOptions, type MergeResult, type NeededClip,
-  type PosAtMap, type RemoteAudioOffer, type SafetyAlert, type SyncAudioOffer, type SyncPlatform,
+  type PosAtMap, type SafetyAlert, type SyncPlatform,
   type SyncPositions, type SyncTombstones, type SyncVideoHeader, type VideoPosAt, type VideoTombstone,
 } from './syncTypes';
+import { mergeVocabSnapshots, type VocabEntry } from './vocabSync';
+import {
+  mergeLedgerDev, mergeVocabMonthly, sameLedgerDev, sameVocabMonthly,
+  sanitizeLedgerDev, sanitizeVocabMonthly,
+} from './growthLedger';
 
 export * from './syncTypes';
 export { mergeCard, mergeSignedTs, sameFsrs } from './syncCardMerge';
+
+export interface SyncMergeOptions extends MergeOptions {
+  /** Locally known vocab bases by SHA-256 hash (local vocab_base:* + vocab_peer_cache + downloaded/pack bases). */
+  vocabEntriesByHash?: Record<string, Record<string, VocabEntry>>;
+}
+
+export interface SyncMergeResult extends MergeResult {
+  neededVocabHashes: string[];
+  activeVocabHashes: string[];
+  adoptedVocabBases: Record<string, { hash: string; entries: Record<string, VocabEntry> }>;
+  vocabChanged: boolean;
+  ledgerChanged: boolean;
+}
 
 function findPackForClip(clipPacks: Record<string, string[]> | undefined, file: string): string | undefined {
   if (!clipPacks) return undefined;
@@ -30,18 +49,24 @@ function findPackForClip(clipPacks: Record<string, string[]> | undefined, file: 
   return undefined;
 }
 
+function relistenKey(r: SyncVideoHeader['relisten']): string {
+  return r ? `${r.round}:${r.dueAt}:${r.lastMissed}:${r.prevMissed ?? ''}` : '';
+}
+
 function videoChanged(a: SyncVideoHeader, b: SyncVideoHeader): boolean {
   return (
     a.displayName !== b.displayName || a.srtHash !== b.srtHash ||
     a.currentSubtitleIndex !== b.currentSubtitleIndex || a.currentSectionIndex !== b.currentSectionIndex ||
     a.completionRate !== b.completionRate || a.lastPracticed !== b.lastPracticed ||
     a.totalPracticeTime !== b.totalPracticeTime || a.learningMode !== b.learningMode ||
-    a.blurPlaybackMode !== b.blurPlaybackMode || a.lang !== b.lang
+    a.blurPlaybackMode !== b.blurPlaybackMode || a.lang !== b.lang ||
+    relistenKey(a.relisten) !== relistenKey(b.relisten)
   );
 }
 
 function cardChanged(a: ReviewCard, b: ReviewCard): boolean {
   return (
+    a.text !== b.text ||
     a.saved !== b.saved || a.mastered !== b.mastered || a.ankiAt !== b.ankiAt ||
     a.definition !== b.definition || a.example !== b.example || a.ai !== b.ai ||
     a.reasons.join(',') !== b.reasons.join(',') || a.fsrs.due !== b.fsrs.due ||
@@ -115,8 +140,8 @@ function mergePositions(
 export function mergeSnapshots(
   local: DeviceSnapshot,
   peers: DeviceSnapshot[],
-  opts: MergeOptions,
-): MergeResult {
+  opts: SyncMergeOptions,
+): SyncMergeResult {
   let newerFormat = false;
   const validPeers: DeviceSnapshot[] = [];
   for (const p of peers) {
@@ -162,44 +187,25 @@ export function mergeSnapshots(
   if (prevGcFloorAt > 0) {
     const activeLiveV = new Set<string>();
     const activeLiveC = new Set<string>();
-    if (!localStale) {
-      for (const vid of mappedLocal.videos.keys()) activeLiveV.add(vid);
-      for (const cid of mappedLocal.cards.keys()) activeLiveC.add(cid);
-    }
-    const nonStalePeers = mappedPeers.filter(mp => !isPeerStale(mp));
-    for (const mp of nonStalePeers) {
-      for (const vid of mp.videos.keys()) activeLiveV.add(vid);
-      for (const cid of mp.cards.keys()) activeLiveC.add(cid);
-    }
-
-    if (localStale) {
-      for (const [vid, v] of Array.from(mappedLocal.videos.entries())) {
-        const born = v.bornAt ?? v.dateAdded ?? 0;
-        if (born <= remoteGcFloorAt && born <= opts.lastSyncAt && !activeLiveV.has(vid)) mappedLocal.videos.delete(vid);
+    const collectLive = (m: typeof mappedLocal) => {
+      for (const vid of m.videos.keys()) activeLiveV.add(vid);
+      for (const cid of m.cards.keys()) activeLiveC.add(cid);
+    };
+    const pruneStale = (m: typeof mappedLocal, cutoff: number) => {
+      for (const [vid, v] of Array.from(m.videos.entries())) {
+        if ((v.bornAt ?? v.dateAdded ?? 0) <= cutoff && !activeLiveV.has(vid)) m.videos.delete(vid);
       }
-      for (const [cid, c] of Array.from(mappedLocal.cards.entries())) {
-        const born = mappedLocal.cardMeta[cid]?.bornAt ?? c.createdAt ?? 0;
-        if (born <= remoteGcFloorAt && born <= opts.lastSyncAt && !activeLiveC.has(cid)) {
-          mappedLocal.cards.delete(cid);
-          delete mappedLocal.cardMeta[cid];
+      for (const [cid, c] of Array.from(m.cards.entries())) {
+        if ((m.cardMeta[cid]?.bornAt ?? c.createdAt ?? 0) <= cutoff && !activeLiveC.has(cid)) {
+          m.cards.delete(cid);
+          delete m.cardMeta[cid];
         }
       }
-    }
-
-    for (const mp of mappedPeers) {
-      if (!isPeerStale(mp)) continue;
-      for (const [vid, v] of Array.from(mp.videos.entries())) {
-        const born = v.bornAt ?? v.dateAdded ?? 0;
-        if (born <= prevGcFloorAt && !activeLiveV.has(vid)) mp.videos.delete(vid);
-      }
-      for (const [cid, c] of Array.from(mp.cards.entries())) {
-        const born = mp.cardMeta[cid]?.bornAt ?? c.createdAt ?? 0;
-        if (born <= prevGcFloorAt && !activeLiveC.has(cid)) {
-          mp.cards.delete(cid);
-          delete mp.cardMeta[cid];
-        }
-      }
-    }
+    };
+    if (!localStale) collectLive(mappedLocal);
+    for (const mp of mappedPeers) if (!isPeerStale(mp)) collectLive(mp);
+    if (localStale) pruneStale(mappedLocal, Math.min(remoteGcFloorAt, opts.lastSyncAt));
+    for (const mp of mappedPeers) if (isPeerStale(mp)) pruneStale(mp, prevGcFloorAt);
   }
 
   // 3. Merge tombstones
@@ -399,81 +405,20 @@ export function mergeSnapshots(
   const tombstones: SyncTombstones = { videos: sortObj(mergedVTombs), cards: sortObj(mergedCTombs), ...(gcFloorAt > 0 ? { gcFloorAt } : {}) };
 
   // 8.5 Compressed audio relay (desktop -> android, offerId ack & delete-on-delivery)
-  const cleanOffer = (o: unknown): SyncAudioOffer | null => {
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-    const x = o as Record<string, unknown>;
-    if (typeof x.file !== 'string' || !x.file || typeof x.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(x.sha256) ||
-      typeof x.bytes !== 'number' || !Number.isFinite(x.bytes) || x.bytes < 0 ||
-      typeof x.durSec !== 'number' || !Number.isFinite(x.durSec) || x.durSec < 0 ||
-      typeof x.createdAt !== 'number' || !Number.isFinite(x.createdAt)) return null;
-    return {
-      file: x.file, sha256: x.sha256, bytes: x.bytes, durSec: x.durSec, createdAt: x.createdAt,
-      ...(typeof x.offerId === 'string' && x.offerId ? { offerId: x.offerId } : {}),
-    };
-  };
-  const safeIds = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []);
-  const safeObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v as Record<string, unknown>) : []);
+  const audio = mergeAudioRelay({ local, validPeers, mergedVideosMap, opts, newerFormat, resolveId });
 
-  const androidPeers = validPeers.filter(p => p.platform === 'android');
-  const peerAudioHave = new Map(androidPeers.map(p => [p.devId, new Set(safeIds(p.audioHave).map(resolveId))]));
-  const peerAudioAck = new Map<string, Map<string, string>>();
-  for (const p of androidPeers) {
-    if (p.audioAck && typeof p.audioAck === 'object' && !Array.isArray(p.audioAck)) {
-      const m = new Map<string, string>();
-      for (const [k, val] of Object.entries(p.audioAck)) if (k && typeof val === 'string' && val) m.set(resolveId(k), val);
-      peerAudioAck.set(p.devId, m);
-    }
-  }
-  const activeAndroidPeers = androidPeers.filter(p => Math.max(p.exportedAt, p.lastMergedAt) >= opts.now - AUDIO_ACTIVE_ANDROID_WINDOW_MS);
-  const peerAcked = (p: DeviceSnapshot, vid: string, offer: SyncAudioOffer) => {
-    const ackMap = peerAudioAck.get(p.devId);
-    return offer.offerId && ackMap
-      ? ackMap.get(vid) === offer.offerId
-      : peerAudioHave.get(p.devId)!.has(vid) && Math.max(p.exportedAt, p.lastMergedAt) > offer.createdAt;
-  };
+  // 8.6 Dual-dimension vocab brain CRDT merge (optional fields, 0.11.0 backwards-compatible)
+  const vocab = mergeVocabSnapshots({
+    local, validPeers, activePeers: activePeers.map(mp => mp.snapshot),
+    vocabEntriesByHash: opts.vocabEntriesByHash,
+  });
 
-  const localAudioOffers: Record<string, SyncAudioOffer> = {}, staleAudioVideoIds: string[] = [], pendingOfferVids = new Set<string>();
-  for (const [rawVid, rawOffer] of safeObj(local.audioOffers)) {
-    const offer = cleanOffer(rawOffer);
-    if (!rawVid || !offer) continue;
-    localAudioOffers[rawVid] = offer;
-    const vid = resolveId(rawVid);
-    if (!mergedVideosMap.has(vid) || opts.now - offer.createdAt > AUDIO_OFFER_TTL_MS ||
-      (!opts.peersIncomplete && !newerFormat && activeAndroidPeers.length > 0 && activeAndroidPeers.every(p => peerAcked(p, vid, offer)))) {
-      staleAudioVideoIds.push(rawVid);
-    } else pendingOfferVids.add(vid);
-  }
-  staleAudioVideoIds.sort();
-
-  const deliveredSet = new Set<string>();
-  for (const s of peerAudioHave.values()) for (const vid of s) if (mergedVideosMap.has(vid) && !pendingOfferVids.has(vid)) deliveredSet.add(vid);
-  const deliveredAudioIds = Array.from(deliveredSet).sort();
-
-  const localAudioHaveSet = new Set(Array.from(opts.localAudioHave ?? safeIds(local.audioHave)).filter((x): x is string => typeof x === 'string' && !!x).map(resolveId));
-  const localAudioAck: Record<string, string> = {}, bestOffers = new Map<string, RemoteAudioOffer>();
-  if (opts.localPlatform === 'android') {
-    for (const [k, val] of safeObj(local.audioAck)) {
-      const vid = resolveId(k);
-      if (k && typeof val === 'string' && val && mergedVideosMap.has(vid) && localAudioHaveSet.has(vid)) localAudioAck[vid] = val;
-    }
-    for (const p of validPeers) {
-      for (const [rawVid, rawOffer] of safeObj(p.audioOffers)) {
-        const offer = cleanOffer(rawOffer);
-        if (!rawVid || !offer) continue;
-        const vid = resolveId(rawVid), v = mergedVideosMap.get(vid);
-        if (!v || v.podcast || isHttpUrl(v.videoPath)) continue;
-        const cand: RemoteAudioOffer = { ...offer, videoId: vid, fromDevId: p.devId }, prev = bestOffers.get(vid);
-        if (!prev || cand.createdAt > prev.createdAt || (cand.createdAt === prev.createdAt && cand.fromDevId < prev.fromDevId)) bestOffers.set(vid, cand);
-      }
-    }
-  }
-  const availableAudioOffers: RemoteAudioOffer[] = [];
-  for (const cand of bestOffers.values()) {
-    if (localAudioHaveSet.has(cand.videoId)) { if (cand.offerId) localAudioAck[cand.videoId] = cand.offerId; }
-    else availableAudioOffers.push(cand);
-  }
-  availableAudioOffers.sort((a, b) => (a.videoId < b.videoId ? -1 : a.videoId > b.videoId ? 1 : 0));
-  const localAudioHaveOut = Array.from(new Set(safeIds(local.audioHave).map(resolveId))).sort(), sortedLocalAck = sortObj(localAudioAck);
+  // 8.7 Permanent monthly growth ledger & monthly vocab snapshots CRDT merge (0.11.0 backwards-compatible)
+  const mergedLedger = mergeLedgerDev(...allSnapshots.map(s => s.ledger));
+  const mergedVocabMonthly = mergeVocabMonthly(...allSnapshots.map(s => s.vocabMonthly));
+  const ledgerChanged =
+    !sameLedgerDev(sanitizeLedgerDev(local.ledger), mergedLedger) ||
+    !sameVocabMonthly(sanitizeVocabMonthly(local.vocabMonthly), mergedVocabMonthly);
 
   const snapshot: DeviceSnapshot = {
     v: SYNC_FORMAT, devId: local.devId, platform: opts.localPlatform, ownDir: opts.localOwnDir,
@@ -486,14 +431,24 @@ export function mergeSnapshots(
     ...(Object.keys(idRedirects).length > 0 ? { idRedirects } : {}),
     ...(Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
     ...(local.clipPacks ? { clipPacks: local.clipPacks } : {}),
-    ...(Object.keys(localAudioOffers).length > 0 ? { audioOffers: sortObj(localAudioOffers) } : {}),
-    ...(localAudioHaveOut.length > 0 ? { audioHave: localAudioHaveOut } : {}),
-    ...(Object.keys(sortedLocalAck).length > 0 ? { audioAck: sortedLocalAck } : {}),
+    ...(Object.keys(audio.localAudioOffers).length > 0 ? { audioOffers: audio.localAudioOffers } : {}),
+    ...(audio.localAudioHaveOut.length > 0 ? { audioHave: audio.localAudioHaveOut } : {}),
+    ...(Object.keys(audio.localAudioAck).length > 0 ? { audioAck: audio.localAudioAck } : {}),
+    ...(Object.keys(vocab.vocabBase).length > 0 ? { vocabBase: vocab.vocabBase } : {}),
+    ...(Object.keys(vocab.vocabDelta).length > 0 ? { vocabDelta: vocab.vocabDelta } : {}),
+    ...(Object.keys(mergedLedger).length > 0 ? { ledger: mergedLedger } : {}),
+    ...(Object.keys(mergedVocabMonthly).length > 0 ? { vocabMonthly: mergedVocabMonthly } : {}),
   };
 
   return {
     snapshot, projectedDays, rekeys, keptOrphans, watchPosUpdatedIds, neededClips, neededSubs,
     candidateRemappedPaths: sortObj(candidateRemappedPaths),
-    availableAudioOffers, staleAudioVideoIds, deliveredAudioIds, localAudioAck: sortedLocalAck, newerFormat, summary, safetyAlert,
+    availableAudioOffers: audio.availableAudioOffers, staleAudioVideoIds: audio.staleAudioVideoIds,
+    deliveredAudioIds: audio.deliveredAudioIds, localAudioAck: audio.localAudioAck, newerFormat, summary, safetyAlert,
+    neededVocabHashes: vocab.neededVocabHashes,
+    activeVocabHashes: vocab.activeVocabHashes,
+    adoptedVocabBases: vocab.adoptedVocabBases,
+    vocabChanged: vocab.vocabChanged,
+    ledgerChanged,
   };
 }

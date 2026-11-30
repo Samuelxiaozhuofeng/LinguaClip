@@ -1,15 +1,18 @@
 // Sends a batch of library cards to Anki (docs/anki-export.md): cuts each card's sound from its source, adds the note, marks it sent.
+import type { VideoRecord } from '../types';
 import { addNote, getAnkiConfig, invokeAnki, withAiBlock } from './anki';
 import { clean } from './cleanHtml';
-import { cardLangs, type LangSource } from './deckLang';
+import { cardLangs } from './deckLang';
 import { getAllVideosFromDB } from './fileSystemAccess';
 import { clipKey, findSource, lineFault } from './clips';
 import { cutClip } from './desktop';
+import { cardHasAudio } from './mediaKind';
 import { formatTimeCode, getAudioPaddingConfig, getWordVoice } from './storage';
 import { wordVoiceB64 } from './wordVoice';
-import { getAllCards, getCard, hasAudio, markAnkiSent, type ReviewCard } from './review';
+import { getAllCards, getCard, markAnkiSent, type ReviewCard } from './review';
 import { readClipB64 as readB64, wordClipB64 } from './wordAudio';
 import { loadWords } from './wordTimes';
+import { recordVocabKnown } from './vocabBrain';
 
 export interface ExportResult {
   sent: string[];   // ids sent this time, each marked as it went
@@ -108,7 +111,8 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
   // Two words of one line are two clips: the word goes in the name (ASCII only, safe_name).
   const nameHash = (w: string) => [...w].reduce((h, ch) => (h * 31 + ch.codePointAt(0)!) >>> 0, 7).toString(36);
   // Same language call as the library pages (ReviewPage), so cards whose video is gone still find their deck.
-  const records: LangSource[] = await getAllVideosFromDB().catch(e => { console.error(e); return []; });
+  const records = (await getAllVideosFromDB().catch(e => { console.error(e); return []; })) as VideoRecord[];
+  const recById = new Map(records.map(r => [r.id, r]));
   const all = await getAllCards().catch(e => { console.error(e); return cards; }); // every card, as the library judges a video by all of its cards
   const langs = cardLangs(all, records);
   const deckFor = (c: ReviewCard) => {
@@ -119,7 +123,7 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
 
   const media = async (c: ReviewCard): Promise<Media> => {
     if (!wantAudio && !wantShot) return { silent: false };
-    const src = hasAudio(c) ? await findSource(c).catch(() => null) : null;
+    const src = cardHasAudio(c, recById.get(c.videoId)) ? await findSource(c).catch(() => null) : null;
     if (!src) return { silent: wantAudio };
     const [from, to] = cutSpan(c, src.offset, pad);
     let cut: { file: string; image: string | null };
@@ -155,6 +159,10 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
       definition: word ? withAiBlock(clean(c.definition ?? ''), c.ai ?? '') : undefined,
       example: word && c.example ? clean(c.example) : undefined,
     });
+    if (word) {
+      const lang = langs.get(c.id);
+      if (lang && lang !== 'other') void recordVocabKnown(lang, word).catch(console.error);
+    }
   };
 
   try {

@@ -3,7 +3,7 @@ import { Field, Group, Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { JaDictRow } from './JaSetup';
 import { refreshShortcuts } from '../utils/shortcuts';
-import { getWatchPrefs, saveWatchPrefs, LISTEN_TRIES, getWeekStats, getTodayBar, getLooseJudge, getSubtitleMaskOn, getSlowReplay, setPracticeFlag } from '../utils/storage';
+import { getWatchPrefs, saveWatchPrefs, LISTEN_TRIES, getWeekStats, getTodayBar, getLooseJudge, getSubtitleMaskOn, getSlowReplay, getVocabPct, getVocabMarks, getCrossAppear, getShadowing, getRelistenOn, getSpeakOutput, getStoryStudio, getCondensedPlay, setPracticeFlag } from '../utils/storage';
 
 interface SettingsPracticeProps {
   sectionLength: number;
@@ -24,6 +24,14 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [lenient, setLenient] = useState(getLooseJudge);
   const [mask, setMaskOn] = useState(getSubtitleMaskOn);
   const [slowReplay, setSlowReplay] = useState(getSlowReplay);
+  const [vocabPct, setVocabPct] = useState(getVocabPct);
+  const [vocabMarks, setVocabMarks] = useState(getVocabMarks);
+  const [crossAppear, setCrossAppear] = useState(getCrossAppear);
+  const [shadowing, setShadowing] = useState(getShadowing);
+  const [relistenOn, setRelistenOn] = useState(getRelistenOn);
+  const [speakOutput, setSpeakOutput] = useState(getSpeakOutput);
+  const [storyStudio, setStoryStudio] = useState(getStoryStudio);
+  const [condensedPlay, setCondensedPlay] = useState(getCondensedPlay);
   const SECTION_OPTS = [
     { value: 0, label: t('settingsGeneral.optFull') },
     { value: 1, label: '1' },
@@ -70,16 +78,68 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
           </label>
           <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.slowReplayHint')}</p>
         </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={shadowing} onChange={e => { setShadowing(e.target.checked); setPracticeFlag('shadowing', e.target.checked); refreshShortcuts(); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.shadowing')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.shadowingHint')}</p>
+        </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={speakOutput} onChange={e => { setSpeakOutput(e.target.checked); setPracticeFlag('speakOutput', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.speakOutput')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.speakOutputHint')}</p>
+        </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={storyStudio} onChange={e => { setStoryStudio(e.target.checked); setPracticeFlag('storyStudio', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.storyStudio')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.storyStudioHint')}</p>
+        </div>
       </Group>
 
       <Group title={t('settings.group.listen')}>
         <Field label={t('settingsGeneral.listenTries')} hint={t('settingsGeneral.listenTriesHint')}>
           <Seg options={LISTEN_TRIES.map(n => ({ value: n, label: String(n) }))} value={tries} onChange={n => { setTries(n); saveWatchPrefs({ listenTries: n }); onSaved?.(); }} />
         </Field>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={condensedPlay} onChange={e => { setCondensedPlay(e.target.checked); setPracticeFlag('condensedPlay', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.condensedPlay')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.condensedPlayHint')}</p>
+        </div>
       </Group>
 
       <Group title={t('settings.group.japanese')}>
         <JaDictRow />
+      </Group>
+
+      <Group title={t('settings.group.vocab')}>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={vocabPct} onChange={e => { setVocabPct(e.target.checked); setPracticeFlag('vocabPct', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.vocabPct')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.vocabPctHint')}</p>
+        </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={vocabMarks} onChange={e => { setVocabMarks(e.target.checked); setPracticeFlag('vocabMarks', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.vocabMarks')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.vocabMarksHint')}</p>
+        </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={crossAppear} onChange={e => { setCrossAppear(e.target.checked); setPracticeFlag('crossAppear', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.crossAppear')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.crossAppearHint')}</p>
+        </div>
       </Group>
 
       <Group title={t('settings.group.home')}>
@@ -89,6 +149,13 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
             {t('settingsGeneral.todayBar')}
           </label>
           <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.todayBarHint')}</p>
+        </div>
+        <div>
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" checked={relistenOn} onChange={e => { setRelistenOn(e.target.checked); setPracticeFlag('relistenOn', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />
+            {t('settingsGeneral.relistenOn')}
+          </label>
+          <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('settingsGeneral.relistenOnHint')}</p>
         </div>
         <div>
           <label className="flex items-center gap-2.5 text-sm cursor-pointer">

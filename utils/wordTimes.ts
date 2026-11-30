@@ -26,6 +26,11 @@ export function loadWords(recordId: string): Promise<Word[] | null> {
   return p;
 }
 
+/** Drop the cached word-timing promise after writing fresh `<id>.words.json` (e.g. TTS upgrade). */
+export function invalidateWordsCache(recordId: string): void {
+  loaded.delete(recordId);
+}
+
 // The timed words of one line of a record, ready for DictationLine's timedWords.
 export function useTimedWords(recordId: string | null | undefined, start: number, end: number): Word[] | undefined {
   const [words, setWords] = useState<{ id: string; list: Word[] | null } | null>(null);

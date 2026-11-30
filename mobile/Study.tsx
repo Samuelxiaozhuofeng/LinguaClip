@@ -9,6 +9,7 @@ import type { VideoRecord } from '../types';
 import { detectLang } from '../utils/dictionary';
 import { useT } from '../utils/i18n';
 import { loadJa } from '../utils/japanese';
+import { isTextOnly } from '../utils/mediaKind';
 import { parseSRT } from '../utils/srtParser';
 import { buildSections, sectionLengthOf } from '../utils/sections';
 import { setWatchPos } from '../utils/storage';
@@ -29,6 +30,10 @@ import { resumeSecOf, resumeWayOf } from './resumePos';
 import { WAY_VIEWS } from './ways/registry';
 import { IMMERSIVE_WAYS, MAIN_WAYS, MORE_WAYS, type PhoneWay } from './ways/types';
 import { useBackClose } from './backClose';
+import { AiTutorSheet, type MobileTutorTarget } from './AiTutorSheet';
+import { MobileTutorContext, type MobileTutorOpenRequest } from './WordSheet';
+import { subscribeSubtitleEdit } from '../components/SubtitleEditModal';
+import { surroundingLines } from '../utils/aiTutor';
 
 const SWITCH_TOAST_MS = 1800;
 const NO_AUDIO_TOAST_MS = 3200;
@@ -39,14 +44,24 @@ export const Study: React.FC<{
   onReview?: () => void;
 }> = ({ record, onBack, onReview }) => {
   const t = useT();
-  usePracticeClock();
+
+  const [liveSubText, setLiveSubText] = useState(record.subtitleText);
+  const [liveSubsAt, setLiveSubsAt] = useState(record.subsAt);
+  useEffect(() => { setLiveSubText(record.subtitleText); setLiveSubsAt(record.subsAt); }, [record.id, record.subtitleText, record.subsAt]);
+  useEffect(() => subscribeSubtitleEdit((vid, subText, subsAt) => {
+    if (vid === record.id) { setLiveSubText(subText); setLiveSubsAt(subsAt); }
+  }), [record.id]);
+  const liveRecord = useMemo(
+    () => (liveSubText === record.subtitleText && liveSubsAt === record.subsAt ? record : { ...record, subtitleText: liveSubText, subsAt: liveSubsAt }),
+    [record, liveSubText, liveSubsAt],
+  );
 
   const lines = useMemo(
-    () => [...parseSRT(record.subtitleText)].sort((a, b) => a.startTime - b.startTime),
-    [record.subtitleText],
+    () => [...parseSRT(liveRecord.subtitleText)].sort((a, b) => a.startTime - b.startTime),
+    [liveRecord.subtitleText],
   );
   const sections = useMemo(
-    () => buildSections(lines, sectionLengthOf(record)),
+    () => buildSections(lines, sectionLengthOf(liveRecord)),
     [lines], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const sectionOf = useMemo(
@@ -54,14 +69,34 @@ export const Study: React.FC<{
     [sections],
   );
 
-  const lang = useMemo(() => detectLang(lines.map(l => l.text)), [lines]);
+  const lang = useMemo(() => record.lang ?? detectLang(lines.map(l => l.text)), [record.lang, lines]);
   const ja = lang === 'ja';
   useEffect(() => { if (ja) void loadJa(); }, [ja]);
 
+  const textOnly = isTextOnly(record);
+
+  const [tutorTarget, setTutorTarget] = useState<MobileTutorTarget | null>(null);
+  const openMobileTutor = useCallback((req: MobileTutorOpenRequest) => {
+    const idx = lines.findIndex(l => l.id === req.line.id);
+    const { before, after } = surroundingLines(lines, idx);
+    setTutorTarget({
+      recordId: liveRecord.id,
+      videoName: liveRecord.videoFileName,
+      videoPath: liveRecord.videoPath,
+      title: liveRecord.displayName,
+      lang,
+      generated: liveRecord.generated,
+      line: req.line,
+      before,
+      after,
+      word: req.word,
+      extra: req.extra,
+    });
+  }, [lines, liveRecord, lang]);
   const audioAvail = useRecordAudio(record);
-  const noAudio = audioAvail === false;
+  const noAudio = textOnly || audioAvail === false;
   const audioSnap = useSyncExternalStore(subscribeSyncAudio, getSyncAudioSnapshot);
-  const remoteOffer = noAudio ? audioSnap.remoteAudioOffers[record.id] : undefined;
+  const remoteOffer = !textOnly && noAudio ? audioSnap.remoteAudioOffers[record.id] : undefined;
   const downloading = audioSnap.downloadingIds.includes(record.id);
   const dlErr = audioSnap.downloadErrors[record.id];
 
@@ -131,11 +166,12 @@ export const Study: React.FC<{
   }, []);
 
   const activeWay: PhoneWay = noAudio ? 'read' : way;
+  usePracticeClock(activeWay === 'listen' ? 'listen' : activeWay === 'read' ? 'read' : 'dictation', lang);
 
   const switchTo = (nextWay: PhoneWay) => {
     setMoreOpen(false);
     if (noAudio && nextWay !== 'read') {
-      showToast(t('m.w4NoAudioBanner'), NO_AUDIO_TOAST_MS);
+      if (!textOnly) showToast(t('m.w4NoAudioBanner'), NO_AUDIO_TOAST_MS);
       return;
     }
     if (nextWay === activeWay) return;
@@ -220,7 +256,7 @@ export const Study: React.FC<{
         )}
       </header>
 
-      {noAudio && (
+      {!textOnly && noAudio && (
         remoteOffer ? (
           <div
             role="status"
@@ -286,21 +322,24 @@ export const Study: React.FC<{
         </p>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col">
-        {readyToMount && (
-          <View
-            key={`${record.id}:${activeWay}`}
-            record={record}
-            startSec={startSec}
-            onPos={handlePos}
-            onLine={handleLine}
-            noAudio={noAudio}
-            onExit={onBack}
-            onReview={onReview}
-            chrome={chrome}
-          />
-        )}
-      </div>
+      <MobileTutorContext.Provider value={openMobileTutor}>
+        <div className="flex-1 min-h-0 flex flex-col">
+          {readyToMount && (
+            <View
+              key={`${liveRecord.id}:${activeWay}`}
+              record={liveRecord}
+              startSec={startSec}
+              onPos={handlePos}
+              onLine={handleLine}
+              noAudio={noAudio}
+              onExit={onBack}
+              onReview={onReview}
+              chrome={chrome}
+            />
+          )}
+        </div>
+      </MobileTutorContext.Provider>
+      {tutorTarget && <AiTutorSheet target={tutorTarget} onClose={() => setTutorTarget(null)} />}
 
       {moreOpen && (
         <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label={t('m.moreWaysTitle')}>

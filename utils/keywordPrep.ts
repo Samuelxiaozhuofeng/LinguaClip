@@ -1,6 +1,5 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter } from './aiConfig';
-import { getAIConfig, readJsonBody } from './aiConfig';
+import { aiRouter, getAIConfig } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 import { hashSrt } from './aiDrills';
 import { readCacheText, writeCacheText } from './desktop';
@@ -15,11 +14,29 @@ import { getLang, type Lang } from './i18n';
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const MAX_WORDS = 15;
+const MAX_CHAPTERS = 8;
+const MAX_QUESTIONS = 5;
 const MAX_INPUT_WORDS = 20_000;
 
 export type Keyword = { line: number; start: number; word: string; at: number; meaning: string; note: string };
-export type Keywords = { v: 1; srt: string; lang: Lang; summary: string; words: Keyword[] };
+export type GuideChapter = { title: string; line: number; start: number };
+export type GuideQuestion = { q: string; a: string; line: number };
+export type Keywords = {
+  v: 1;
+  srt: string;
+  lang: Lang;
+  summary: string;
+  words: Keyword[];
+  chapters?: GuideChapter[];
+  questions?: GuideQuestion[];
+};
 type Line = { text: string; startTime: number };
+type KeywordPayload = {
+  summary: string;
+  words: Keyword[];
+  chapters?: GuideChapter[];
+  questions?: GuideQuestion[];
+};
 
 const srtOf = (lines: Line[]) => hashSrt(lines.map(l => l.text).join('\n'));
 export const keywordLines = (subtitleText: string) => parseSRT(subtitleText);
@@ -48,10 +65,40 @@ function extractJson(content: string): unknown {
   return JSON.parse(raw[0]);
 }
 
+function parseChaptersFromResponse(raw: unknown, lines: Line[]): GuideChapter[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  const out: GuideChapter[] = [];
+  for (const item of raw as Record<string, unknown>[]) {
+    if (out.length >= MAX_CHAPTERS) break;
+    const line = item?.line;
+    const title = clip(item?.title, 60);
+    if (!Number.isInteger(line) || (line as number) < 0 || (line as number) >= lines.length || !title) continue;
+    if (seen.has(line as number)) continue;
+    seen.add(line as number);
+    out.push({ title, line: line as number, start: lines[line as number].startTime });
+  }
+  return out.sort((a, b) => a.line - b.line);
+}
+
+function parseQuestionsFromResponse(raw: unknown, lines: Line[]): GuideQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GuideQuestion[] = [];
+  for (const item of raw as Record<string, unknown>[]) {
+    if (out.length >= MAX_QUESTIONS) break;
+    const line = item?.line;
+    const q = clip(item?.q, 120);
+    const a = clip(item?.a, 180);
+    if (!Number.isInteger(line) || (line as number) < 0 || (line as number) >= lines.length || !q || !a) continue;
+    out.push({ q, a, line: line as number });
+  }
+  return out;
+}
+
 // Throws on a broken answer (retried, then the job fails); a word that isn't in its
 // line is dropped. No word left counts as broken: never kept as "no keywords".
-export function parseKeywordResponse(content: string, lines: Line[]): { summary: string; words: Keyword[] } {
-  const data = extractJson(content) as { summary?: unknown; words?: unknown };
+export function parseKeywordResponse(content: string, lines: Line[]): KeywordPayload {
+  const data = extractJson(content) as { summary?: unknown; words?: unknown; chapters?: unknown; questions?: unknown };
   const summary = clip(data?.summary, 300);
   if (!summary || !Array.isArray(data.words)) throw new Error('bad shape');
   const seen = new Set<string>();
@@ -69,7 +116,14 @@ export function parseKeywordResponse(content: string, lines: Line[]): { summary:
     words.push({ line: line as number, start: l.startTime, word: l.text.slice(at, at + word.length), at, meaning: clip(item.meaning, 40), note: clip(item.note, 80) });
   }
   if (words.length === 0) throw new Error('no word found in its line');
-  return { summary, words };
+  const chapters = parseChaptersFromResponse(data.chapters, lines);
+  const questions = parseQuestionsFromResponse(data.questions, lines);
+  return {
+    summary,
+    words,
+    ...(chapters.length ? { chapters } : {}),
+    ...(questions.length ? { questions } : {}),
+  };
 }
 
 // A saved file still fits these subtitles: same text, each word still where it was.
@@ -85,7 +139,35 @@ export function parseKeywordCache(raw: string | null, lines: Line[]): Keywords |
       const l = lines[w.line];
       return !!l && Math.abs(l.startTime - w.start) < 0.01 && l.text.slice(w.at, w.at + w.word.length).toLowerCase() === w.word.toLowerCase();
     }).map(({ line, start, word, at, meaning, note }) => ({ line, start, word, at, meaning, note }));
-    return words.length ? { ...data, words } : null;
+    if (!words.length) return null;
+
+    const chapters = Array.isArray(data.chapters)
+      ? data.chapters
+          .filter((c: GuideChapter) => {
+            if (!c || typeof c !== 'object' || !Number.isInteger(c.line) || typeof c.start !== 'number'
+              || typeof c.title !== 'string' || !c.title.trim()) return false;
+            const l = lines[c.line];
+            return !!l && Math.abs(l.startTime - c.start) < 0.01;
+          })
+          .slice(0, MAX_CHAPTERS)
+          .map(({ title, line, start }) => ({ title: title.trim(), line, start }))
+      : [];
+
+    const questions = Array.isArray(data.questions)
+      ? data.questions
+          .filter((q: GuideQuestion) => {
+            if (!q || typeof q !== 'object' || !Number.isInteger(q.line)
+              || typeof q.q !== 'string' || !q.q.trim() || typeof q.a !== 'string' || !q.a.trim()) return false;
+            return q.line >= 0 && q.line < lines.length;
+          })
+          .slice(0, MAX_QUESTIONS)
+          .map(({ q, a, line }) => ({ q: q.trim(), a: a.trim(), line }))
+      : [];
+
+    const out: Keywords = { v: 1, srt: data.srt, lang: data.lang, summary: data.summary, words };
+    if (chapters.length) out.chapters = chapters;
+    if (questions.length) out.questions = questions;
+    return out;
   } catch {
     return null;
   }
@@ -102,33 +184,33 @@ export function keywordPrompt(lines: Line[], lang: Lang): string {
   const out = lang === 'zh' ? '简体中文' : 'English';
   return `下面是一集视频 / 播客的字幕，每行是「序号<TAB>原文」。
 
-学习者看之前想先知道这集讲什么、有哪些值得先认识的词。请给出：
-1. summary：两句话的本集摘要，用${out}写。
+学习者看之前想先知道这集讲什么、有哪些值得先认识的词，以及一份不剧透的导览。请给出：
+1. summary：两句话的本集摘要，用${out}写，**不要剧透结局或反转**。
 2. words：最多 ${MAX_WORDS} 个关键词——对理解这集最要紧、学习者可能不认识的词或固定短语（不要人名、地名、太简单的词）。每项：
    - line：这个词出现的那一句的序号（整数）。
    - word：这个词在那一句里**原样**的写法，一字不改（不还原原形，不改拼写，可以是 2–4 个词的短语）。
    - meaning：它在这句里的意思，用${out}，10 个字 / 5 个词以内。
    - note：一句备注（用法、搭配或语气），用${out}，30 个字 / 15 个词以内。
+3. chapters（可选）：3–6 个段落导览，帮学习者看清结构，**不要剧透结局**。每项：{"title":"简短小标题（用${out}）","line":起始句序号整数}。
+4. questions（可选）：2–4 个听前思考问题，帮学习者带着问题听，**问题本身不要剧透答案和结局**。每项：{"q":"问题（用${out}）","a":"简短答案（用${out}，默认折叠）","line":对应句序号整数}。
 
-只输出 JSON：{"summary":"…","words":[{"line":12,"word":"…","meaning":"…","note":"…"}]}
+只输出 JSON：{"summary":"…","words":[{"line":12,"word":"…","meaning":"…","note":"…"}],"chapters":[{"title":"…","line":0}],"questions":[{"q":"…","a":"…","line":12}]}
 JSON 以外不要输出任何文字。
 
 ${rows.join('\n')}`;
 }
 
-async function askOnce(lines: Line[], lang: Lang): Promise<{ summary: string; words: Keyword[] }> {
-  const router = aiRouter('keywords');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: keywordPrompt(lines, lang) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
+async function askOnce(lines: Line[], lang: Lang, background: boolean): Promise<KeywordPayload> {
+  const { content } = await chat({
+    feature: 'keywords',
+    messages: [{ role: 'user', content: keywordPrompt(lines, lang) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    ...(background ? { background: true } : {}),
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parseKeywordResponse(content, lines);
 }
 
@@ -155,7 +237,7 @@ export function prepareKeywords(recordId: string, subtitleText: string, urgent =
     const saved = parseKeywordCache(await readCacheText(recordId, 'keywords').catch(() => null), lines);
     if (saved || !lines.length || !aiRouter('keywords')) return saved;
     const lang = getLang();
-    const got = await withAiSlot('cloze', () => askOnce(lines, lang).catch(() => askOnce(lines, lang)), () => job.urgent).catch(() => null);
+    const got = await withAiSlot('cloze', () => askOnce(lines, lang, !job.urgent).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : askOnce(lines, lang, !job.urgent))), () => job.urgent).catch(() => null);
     if (!got || job.cancelled) return null;
     const file: Keywords = { v: 1, srt: srtOf(lines), lang, ...got };
     job.saving = writeCacheText(recordId, 'keywords', JSON.stringify(file)).catch(() => {});

@@ -14,11 +14,13 @@ import {
 } from './syncApply';
 import { getSyncState } from './syncConfig';
 import { mergeSnapshots } from './syncMerge';
+import { notifyVideosChanged } from './fileSystemAccess';
 import { notifySyncDirty } from './syncMeta';
 import {
   SYNC_FORMAT, type DeviceSnapshot, type MergeSummary, type NeededClip,
   type SafetyAlert, type SyncPlatform,
 } from './syncTypes';
+import { parseAndVerifyVocabBase, sanitizeVocabBaseRefs, type VocabEntry } from './vocabSync';
 
 const SYNC_PACK_JSON_FORMAT = 'linguaclip-sync-pack';
 
@@ -59,7 +61,11 @@ export async function exportOfflineSyncPack(opts: {
   const fmt = opts.platform === 'pwa' ? 'json' : (opts.format ?? 'zip');
 
   if (fmt === 'json') {
-    const json = JSON.stringify({ format: SYNC_PACK_JSON_FORMAT, v: SYNC_FORMAT, snapshot: local.snapshot, subs: local.subsByHash });
+    const vocab = Object.keys(local.vocabByHash).length > 0 ? local.vocabByHash : undefined;
+    const json = JSON.stringify({
+      format: SYNC_PACK_JSON_FORMAT, v: SYNC_FORMAT, snapshot: local.snapshot, subs: local.subsByHash,
+      ...(vocab ? { vocab } : {}),
+    });
     const name = `LinguaClip-sync-${date}.json`;
     if (opts.platform === 'pwa') {
       if (typeof File !== 'undefined' && typeof document !== 'undefined') {
@@ -89,20 +95,51 @@ export async function exportOfflineSyncPack(opts: {
     dest = await pickSyncPackDest(`LinguaClip-sync-${date}.zip`, 'zip');
     if (!dest) return null;
   }
-  const written = await syncWriteMergePack(dest, JSON.stringify(local.snapshot), Object.entries(local.subsByHash) as [string, string][], local.localClipFiles);
+  const vocabPairs = Object.entries(local.vocabByHash) as [string, string][];
+  const written = await syncWriteMergePack(
+    dest, JSON.stringify(local.snapshot), Object.entries(local.subsByHash) as [string, string][],
+    local.localClipFiles, vocabPairs.length > 0 ? vocabPairs : undefined,
+  );
   if (opts.platform === 'android') await shareSyncPackFile(written, opts.shareTitle ?? 'LinguaClip Sync', 'application/zip');
   return { ...counts, path: written };
 }
 
-async function parseOfflinePack(picked: PickedSyncPack): Promise<{ peerSnap: DeviceSnapshot; packSubs: Record<string, string>; packClips: Set<string> }> {
+function verifyPackVocabEntries(entries: [string, unknown][]): Record<string, Record<string, VocabEntry>> {
+  const out: Record<string, Record<string, VocabEntry>> = {};
+  for (const [hash, raw] of entries) {
+    if (typeof raw !== 'string') throw new Error('sync:corrupt:vocab_sha256');
+    const parsed = parseAndVerifyVocabBase(raw, hash);
+    if (!parsed) throw new Error('sync:corrupt:vocab_sha256');
+    out[hash] = parsed;
+  }
+  return out;
+}
+
+function assertReferencedVocabPresent(
+  peerSnap: DeviceSnapshot,
+  packVocab: Record<string, Record<string, VocabEntry>>,
+): void {
+  for (const hash of Object.values(sanitizeVocabBaseRefs(peerSnap.vocabBase))) {
+    if (!packVocab[hash]) throw new Error('sync:corrupt:vocab_sha256');
+  }
+}
+
+async function parseOfflinePack(picked: PickedSyncPack): Promise<{
+  peerSnap: DeviceSnapshot;
+  packSubs: Record<string, string>;
+  packVocab: Record<string, Record<string, VocabEntry>>;
+  packClips: Set<string>;
+}> {
   if (picked.kind === 'zip') {
     const content = await syncReadMergePack(picked.path), peerSnap = parsePeerSnapshot(content.snapshotJson);
     if (!peerSnap) throw new Error('sync:corrupt:snapshot');
-    return { peerSnap, packSubs: Object.fromEntries(content.subs), packClips: new Set(content.clipNames) };
+    const packVocab = content.vocab ? verifyPackVocabEntries(content.vocab) : {};
+    assertReferencedVocabPresent(peerSnap, packVocab);
+    return { peerSnap, packSubs: Object.fromEntries(content.subs), packVocab, packClips: new Set(content.clipNames) };
   }
   let raw: unknown;
   try { raw = JSON.parse(picked.text); } catch { throw new Error('sync:corrupt:json'); }
-  const obj = raw as { format?: unknown; v?: unknown; snapshot?: unknown; subs?: unknown } | null;
+  const obj = raw as { format?: unknown; v?: unknown; snapshot?: unknown; subs?: unknown; vocab?: unknown } | null;
   if (!obj || typeof obj !== 'object' || obj.format !== SYNC_PACK_JSON_FORMAT) throw new Error('sync:corrupt:format');
   if (typeof obj.v === 'number' && obj.v > SYNC_FORMAT) throw new Error('sync:newer_format');
   const peerSnap = parsePeerSnapshot(JSON.stringify(obj.snapshot));
@@ -111,18 +148,25 @@ async function parseOfflinePack(picked: PickedSyncPack): Promise<{ peerSnap: Dev
   if (obj.subs && typeof obj.subs === 'object' && !Array.isArray(obj.subs)) {
     for (const [h, txt] of Object.entries(obj.subs as Record<string, unknown>)) if (typeof txt === 'string') packSubs[h] = txt;
   }
-  return { peerSnap, packSubs, packClips: new Set<string>() };
+  let packVocab: Record<string, Record<string, VocabEntry>> = {};
+  if (obj.vocab !== undefined) {
+    if (!obj.vocab || typeof obj.vocab !== 'object' || Array.isArray(obj.vocab)) throw new Error('sync:corrupt:vocab_sha256');
+    packVocab = verifyPackVocabEntries(Object.entries(obj.vocab as Record<string, unknown>));
+  }
+  assertReferencedVocabPresent(peerSnap, packVocab);
+  return { peerSnap, packSubs, packVocab, packClips: new Set<string>() };
 }
 
 /** Parse and dry-run an offline `.zip` or `.json` sync pack, re-merging fresh local state at apply time. */
 export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: OfflineMergeOptions): Promise<OfflineMergePreview> {
-  const { peerSnap, packSubs, packClips } = await parseOfflinePack(picked);
+  const { peerSnap, packSubs, packVocab, packClips } = await parseOfflinePack(picked);
   const nowFn = opts.now ?? (() => Date.now());
   const previewNow = nowFn(), state = getSyncState();
   const local = await buildLocalSnapshot({ platform: opts.platform, ownDir: opts.ownDir, clipPacks: state.clipPacks, lastMergedAt: state.lastMergedAt, now: previewNow });
   const previewRes = mergeSnapshots(local.snapshot, [peerSnap], {
     localPlatform: opts.platform, localOwnDir: opts.ownDir, now: previewNow, initialized: true, lastSyncAt: state.lastSyncAt,
     subtitles: { ...local.subsByHash, ...packSubs }, localSubHashes: Object.keys(local.subsByHash), localClipFiles: local.localClipFiles,
+    vocabEntriesByHash: { ...local.vocabEntriesByHash, ...packVocab },
   });
   const cleanup = async () => { if (picked.kind === 'zip') await picked.cleanup?.().catch(() => {}); };
 
@@ -144,6 +188,7 @@ export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: Offli
           const mergeOpts = {
             localPlatform: opts.platform, localOwnDir: opts.ownDir, now: applyNow, initialized: true, lastSyncAt: stNow.lastSyncAt,
             subtitles: { ...freshLocal.subsByHash, ...packSubs }, localSubHashes: Object.keys(freshLocal.subsByHash), localClipFiles: freshLocal.localClipFiles,
+            vocabEntriesByHash: { ...freshLocal.vocabEntriesByHash, ...packVocab },
           };
           const combinedSubs = { ...freshLocal.subsByHash, ...packSubs };
           const freshRes = remergeWithoutUnreadyRekeys(
@@ -153,11 +198,13 @@ export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: Offli
           appliedNeededClips = freshRes.neededClips;
           appliedCards = freshRes.snapshot.cards;
           await applyMergeToLocal({
-            result: freshRes, downloadedSubs: combinedSubs, platform: opts.platform, localOwnDir: opts.ownDir,
+            result: freshRes, downloadedSubs: combinedSubs, downloadedVocabBases: packVocab,
+            platform: opts.platform, localOwnDir: opts.ownDir,
             candidatePathExists: opts.pathExists, rekeyFiles: syncRekeyFiles, onWatchPosUpdated: opts.onWatchPosUpdated,
           });
         });
         notifySyncDirty();
+        notifyVideosChanged(); // video-list readers (cross-appear index) reload, like after a WebDAV sync
         let clipsUnpacked = 0;
         if (picked.kind === 'zip' && appliedNeededClips.length > 0 && packClips.size > 0) {
           const cardMap = new Map(appliedCards.map(c => [c.id, c]));

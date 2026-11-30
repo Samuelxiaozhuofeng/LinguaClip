@@ -8,17 +8,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { readFile, readTextFile, remove } from '@tauri-apps/plugin-fs';
 import { callAndroid, isAndroidNative } from './androidBridge';
 import type {
-  CacheKind,
-  DictCheck,
-  DictProgress,
-  JaDictStatus,
-  LocalDict,
-  MergePackContents,
-  RemoteEntry,
-  UploadedSyncAudio,
-  WebDavTestResult,
+  CacheKind, DictCheck, DictProgress, JaDictStatus, LocalDict,
 } from '../../utils/desktop';
-import type { WebDavConfig } from '../../utils/syncConfig';
 import { getAllVideosFromDB } from '../../utils/fileSystemAccess';
 import { readAll } from '../../utils/review';
 import { t } from '../../utils/i18n';
@@ -28,7 +19,12 @@ import { cancelAndroidImport } from './importAndroid';
 
 const MAX_JSON_BACKUP_BYTES = 50 * 1024 * 1024;
 
-export type { DictCheck, DictProgress, JaDictStatus, LocalDict, MergePackContents, RemoteEntry, UploadedSyncAudio, WebDavTestResult };
+export type { DictCheck, DictProgress, JaDictStatus, LocalDict };
+export type {
+  AiStreamErrorCode, AiStreamEvent, AiStreamRequest, DictMetaItem, EpubBook, EpubChapter, FetchArticleResult,
+  MergePackContents, RemoteEntry, ShadowTranscribeArgs, ShadowTranscript, ShadowWord,
+  TtsArticleProgress, TtsArticleResult, TtsArticleWord, UploadedSyncAudio, WebDavTestResult, WhisperDaemonStatus,
+} from './desktopStream.android';
 
 const urls = new Map<string, string>();
 let cachedOwnDir: string | null = null;
@@ -402,66 +398,42 @@ export const loadClipsRuntime = () => import('../../utils/clips');
 export const loadAnkiDroidExport = () => import('../ankiDroidExport');
 export const loadSupporterLicense = () => import('../../pro/license');
 
-// Cross-device serverless sync (docs/sync.md, same signatures as utils/desktop.ts).
-export const syncWebdavSupported = (): boolean => isAndroidNative();
-export const syncWebdavTest = (config: WebDavConfig): Promise<WebDavTestResult> =>
-  invoke<WebDavTestResult>('sync_webdav_test', { config });
-export const syncWebdavList = (
-  config: WebDavConfig,
-  subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio',
-): Promise<RemoteEntry[]> => invoke<RemoteEntry[]>('sync_webdav_list', { config, subpath });
-export const syncWebdavGetGz = (config: WebDavConfig, relPath: string): Promise<string> =>
-  invoke<string>('sync_webdav_get_gz', { config, relPath });
-export const syncWebdavPutGz = (config: WebDavConfig, relPath: string, content: string): Promise<string | null> =>
-  invoke<string | null>('sync_webdav_put_gz', { config, relPath, content });
-export const syncWebdavDelete = (config: WebDavConfig, relPath: string): Promise<void> =>
-  invoke<void>('sync_webdav_delete', { config, relPath });
-export const syncUploadAudio = (
-  config: WebDavConfig,
-  srcPath: string,
-  relPath: string,
-  maxBytes?: number,
-): Promise<UploadedSyncAudio> => invoke<UploadedSyncAudio>('sync_upload_audio', { config, srcPath, relPath, maxBytes });
-export const syncDownloadAudio = (
-  config: WebDavConfig,
-  relPath: string,
-  videoId: string,
-  expectedSha256: string,
-): Promise<string> => invoke<string>('sync_download_audio', { config, relPath, videoId, expectedSha256 });
-export const syncUploadClipPack = (
-  config: WebDavConfig,
-  relPath: string,
-  files: string[],
-  maxBytes?: number,
-  maxFileBytes?: number,
-): Promise<string[]> => invoke<string[]>('sync_upload_clip_pack', { config, relPath, files, maxBytes, maxFileBytes });
-export const syncDownloadClipPack = (
-  config: WebDavConfig,
-  relPath: string,
-  wantedFiles: string[],
-): Promise<string[]> => invoke<string[]>('sync_download_clip_pack', { config, relPath, wantedFiles });
-export const syncWriteMergePack = (
-  dest: string | null,
-  snapshotJson: string,
-  subs: [string, string][],
-  clipFiles: string[],
-): Promise<string> => invoke<string>('sync_write_merge_pack', { dest, snapshotJson, subs, clipFiles });
-export const syncWriteMergeJson = (dest: string | null, content: string): Promise<string> =>
-  invoke<string>('sync_write_merge_json', { dest, content });
-export const syncReadMergePack = (path: string): Promise<MergePackContents> =>
-  invoke<MergePackContents>('sync_read_merge_pack', { path });
-export const syncUnpackMergePack = (path: string, wantedFiles: string[]): Promise<string[]> =>
-  invoke<string[]>('sync_unpack_merge_pack', { path, wantedFiles });
-export const syncRekeyFiles = (fromId: string, toId: string): Promise<{ moved: number; mediaPaths: [string, string][] }> =>
-  invoke<{ moved: number; mediaPaths: [string, string][] }>('sync_rekey_files', { fromId, toId });
+// AI streaming, article TTS/fetch, dict frequency batch & cross-device serverless sync transport (split into desktopStream.android.ts).
+export {
+  streamAiChat, abortAiChat, ttsArticle, fetchArticleHtml, dictFreqBatch, shadowTranscribe,
+  epubSupported, parseEpub, resolveBookCoverSrc,
+  whisperDaemonStatus, whisperDaemonStart, whisperDaemonStop,
+  syncWebdavSupported, syncWebdavTest, syncWebdavList, syncWebdavGetGz, syncWebdavPutGz, syncWebdavDelete,
+  syncUploadAudio, syncDownloadAudio, syncUploadClipPack, syncDownloadClipPack,
+  syncWriteMergePack, syncWriteMergeJson, syncReadMergePack, syncUnpackMergePack,
+  syncRekeyFiles, syncClipNetworkOk, pickSyncPackDest,
+} from './desktopStream.android';
 
-export async function syncClipNetworkOk(wifiOnly: boolean): Promise<boolean> {
-  if (!wifiOnly || !isAndroidNative()) return true;
-  const res = await callAndroid<{ wifi?: boolean; metered?: boolean }>('system.networkState').catch(() => null);
-  return !!res?.wifi;
+export async function pickEpubFile(): Promise<string | null> {
+  const selected = await open({ multiple: false, filters: [{ name: 'EPUB', extensions: ['epub'] }] });
+  if (typeof selected !== 'string') return null;
+  if (selected.startsWith('content://') && isAndroidNative()) {
+    const { tmpDir } = await getAndroidPaths();
+    const copied = await callAndroid<{ path: string }>('media.copyUriToPath', { uri: selected, destPath: `${tmpDir}/import-book-${Date.now()}.epub` });
+    return copied.path;
+  }
+  return selected;
 }
 
-export const pickSyncPackDest = async (_defaultName: string, _ext?: 'zip' | 'json'): Promise<string | null> => null;
+export async function pickAudioPath(): Promise<string | null> {
+  const selected = await open({ multiple: false, filters: [{ name: 'Audio', extensions: ['mp3', 'm4a'] }] });
+  if (typeof selected !== 'string') return null;
+  if (selected.startsWith('content://') && isAndroidNative()) {
+    const { mediaDir } = await getAndroidPaths();
+    const probe = await callAndroid<{ displayName?: string; mime?: string }>('media.probeTracks', { input: selected }).catch(() => null);
+    let uriLabel = selected;
+    try { uriLabel = decodeURIComponent(selected); } catch { /* malformed escape */ }
+    const ext = /\.m4a\b/i.test(`${probe?.displayName ?? ''} ${uriLabel}`) || /mp4|m4a|aac/i.test(probe?.mime ?? '') ? 'm4a' : 'mp3';
+    const copied = await callAndroid<{ path: string }>('media.copyUriToPath', { uri: selected, destPath: `${mediaDir}/audiobook-${crypto.randomUUID()}.${ext}` });
+    return copied.path;
+  }
+  return selected;
+}
 
 export async function pickSyncPackFile(): Promise<
   | { kind: 'zip'; path: string; cleanup?: () => Promise<void> }

@@ -33,6 +33,7 @@ object AnkiDroidBridge {
   private const val FIELD_SEP = "\u001f"
   private const val REQ_CODE_PERMISSION = 4201
   private const val PERMISSION_TIMEOUT_SEC = 60L
+  private const val MAX_DECK_WORDS = 50_000
 
   private val AUTHORITY_URI: Uri = Uri.parse("content://$AUTHORITY")
   private val NOTES_URI: Uri = Uri.withAppendedPath(AUTHORITY_URI, "notes")
@@ -452,5 +453,43 @@ object AnkiDroidBridge {
     } catch (e: Throwable) {
       mapProviderError(e, "anki:add_failed")
     }
+  }
+
+  fun deckWords(context: Context, deckName: String, fieldIndex: Int): JSONObject {
+    requireReady(context)
+    val name = deckName.trim()
+    if (name.isEmpty() || name.any { it.isISOControl() }) throw IllegalArgumentException("anki:invalid_deck")
+    if (fieldIndex < 0) throw IllegalArgumentException("anki:invalid_field")
+    val escaped = name.replace("\\", "\\\\").replace("\"", "\\\"")
+    val selection = "deck:\"$escaped\""
+    val words = LinkedHashSet<String>()
+    var truncated = false
+    try {
+      val cursor = context.contentResolver.query(NOTES_URI, arrayOf("flds"), selection, null, null)
+        ?: throw IllegalStateException("anki:api_unavailable")
+      cursor.use { c ->
+        val fldsIdx = c.getColumnIndex("flds")
+        if (fldsIdx >= 0) {
+          while (c.moveToNext()) {
+            val raw = c.getString(fldsIdx) ?: continue
+            val word = raw.split(FIELD_SEP).getOrNull(fieldIndex)?.trim().orEmpty()
+            if (word.isEmpty()) continue
+            if (words.size >= MAX_DECK_WORDS) {
+              if (!words.contains(word)) {
+                truncated = true
+                break
+              }
+              continue
+            }
+            words.add(word)
+          }
+        }
+      }
+    } catch (e: Throwable) {
+      mapProviderError(e, "anki:api_unavailable")
+    }
+    val arr = JSONArray()
+    for (w in words) arr.put(w)
+    return JSONObject().put("words", arr).put("truncated", truncated)
   }
 }

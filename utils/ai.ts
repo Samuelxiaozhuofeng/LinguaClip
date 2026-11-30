@@ -1,6 +1,6 @@
-import { fetch } from '@tauri-apps/plugin-http';
 import { t, getLang } from './i18n';
-import { aiRouter, getAIConfig, readJsonBody, sendsTemperature, DEFAULT_PROMPT } from './aiConfig';
+import { aiRouter, getAIConfig, DEFAULT_PROMPT } from './aiConfig';
+import { AiError, chat as aiChat } from './aiClient';
 
 export { getAIConfig, saveAIConfig, listModels, getCachedModels, isBadKey, DEFAULT_PROMPT } from './aiConfig';
 
@@ -43,34 +43,17 @@ export const aiReady = (): boolean => aiRouter('lookup') !== null;
 // out already worded for the user.
 const chat = async (prompt: string): Promise<string> => {
     try {
-        const router = aiRouter('lookup');
-        if (!router) throw new Error('API Key missing');
-
-        const res = await fetch(`${router.baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: router.headers,
-            body: JSON.stringify({
-                model: router.model,
-                ...router.extra,
-                ...(sendsTemperature(router.baseUrl, router.model) ? { temperature: getAIConfig().temperature } : {}),
-                messages: [{ role: 'user', content: prompt }],
-            }),
-            signal: AbortSignal.timeout(60_000),
+        const { content } = await aiChat({
+            feature: 'lookup',
+            messages: [{ role: 'user', content: prompt }],
+            temperature: getAIConfig().temperature,
+            timeoutMs: 60_000,
         });
-        if (!res.ok) {
-            // The provider's own message (unknown model, no quota, bad key) is
-            // the only thing that tells the user what to change, so carry it up.
-            const detail = (await res.text().catch(() => '')).slice(0, 200);
-            throw new Error(`HTTP ${res.status} ${detail}`);
-        }
-        const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-        const content = body?.choices?.[0]?.message?.content;
-        if (typeof content !== 'string') throw new Error('No response text from AI');
         return content;
     } catch (error) {
         console.error("AI Definition Error:", error);
+        if (error instanceof AiError && error.code === 'no_config') throw new Error(t('ai.noKeyError'));
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('API Key')) throw new Error(t('ai.noKeyError'));
         throw new Error(`${t('ai.genericError')}\n${message}`);
     }
 };

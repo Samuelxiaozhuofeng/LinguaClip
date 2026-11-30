@@ -202,3 +202,9 @@ export function mergeBgMarks(marks: Map<number, Mark>, lineIds: number[]): Map<n
   }
   return next ?? marks;
 }
+
+// "Mark the previous line": the line just finished (or the one before the current), -1 if it is outside this section.
+export function prevLineInSection(lines: Subtitle[], at: number, time: number, sectionOf: Map<number, number>, sec: number): number {
+  const i = at >= 0 && time > lines[at].endTime - 0.05 ? at : at - 1;
+  return i < 0 || (sectionOf.get(lines[i].id) ?? 0) !== sec ? -1 : i;
+}

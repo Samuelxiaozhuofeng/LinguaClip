@@ -66,3 +66,73 @@ export const lineAt = (lines: Subtitle[], t: number): number => {
 // stop on one page uses this, so none of them is beaten to it by another one EPS earlier.
 export const passed = (end: number, before: number, now: number) => before < end - EPS && now >= end - EPS;
 export const lineEnded = (line: Subtitle, before: number, now: number) => passed(line.endTime, before, now);
+
+const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+
+export const formatSrtTime = (seconds: number): string => {
+  const totalMs = Math.max(0, Math.round((Number.isFinite(seconds) ? seconds : 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
+  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
+};
+
+export const serializeSRT = (lines: Subtitle[]): string =>
+  lines
+    .map((l, i) => {
+      const clean = l.text.replace(/\r?\n/g, ' ').trim();
+      return `${i + 1}\n${formatSrtTime(l.startTime)} --> ${formatSrtTime(l.endTime)}\n${clean}`;
+    })
+    .join('\n\n');
+
+export type LineEditError =
+  | 'outOfRange'
+  | 'emptyText'
+  | 'invalidTime'
+  | 'endBeforeStart'
+  | 'overlapPrev'
+  | 'overlapNext';
+
+export type LineEditCheck =
+  | { ok: true; text: string; startTime: number; endTime: number }
+  | { ok: false; error: LineEditError };
+
+const roundMs = (sec: number): number => Math.round(sec * 1000) / 1000;
+
+/**
+ * Validates editing a single subtitle line's text and timestamps.
+ * Enforces non-empty text, `nextStart < nextEnd`, and non-overlapping boundaries
+ * (`prev.endTime <= nextStart < nextEnd <= next.startTime`) whenever timestamps are modified.
+ * Text-only edits (unchanged timestamps) remain allowed even on pre-existing overlapping SRTs.
+ */
+export function validateLineEdit(
+  lines: Subtitle[],
+  idx: number,
+  nextText: string,
+  nextStart: number,
+  nextEnd: number,
+): LineEditCheck {
+  if (!Number.isInteger(idx) || idx < 0 || idx >= lines.length) return { ok: false, error: 'outOfRange' };
+  const text = nextText.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return { ok: false, error: 'emptyText' };
+  if (!Number.isFinite(nextStart) || !Number.isFinite(nextEnd) || nextStart < 0 || nextEnd < 0) {
+    return { ok: false, error: 'invalidTime' };
+  }
+  const startTime = roundMs(nextStart);
+  const endTime = roundMs(nextEnd);
+  if (!(startTime < endTime)) return { ok: false, error: 'endBeforeStart' };
+
+  const cur = lines[idx];
+  const timeChanged =
+    Math.abs(startTime - roundMs(cur.startTime)) >= 0.0005 ||
+    Math.abs(endTime - roundMs(cur.endTime)) >= 0.0005;
+  if (timeChanged) {
+    const prev = idx > 0 ? lines[idx - 1] : null;
+    const next = idx + 1 < lines.length ? lines[idx + 1] : null;
+    if (prev && startTime < roundMs(prev.endTime)) return { ok: false, error: 'overlapPrev' };
+    if (next && endTime > roundMs(next.startTime)) return { ok: false, error: 'overlapNext' };
+  }
+  return { ok: true, text, startTime, endTime };
+}

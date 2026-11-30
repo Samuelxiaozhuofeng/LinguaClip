@@ -24,6 +24,7 @@ import {
 import { countLine } from '../../utils/today';
 import { autoAddOn } from '../autoAdd';
 import { checkDictation, tokenizeDictation, type Checked } from '../dictation';
+import { haptic } from '../haptic';
 import { errText } from '../ui';
 import { useWordLookup } from '../useWordLookup';
 import { WordSheet } from '../WordSheet';
@@ -60,9 +61,7 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
   const trans = useCachedTrans(record.id, lines);
   const player = useLinePlayer(record, lines);
   const { savedIds, toggleSave } = useSavedLines({
-    videoId: record.id,
-    fullSubtitles: lines,
-    videoFileName: record.videoFileName,
+    videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated,
   });
   const { def, lookup, explain, close: closeDef, keep } = useWordLookup(lang, ja);
   const kbInset = useKeyboardInset();
@@ -226,6 +225,7 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
     if (!line || stuckLineRef.current) return;
     stuckLineRef.current = true;
     setStuckLines(prev => new Set(prev).add(line.id));
+    if (record.generated) return;
     clearMastered(record.id, line.startTime).catch(() => {});
     if (autoAddOn()) {
       addLine(
@@ -240,7 +240,7 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
         reason,
       ).catch(console.error);
     }
-  }, [line, record.id, record.videoFileName, record.videoPath]);
+  }, [line, record.generated, record.id, record.videoFileName, record.videoPath]);
 
   const handleSubmit = useCallback(() => {
     if (!line || !typed.trim()) return;
@@ -249,6 +249,9 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
     setResult(checked);
     setRevealed(false);
     if (checked.correct) {
+      if (!everRevealed && hinted.size === 0 && !stuckLineRef.current) {
+        haptic('success');
+      }
       setDoneLines(prev => new Set(prev).add(activeLineIdx));
       clearAuto();
       autoTimer.current = window.setTimeout(() => {
@@ -256,10 +259,11 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
         advance();
       }, AUTO_NEXT_MS);
     } else {
+      haptic('error');
       setWrongTries(n => n + 1);
       recordStuck('wrong');
     }
-  }, [activeLineIdx, advance, clearAuto, countOnce, lang, lenient, line, recordStuck, typed]);
+  }, [activeLineIdx, advance, clearAuto, countOnce, everRevealed, hinted.size, lang, lenient, line, recordStuck, typed]);
 
   const handleHint = useCallback(() => {
     if (!line || revealed || result?.correct) return;
@@ -299,8 +303,8 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
   };
 
   const wordRef = useMemo(
-    () => ({ videoId: record.id, videoName: record.videoFileName }),
-    [record.id, record.videoFileName],
+    () => ({ videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang }),
+    [record.id, record.videoFileName, record.generated, lang],
   );
 
   if (lines.length === 0) {
@@ -460,6 +464,7 @@ export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine,
         <WordSheet
           key={`${def.word}|${def.line.id}`}
           def={def}
+          videoId={record.id}
           onClose={closeDef}
           onExplain={explain}
           onKeep={k => keep(k, wordRef)}

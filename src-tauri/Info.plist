@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>LinguaClip 仅在你主动点击跟读录音时使用麦克风，用于与原声对比和词级诊断；录音保存在内存中，不上传除非你手动点击诊断。LinguaClip uses the microphone only while you record shadowing practice for A/B comparison.</string>
+</dict>
+</plist>

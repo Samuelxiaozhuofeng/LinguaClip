@@ -14,7 +14,8 @@ import {
   type Removed,
   type ReviewCard,
 } from '../utils/review';
-import { cardLangs, langName, type DeckLang, type LangSource } from '../utils/deckLang';
+import type { VideoRecord } from '../types';
+import { cardLangs, langName, type DeckLang } from '../utils/deckLang';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { getLang, useT } from '../utils/i18n';
 import { Header } from './ui';
@@ -154,7 +155,7 @@ export const CardLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const t = useT();
   const ui = getLang();
   const [cards, setCards] = useState<ReviewCard[] | null>(null);
-  const [records, setRecords] = useState<LangSource[] | null>(null);
+  const [records, setRecords] = useState<VideoRecord[] | null>(null);
   const [deck, setDeck] = useState<Deck>('line');
   const [pickedLang, setPickedLang] = useState<LangFilter>('all');
   const [query, setQuery] = useState('');
@@ -182,6 +183,10 @@ export const CardLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   }, [cards]);
 
   const all = cards ?? [];
+  const recordById = useMemo(
+    () => (records ? new Map(records.map(r => [r.id, r] as const)) : null),
+    [records],
+  );
   const langs = useMemo(() => (cards && records ? cardLangs(cards, records) : null), [cards, records]);
   const lineCount = useMemo(() => all.filter(c => c.deck === 'line').length, [all]);
   const wordCount = useMemo(() => all.filter(c => c.deck === 'word').length, [all]);
@@ -189,8 +194,8 @@ export const CardLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const pills = useMemo(() => buildLangPills(all, langs, deck), [all, langs, deck]);
   const lang = resolveLangFilter(pickedLang, pills);
   const shown = useMemo(
-    () => filterLibraryCards(all, { deck, lang, langs, query }),
-    [all, deck, lang, langs, query],
+    () => filterLibraryCards(all, { deck, lang, langs, query, recordById }),
+    [all, deck, lang, langs, query, recordById],
   );
 
   const deleteCard = (c: ReviewCard) => {

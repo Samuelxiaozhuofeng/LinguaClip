@@ -6,7 +6,7 @@ import { getDays } from '../utils/today';
 // The home screen's practice line: 7 thin bars (oldest → today) plus "practised d of the
 // last 7 days · today m min · n remembered" (docs/stats.md). Switched off in settings, it is
 // the old one-line "Today: 12 min · 18 lines · 34 lines remembered". Read once on entering home.
-const WeekStats: React.FC<{ remembered: number }> = ({ remembered }) => {
+const WeekStats: React.FC<{ remembered: number; onOpenArchive?: () => void }> = ({ remembered, onOpenArchive }) => {
   const t = useT();
   const lang = useLang();
   const [on] = useState(getWeekStats);
@@ -14,18 +14,31 @@ const WeekStats: React.FC<{ remembered: number }> = ({ remembered }) => {
   const today = days[days.length - 1];
   const min = (sec: number) => Math.floor(sec / 60);
 
+  const wrap = (node: React.ReactNode) => (
+    onOpenArchive ? (
+      <button
+        type="button"
+        onClick={onOpenArchive}
+        title={t('archive.openTip')}
+        className="inline-flex items-center gap-3 rounded-lg px-2 py-1 -mx-2 -my-1 hover:bg-shade transition-colors text-left"
+      >
+        {node}
+      </button>
+    ) : <>{node}</>
+  );
+
   if (!on) {
     // Each part only once it's above zero.
     const todayWhat = [today.sec >= 60 && t('home.todayMin', { n: min(today.sec) }), today.lines && t(today.lines === 1 ? 'home.reviewLineOne' : 'home.reviewLine', { n: today.lines })].filter(Boolean).join(' · ');
     const stats = [todayWhat && t('home.today', { what: todayWhat }), remembered > 0 && t('home.remembered', { n: remembered })].filter(Boolean).join(' · ');
-    return stats ? <span title={t('home.rememberedTitle')}>{stats}</span> : null;
+    return stats ? wrap(<span title={t('home.rememberedTitle')}>{stats}</span>) : null;
   }
 
   const practised = days.filter(d => d.sec >= 60).length;
   const text = [practised > 0 && t('home.weekDays', { n: practised }), today.sec >= 60 && t('home.todayMinOnly', { n: min(today.sec) }), remembered > 0 && t('home.remembered', { n: remembered })].filter(Boolean).join(' · ');
   const top = Math.max(...days.map(d => min(d.sec)));
   const weekday = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en', { weekday: 'short' });
-  return (
+  const bars = (
     <span className="flex items-center gap-3">
       <span className="flex items-end gap-[3px] h-5">
         {days.map((d, i) => {
@@ -40,6 +53,7 @@ const WeekStats: React.FC<{ remembered: number }> = ({ remembered }) => {
       {text && <span title={t('home.rememberedTitle')}>{text}</span>}
     </span>
   );
+  return wrap(bars);
 };
 
 export default WeekStats;

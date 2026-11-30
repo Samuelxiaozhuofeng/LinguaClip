@@ -6,7 +6,9 @@ import { pickBackupDest, pickBackupFile } from '../utils/desktop';
 import { IS_WINDOWS } from '../utils/platform';
 import { countsOk, kindOf, lastAuto, type Listed } from '../utils/backup';
 import { getAutoState, listBackups, noteLastAuto, saveBackup, subscribeAuto } from '../utils/backupData';
-import { getAllCards, hasAudio } from '../utils/review';
+import { getAllCards } from '../utils/review';
+import { cardHasAudio } from '../utils/mediaKind';
+import { getAllVideoRecords } from '../utils/videoStorage';
 import { cancelBackup, describe, openBackup, startRestore } from '../utils/restore';
 import { getPracticeConfig } from '../utils/storage';
 
@@ -47,8 +49,12 @@ const BackupRow: React.FC = () => {
     try {
       const done = await saveBackup('manual', dest);
       if (done) {
-        const cards = await getAllCards().catch(() => []);
-        const unclipped = cards.filter(c => hasAudio(c) && !c.clip).length;
+        const [cards, videos] = await Promise.all([
+          getAllCards().catch(() => []),
+          getAllVideoRecords().catch(() => []),
+        ]);
+        const recById = new Map(videos.map(v => [v.id, v] as const));
+        const unclipped = cards.filter(c => cardHasAudio(c, recById.get(c.videoId)) && !c.clip).length;
         const base = t('backup.doneBody', { videos: done.manifest.videos, cards: done.manifest.cards });
         const body = unclipped > 0
           ? `${base}\n${t(getPracticeConfig().saveClips ? 'm.w4BackupClipsPending' : 'm.w4BackupNoClips', { n: unclipped })}`

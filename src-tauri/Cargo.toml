@@ -42,6 +42,7 @@ symphonia = { version = "0.5", default-features = false, features = ["aac", "mp3
 zip = { version = "4", default-features = false, features = ["deflate"] }
 flate2 = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
+encoding_rs = "0.8"
 
 # Lists the graphics cards through the system vulkan-1.dll (gpus.rs); already in the lock via tauri
 [target.'cfg(windows)'.dependencies]

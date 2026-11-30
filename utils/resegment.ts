@@ -1,5 +1,5 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter, readJsonBody, type AiRouter } from './aiConfig';
+import { aiRouter, type AiRouter } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 
 // Whisper breaks a transcript wherever its decoder happened to stop, which
@@ -62,12 +62,6 @@ function prompt(words: Word[]): string {
 
 逐词清单：
 ${listing}`;
-}
-
-function readBody(parsed: { choices?: { message?: { content?: string } }[] }): string {
-  const content = parsed?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
-  return content;
 }
 
 function readStarts(content: string, count: number): number[] {
@@ -139,25 +133,27 @@ export function enforceCeiling(starts: number[], words: Word[], ok: CutOk = anyC
   return out;
 }
 
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
 async function askOnce(words: Word[]): Promise<number[]> {
   // Without a deadline a router that accepts the connection and then goes quiet
   // leaves the import stuck on "shaping lines" with no way out.
-  const router = aiRouter('segment');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: prompt(words) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const { content } = await chat({
+    feature: 'segment',
+    messages: [{ role: 'user', content: prompt(words) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    background: true,
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  return readStarts(readBody(await readJsonBody(res)), words.length);
+  return readStarts(content, words.length);
 }
 
 async function ask(words: Word[]): Promise<number[]> {
   try {
     return await askOnce(words);
-  } catch {
+  } catch (err) {
+    if (skipOuterRetry(err)) throw err;
     return await askOnce(words); // one retry: the router 500s now and then
   }
 }

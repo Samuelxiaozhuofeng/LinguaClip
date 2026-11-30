@@ -7,10 +7,23 @@ import type { VideoRecord } from '../types';
 import { getAllVideoRecords, patchVideoRecord } from '../utils/videoStorage';
 import { deckCounts, getAllCards, subscribeCards } from '../utils/review';
 import { subscribeSyncApplied } from '../utils/syncEngine';
+import { parseSRT } from '../utils/srtParser';
+import { subscribeSubtitleEdit } from '../components/SubtitleEditModal';
 import { useT } from '../utils/i18n';
 import { appleFeed } from '../pro/podcastFeed';
 import { markInterrupted, subscribeImports } from './importAudio';
-import { startStore } from './store';
+import { audioIds, startStore } from './store';
+import { blobId } from './backup';
+import { isWebAudioMissing } from './homeHelpers';
+import {
+  findContinueRecord,
+  isAndroidLocalPath,
+  parseLaunchFromSearch,
+  parseLaunchGo,
+  pickContinueRecord,
+  stripGoParam,
+  type LaunchTarget,
+} from './launchIntent';
 import { Home } from './Home';
 import { Podcast, type ShowRef } from './Podcast';
 import { Episodes } from './Episodes';
@@ -20,7 +33,14 @@ import { Review } from './Review';
 import { CardLibrary } from './CardLibrary';
 import { TabBar, type TabId } from './TabBar';
 import { ImportSheet, type ImportSheetConfirm } from './ImportSheet';
-import { callAndroid, isAndroidNative, onAndroidEvent, type ProbeTracksResult, type SharePayload } from './platform/androidBridge';
+import {
+  callAndroid,
+  isAndroidNative,
+  onAndroidEvent,
+  type LaunchIntentPayload,
+  type ProbeTracksResult,
+  type SharePayload,
+} from './platform/androidBridge';
 import { pickAndroidSrt, probeAndroidMediaUri, startAndroidImport, sweepAndroidMediaOrphans } from './platform/homePlatform';
 import { closeTopOnBack } from './backClose';
 import { clearPendingImport, savePendingAndroidImport } from './pendingImportStore';
@@ -38,6 +58,7 @@ type Page =
   | { name: 'study'; id: string; back: Page };
 
 type PendingShareImport = { reqId: number; uri: string; probe: ProbeTracksResult };
+type PendingLaunch = { go: LaunchTarget; fromUrl: boolean; id: number };
 
 const SHARE_DEDUPE_MS = 3000;
 
@@ -72,13 +93,26 @@ export function App() {
   const [page, setPage] = useState<Page>({ name: 'home' });
   const [shareImport, setShareImport] = useState<PendingShareImport | null>(null);
   const [shareNote, setShareNote] = useState('');
+  const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(() => {
+    const go = parseLaunchFromSearch(window.location.search);
+    return go ? { go, fromUrl: true, id: 0 } : null;
+  });
   const sweptRef = useRef(false);
+  const mountedRef = useRef(true);
   const lastShareRef = useRef<{ key: string; at: number } | null>(null);
   const shareSeqRef = useRef(0);
+  const launchSeqRef = useRef(0);
+  const launchRunRef = useRef(0);
+  const lastAndroidLaunchSeqRef = useRef<number | null>(null);
   const pageRef = useRef<Page>(page);
   const depthRef = useRef(0);
   const skipPopRef = useRef(0);
   pageRef.current = page;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const navigate = useCallback((nextOrFn: Page | ((prev: Page) => Page)) => {
     const prev = pageRef.current;
@@ -157,14 +191,27 @@ export function App() {
     const a = subscribeImports(load);
     const b = subscribeCards(refreshCards);
     const c = subscribeSyncApplied(() => { void load(); void refreshCards(); });
+    const d = subscribeSubtitleEdit((videoId, subtitleText, subsAt, subsBy) => {
+      setRecords(prev => (Array.isArray(prev)
+        ? prev.map(r => (r.id === videoId ? { ...r, subtitleText, totalSubtitles: parseSRT(subtitleText).length || r.totalSubtitles, subsAt, subsBy } : r))
+        : prev));
+    });
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('focus', refreshCards);
       a();
       b();
       c();
+      d();
     };
   }, [boot, load]);
+
+  const prevPageNameRef = useRef(page.name);
+  useEffect(() => {
+    const prev = prevPageNameRef.current;
+    prevPageNameRef.current = page.name;
+    if (prev === 'study' && page.name !== 'study') void load();
+  }, [page.name, load]);
 
   const handleShare = useCallback(async (payload: SharePayload | null | undefined) => {
     if (!payload) return;
@@ -227,6 +274,91 @@ export function App() {
       .then(res => { if (res?.share) void handleShare(res.share); }, console.error);
     return () => { unsub(); };
   }, [handleShare]);
+
+  const acceptAndroidLaunch = useCallback((payload: LaunchIntentPayload | null | undefined) => {
+    if (!payload) return;
+    const go = parseLaunchGo(payload.go);
+    if (!go) return;
+    if (typeof payload.seq === 'number') {
+      if (lastAndroidLaunchSeqRef.current === payload.seq) return;
+      lastAndroidLaunchSeqRef.current = payload.seq;
+    }
+    setPendingLaunch({ go, fromUrl: false, id: ++launchSeqRef.current });
+  }, []);
+
+  useEffect(() => {
+    if (!isAndroidNative()) return;
+    const unsub = onAndroidEvent<LaunchIntentPayload>('launchIntent', payload => {
+      // Consume Kotlin's pendingLaunch slot immediately on hot shortcut so reloads never replay it.
+      callAndroid('system.getPendingLaunch').catch(() => {});
+      acceptAndroidLaunch(payload);
+    });
+    callAndroid<{ launch: LaunchIntentPayload | null }>('system.getPendingLaunch')
+      .then(res => { if (res?.launch) acceptAndroidLaunch(res.launch); }, console.error);
+    return () => { unsub(); };
+  }, [acceptAndroidLaunch]);
+
+  // Execute app-icon shortcut once records have loaded (wait while null; keep error screen on 'error').
+  useEffect(() => {
+    if (!pendingLaunch || !Array.isArray(records)) return;
+    const req = pendingLaunch;
+    setPendingLaunch(null);
+    const runId = ++launchRunRef.current;
+
+    const clearUrlGo = () => {
+      if (!req.fromUrl) return;
+      const cleaned = stripGoParam(window.location.href);
+      if (cleaned !== null) {
+        try {
+          window.history.replaceState(window.history.state ?? { lcDepth: depthRef.current }, '', cleaned);
+        } catch { /* ignore */ }
+      }
+    };
+
+    const clearOverlays = () => {
+      setShareImport(prev => {
+        if (prev) clearPendingImport();
+        return null;
+      });
+      while (closeTopOnBack()) { /* close open modal sheets before landing */ }
+    };
+
+    if (req.go === 'review') {
+      clearUrlGo();
+      clearOverlays();
+      navigate({ name: 'review' });
+      return;
+    }
+
+    const resolveTarget = async (): Promise<VideoRecord | null> => {
+      if (isAndroidNative()) {
+        return findContinueRecord(records, async r => {
+          if (blobId(r.videoPath ?? r.importJob?.source) || !r.videoPath) return true;
+          if (!isAndroidLocalPath(r.videoPath)) return false;
+          try {
+            const info = await callAndroid<{ exists: boolean }>('media.fileInfo', { path: r.videoPath });
+            return !info?.exists;
+          } catch {
+            return false;
+          }
+        });
+      }
+      const have = await audioIds().then(ids => new Set(ids), () => null);
+      return pickContinueRecord(records, r => isWebAudioMissing(r, have));
+    };
+
+    void resolveTarget().then(target => {
+      if (!mountedRef.current || launchRunRef.current !== runId) return;
+      clearUrlGo();
+      clearOverlays();
+      if (target) {
+        patchVideoRecord(target.id, { lastPracticed: Date.now() }).then(load, console.error);
+        navigate({ name: 'study', id: target.id, back: { name: 'home' } });
+      } else if (pageRef.current.name !== 'home') {
+        navigate({ name: 'home' });
+      }
+    }).catch(console.error);
+  }, [pendingLaunch, records, load, navigate]);
 
   // Opening = practising now: "continue" on home points at it (records sort by lastPracticed).
   const open = useCallback((id: string) => {

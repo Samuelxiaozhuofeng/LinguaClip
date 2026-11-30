@@ -1,6 +1,5 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter } from './aiConfig';
-import { getAIConfig, readJsonBody } from './aiConfig';
+import { aiRouter, getAIConfig } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { extractLines } from './aiDrills';
 import { withAiSlot } from './aiLimit';
 import { readCacheText, writeCacheText } from './desktop';
@@ -105,7 +104,7 @@ async function run(recordId: string, lineTexts: string[], job: SegJob): Promise<
   notify();
   await Promise.all(batches.map(batch => withAiSlot('segment', async () => {
     try {
-      const answers = await ask(batch).catch(() => ask(batch));
+      const answers = await ask(batch, !job.urgent).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : ask(batch, !job.urgent)));
       batch.forEach((text, i) => { lines[text] = answers[i]; });
       answered = true;
     } catch {
@@ -153,18 +152,17 @@ export function parseSegmentResponse(content: string, batch: string[]): (number[
   });
 }
 
-async function ask(batch: string[]): Promise<(number[] | null)[]> {
-  const router = aiRouter('segment');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: segmentPrompt(batch) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
+// background = nobody is waiting on screen → the daily cap applies (docs/ai-providers.md).
+async function ask(batch: string[], background: boolean): Promise<(number[] | null)[]> {
+  const { content } = await chat({
+    feature: 'segment',
+    messages: [{ role: 'user', content: segmentPrompt(batch) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    ...(background ? { background: true } : {}),
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parseSegmentResponse(content, batch);
 }

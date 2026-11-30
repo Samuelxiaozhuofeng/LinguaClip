@@ -40,3 +40,6 @@ export const ankiAddMedia = (path: string, preferredName: string, kind: 'audio' 
 /** Adds one note; `fields` in the model's field order. noteId null = AnkiDroid refused (e.g. duplicate first field). */
 export const ankiAddNote = (modelId: number, deckId: number, fields: string[], tags: string[] = []) =>
   callAndroid<{ noteId: number | null }>('anki.addNote', { modelId, deckId, fields, tags });
+/** Read-only query of note field values in an AnkiDroid deck for vocab brain baseline import. */
+export const ankiDeckWords = (deckName: string, fieldIndex = 0) =>
+  callAndroid<{ words: string[]; truncated?: boolean }>('anki.deckWords', { deckName, fieldIndex });

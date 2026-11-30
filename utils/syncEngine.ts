@@ -5,16 +5,12 @@
  * Zero @tauri-apps/* imports and zero `utils/clips.ts` imports (100% PWA-safe).
  */
 import {
-  readCacheText, syncClipNetworkOk, syncDownloadClipPack, syncRekeyFiles,
-  syncUploadClipPack, syncWebdavGetGz, syncWebdavList, syncWebdavPutGz,
-  syncWebdavSupported, syncWebdavTest, writeCacheText,
-  type RemoteEntry, type WebDavTestResult,
+  syncClipNetworkOk, syncRekeyFiles, syncWebdavDelete, syncWebdavGetGz, syncWebdavList, syncWebdavPutGz,
+  syncWebdavSupported, syncWebdavTest, type RemoteEntry, type WebDavTestResult,
 } from './desktop';
-import type { ReviewCard } from './review';
 import {
-  applyMergeToLocal, buildLocalSnapshot, clearPendingClips, downloadablePendingClipsList,
-  filterDownloadableClips, isClipsUnpacking, mountExtractedClips, parsePeerSnapshot,
-  pendingClipsList, remergeWithoutUnreadyRekeys, withClipsUnpacking, withRestoreLock,
+  applyMergeToLocal, buildLocalSnapshot, downloadablePendingClipsList, isClipsUnpacking,
+  parsePeerSnapshot, pendingClipsList, remergeWithoutUnreadyRekeys, withRestoreLock,
 } from './syncApply';
 import {
   clearAudioBudgetNotice, collectLocalAudioHave, hasPendingAudioWork, notifyAudioStateChanged,
@@ -31,16 +27,23 @@ import {
   exportOfflineSyncPack, previewOfflineSyncPack, registerOfflineAppliedHook,
   type OfflineMergeOptions, type OfflineMergePreview, type PickedSyncPack, type SyncClipsRuntime,
 } from './syncPack';
-import { SYNC_FORMAT, type DeviceSnapshot, type MergeSummary, type NeededClip, type SafetyAlert } from './syncTypes';
+import {
+  downloadNeededSubs, errStr, isAuthErr, isFatalSyncErr, isTransientErr,
+  syncL2Clips, syncLightCaches, uploadMissingSubs,
+} from './syncTransfers';
+import { ACTIVE_PEER_WINDOW_MS, SYNC_FORMAT, type DeviceSnapshot, type MergeSummary, type SafetyAlert } from './syncTypes';
+import { notifyVideosChanged } from './fileSystemAccess';
+import { pruneCompactedVocabDelta, readLocalVocabByHash, writeCompactedVocabBase } from './vocabBrain';
+import {
+  downloadNeededVocabBases, ensureRemoteVocabBases, gcUnusedRemoteVocab, planVocabCompactions, sanitizeVocabBaseRefs,
+  type PlannedCompaction, type VocabEntry, type VocabWebDavTransport,
+} from './vocabSync';
 
 export {
   exportOfflineSyncPack, previewOfflineSyncPack,
   type OfflineMergeOptions, type OfflineMergePreview, type PickedSyncPack, type SyncClipsRuntime,
 };
 
-const SYNC_CACHE_KINDS = ['trans', 'breakdown', 'cloze', 'keywords', 'phrases', 'levels', 'segments'] as const;
-const SYNC_CACHE_KIND_SET = new Set<string>(SYNC_CACHE_KINDS);
-const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const BACKOFF_MS = [60_000, 180_000, 600_000, 1_800_000];
 const ZERO_SUMMARY: MergeSummary = { addedVideos: 0, updatedVideos: 0, removedVideos: 0, addedCards: 0, updatedCards: 0, removedCards: 0 };
 
@@ -68,6 +71,9 @@ export interface SyncSchedulerHandle {
 const statusListeners = new Set<() => void>();
 const appliedListeners = new Set<() => void>();
 const peerCache = new Map<string, { etag: string; snap: DeviceSnapshot }>();
+const vocabTransport: VocabWebDavTransport = {
+  getGz: syncWebdavGetGz, putGz: syncWebdavPutGz, list: syncWebdavList, del: syncWebdavDelete,
+};
 let inFlight: Promise<SyncRunResult> | null = null;
 let queuedBgOpts: SyncRunOptions | null = null;
 let configEpoch = 0;
@@ -77,12 +83,6 @@ let runtime: SyncRuntimeStatus = {
   authFailed: false, newerFormat: false, dirty: false, backoffUntil: 0, pendingAlert: null,
 };
 
-const errStr = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const isAuthErr = (m: string) => m === 'sync:auth' || m.startsWith('sync:auth:');
-const isTransientErr = (m: string) => m === 'sync:ratelimit' || m.startsWith('sync:network:') || m.startsWith('sync:http:5');
-const isFatalSyncErr = (e: unknown) => { const m = errStr(e); return isAuthErr(m) || isTransientErr(m); };
-const utf8Len = (s: string) => new TextEncoder().encode(s).byteLength;
-const clipWantedNames = (items: NeededClip[]) => [...new Set(items.flatMap(x => (x.clip.image ? [x.clip.file, x.clip.image] : [x.clip.file])))];
 const summaryChanged = (s: MergeSummary) =>
   s.addedVideos + s.updatedVideos + s.removedVideos + s.addedCards + s.updatedCards + s.removedCards > 0;
 const snapshotContentHash = (snap: DeviceSnapshot): string =>
@@ -152,16 +152,18 @@ export function disableSync(): void {
 
 async function pullPeers(cfg: WebDavConfig, targetKey: string, entries: RemoteEntry[], useCache: boolean) {
   const nextPeerEtags: Record<string, string> = {}, peers: DeviceSnapshot[] = [];
+  const peerEntryNames = new Map<DeviceSnapshot, string>();
   let skippedCount = 0;
   for (const entry of entries) {
     const cacheKey = `${targetKey}|${entry.name}`, cached = peerCache.get(cacheKey);
     if (useCache && !!entry.etag && cached?.etag === entry.etag) {
-      peers.push(cached.snap); nextPeerEtags[entry.name] = entry.etag; continue;
+      peers.push(cached.snap); peerEntryNames.set(cached.snap, entry.name); nextPeerEtags[entry.name] = entry.etag; continue;
     }
     try {
       const snap = parsePeerSnapshot(await syncWebdavGetGz(cfg, `devices/${entry.name}`));
       if (!snap) { skippedCount++; continue; }
       peers.push(snap);
+      peerEntryNames.set(snap, entry.name);
       if (entry.etag) { nextPeerEtags[entry.name] = entry.etag; peerCache.set(cacheKey, { etag: entry.etag, snap }); }
     } catch (e) {
       if (isFatalSyncErr(e)) throw e;
@@ -169,81 +171,7 @@ async function pullPeers(cfg: WebDavConfig, targetKey: string, entries: RemoteEn
       if (!errStr(e).startsWith('sync:corrupt:')) console.warn('sync: skipping peer', entry.name, errStr(e));
     }
   }
-  return { peers, nextPeerEtags, skippedCount };
-}
-
-async function syncLightCaches(cfg: WebDavConfig, liveVideoIds: Set<string>, uploadedCaches: Set<string>): Promise<void> {
-  for (const vid of liveVideoIds) {
-    for (const kind of SYNC_CACHE_KINDS) {
-      const key = `${vid}.${kind}`;
-      if (uploadedCaches.has(key)) continue;
-      const text = await readCacheText(vid, kind).catch(() => null);
-      if (!text) continue;
-      if (utf8Len(text) > MAX_CACHE_BYTES) { uploadedCaches.add(key); continue; }
-      try { await syncWebdavPutGz(cfg, `caches/${key}.json.gz`, text); uploadedCaches.add(key); }
-      catch (e) { if (isFatalSyncErr(e)) throw e; }
-    }
-  }
-  let remoteCaches: RemoteEntry[];
-  try { remoteCaches = await syncWebdavList(cfg, 'caches'); } catch (e) { if (isFatalSyncErr(e)) throw e; return; }
-  for (const entry of remoteCaches) {
-    if (!entry.name.endsWith('.json.gz') || (entry.size && entry.size > MAX_CACHE_BYTES)) continue;
-    const stem = entry.name.slice(0, -8), dot = stem.lastIndexOf('.');
-    if (dot <= 0) continue;
-    const vid = stem.slice(0, dot), kind = stem.slice(dot + 1);
-    if (!liveVideoIds.has(vid) || !SYNC_CACHE_KIND_SET.has(kind)) continue;
-    const k = kind as typeof SYNC_CACHE_KINDS[number];
-    if (await readCacheText(vid, k).catch(() => null)) { uploadedCaches.add(`${vid}.${kind}`); continue; }
-    try {
-      const text = await syncWebdavGetGz(cfg, `caches/${entry.name}`);
-      if (utf8Len(text) <= MAX_CACHE_BYTES) { await writeCacheText(vid, k, text); uploadedCaches.add(`${vid}.${kind}`); }
-    } catch (e) { if (isFatalSyncErr(e)) throw e; }
-  }
-}
-
-async function syncL2Clips(
-  cfg: WebDavConfig, devId: string, state: SyncState, localClipFiles: string[],
-  neededClips: NeededClip[], cardMap: Map<string, ReviewCard>, clipsRuntime?: SyncClipsRuntime,
-) {
-  const uploadedClips = { ...state.uploadedClips };
-  const clipPacks: Record<string, string[]> = Object.fromEntries(Object.entries(state.clipPacks).map(([k, v]) => [k, [...v]]));
-  let clipPackSeq = state.clipPackSeq, clipsUploaded = 0, clipsDownloaded = 0;
-  if (!cfg.syncClips || !(await syncClipNetworkOk(cfg.wifiOnlyClips).catch(() => false))) {
-    return { uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded };
-  }
-
-  let remaining = localClipFiles.filter(f => !uploadedClips[f]);
-  while (remaining.length > 0) {
-    const nextSeq = clipPackSeq + 1, packName = `${devId}-${nextSeq}.zip`;
-    const packed = await syncUploadClipPack(cfg, `clip-packs/${packName}`, remaining);
-    if (packed.length === 0) break;
-    clipPackSeq = nextSeq; clipPacks[packName] = packed;
-    const packedSet = new Set(packed);
-    for (const f of packed) uploadedClips[f] = packName;
-    clipsUploaded += packed.length;
-    remaining = remaining.filter(f => !packedSet.has(f));
-  }
-
-  const withPack = neededClips.filter(x => !!x.packName);
-  const downloadable = await filterDownloadableClips(withPack, cardMap, clipsRuntime?.findVideo);
-  if (clipsRuntime?.findVideo && downloadable.length < withPack.length) {
-    const dlIds = new Set(downloadable.map(x => x.cardId));
-    const localPlayableIds = withPack.filter(x => !dlIds.has(x.cardId)).map(x => x.cardId);
-    if (localPlayableIds.length > 0) await clearPendingClips(localPlayableIds).catch(() => {});
-  }
-  const byPack = new Map<string, NeededClip[]>();
-  for (const item of downloadable) byPack.set(item.packName!, [...(byPack.get(item.packName!) ?? []), item]);
-  if (byPack.size > 0) {
-    await withClipsUnpacking(async () => {
-      for (const [packName, items] of byPack) {
-        let extracted: string[];
-        try { extracted = await syncDownloadClipPack(cfg, `clip-packs/${packName}`, clipWantedNames(items)); }
-        catch (e) { if (isFatalSyncErr(e)) throw e; continue; }
-        clipsDownloaded += await mountExtractedClips(items, extracted, clipsRuntime?.setClip);
-      }
-    });
-  }
-  return { uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded };
+  return { peers, nextPeerEtags, skippedCount, peerEntryNames };
 }
 
 async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> {
@@ -286,6 +214,8 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       peerEntries.length === Object.keys(state.peerEtags).length &&
       peerEntries.every(e => !!e.etag && state.peerEtags[e.name] === e.etag);
     if (unchanged) {
+      const ownVocab = await readLocalVocabByHash().catch(() => ({} as Record<string, string>));
+      if (Object.keys(ownVocab).length > 0) await ensureRemoteVocabBases(cfg, vocabTransport, ownVocab, isFatalSyncErr);
       const live = getSyncState();
       if (configEpoch !== startEpoch) return abortDisabled();
       saveSyncState({ ...live, targetKey, dirty: live.dirty || getSyncDirtyGen() !== startGen, lastSyncAt: nowFn(), failCount: 0, backoffUntil: 0, lastError: null });
@@ -293,7 +223,7 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       return { status: 'ok', uploaded: false, clipsDownloaded: 0, clipsUploaded: 0, newerFormat: live.newerFormat, summary: ZERO_SUMMARY };
     }
 
-    const { peers, nextPeerEtags, skippedCount } = await pullPeers(cfg, targetKey, peerEntries, !isManual && state.initialized);
+    const { peers, nextPeerEtags, skippedCount, peerEntryNames } = await pullPeers(cfg, targetKey, peerEntries, !isManual && state.initialized);
     refreshRuntime({ phase: 'merging' });
     const mergeNow = nowFn();
     let syncedGen = getSyncDirtyGen();
@@ -308,6 +238,7 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       initialized: state.initialized, lastSyncAt: state.lastSyncAt,
       subtitles: localBundle.subsByHash, localSubHashes: Object.keys(localBundle.subsByHash),
       localClipFiles: localBundle.localClipFiles, localAudioHave, peersIncomplete: skippedCount > 0,
+      vocabEntriesByHash: localBundle.vocabEntriesByHash,
     };
     let result = mergeSnapshots(localBundle.snapshot, peers, mergeOpts);
 
@@ -321,30 +252,38 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       try { await opts.savePreSnapshot(); } catch (e) { throw new Error(`sync:pre_failed:${errStr(e)}`); }
     }
 
-    const downloadedSubs: Record<string, string> = { ...localBundle.subsByHash };
-    for (const hash of result.neededSubs) {
-      try { downloadedSubs[hash] = await syncWebdavGetGz(cfg, `subs/${hash}.srt.gz`); }
-      catch (e) { if (isFatalSyncErr(e)) throw e; console.warn('sync: missing subtitle', hash, errStr(e)); }
+    const downloadedSubs = await downloadNeededSubs(cfg, result.neededSubs, localBundle.subsByHash);
+    const downloadedVocabBases = result.neededVocabHashes.length > 0
+      ? await downloadNeededVocabBases(cfg, vocabTransport, result.neededVocabHashes, localBundle.vocabEntriesByHash, isFatalSyncErr)
+      : {};
+    const combinedVocabEntries: Record<string, Record<string, VocabEntry>> =
+      Object.keys(downloadedVocabBases).length > 0
+        ? { ...localBundle.vocabEntriesByHash, ...downloadedVocabBases }
+        : localBundle.vocabEntriesByHash;
+    // Do not confirm ETag for active peers whose referenced vocab base failed to download/verify (retry next round).
+    for (const p of peers) {
+      if (p.v > SYNC_FORMAT || Math.max(p.exportedAt, p.lastMergedAt) < mergeNow - ACTIVE_PEER_WINDOW_MS) continue;
+      if (Object.values(sanitizeVocabBaseRefs(p.vocabBase)).some(h => !combinedVocabEntries[h])) {
+        const entryName = peerEntryNames.get(p);
+        if (entryName) { delete nextPeerEtags[entryName]; peerCache.delete(`${targetKey}|${entryName}`); }
+      }
+    }
+    const finalMergeOpts = { ...mergeOpts, vocabEntriesByHash: combinedVocabEntries };
+    if (Object.keys(downloadedVocabBases).length > 0) {
+      result = mergeSnapshots(localBundle.snapshot, peers, finalMergeOpts);
     }
 
-    result = remergeWithoutUnreadyRekeys(localBundle, peers, result, downloadedSubs, mergeOpts);
+    result = remergeWithoutUnreadyRekeys(localBundle, peers, result, downloadedSubs, finalMergeOpts);
     if (configEpoch !== startEpoch) return abortDisabled();
 
     await withRestoreLock(() => applyMergeToLocal({
-      result, downloadedSubs, platform: opts.platform, localOwnDir: opts.ownDir,
+      result, downloadedSubs, downloadedVocabBases, platform: opts.platform, localOwnDir: opts.ownDir,
       candidatePathExists: opts.pathExists, rekeyFiles: syncRekeyFiles, onWatchPosUpdated: opts.onWatchPosUpdated,
     }));
 
     refreshRuntime({ phase: 'pushing' });
     const uploadedSubs = new Set(state.uploadedSubs);
-    const uploadMissingSubs = async (subs: Record<string, string>) => {
-      for (const [hash, srt] of Object.entries(subs)) {
-        if (!hash || !srt || uploadedSubs.has(hash)) continue;
-        await syncWebdavPutGz(cfg, `subs/${hash}.srt.gz`, srt);
-        uploadedSubs.add(hash);
-      }
-    };
-    await uploadMissingSubs(localBundle.subsByHash);
+    await uploadMissingSubs(cfg, localBundle.subsByHash, uploadedSubs);
     const uploadedCaches = new Set(state.uploadedCaches);
     await syncLightCaches(cfg, new Set(result.snapshot.videos.map(v => v.id)), uploadedCaches);
 
@@ -354,11 +293,50 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       new Map(result.snapshot.cards.map(c => [c.id, c])), opts.clipsRuntime,
     );
 
+    // Crash-recoverable vocab compaction (>= 500 delta): PUT vocab/<hash>.json.gz FIRST -> write vocab_base
+    // -> publish L1a snapshot carrying vocabBase[lang]=newHash -> prune ONLY delta entries <= compactCutTs.
+    const postApplyVocab = await buildLocalSnapshot({
+      platform: opts.platform, ownDir: opts.ownDir, clipPacks: clipRes.clipPacks, lastMergedAt: mergeNow, now: mergeNow,
+    });
+    const knownForCompact: Record<string, Record<string, VocabEntry>> = {
+      ...combinedVocabEntries, ...postApplyVocab.vocabEntriesByHash,
+    };
+    const plannedCompactions = planVocabCompactions({
+      localBases: postApplyVocab.vocabBases, localDeltas: postApplyVocab.vocabDeltas,
+      peers, knownBasesByHash: knownForCompact, now: mergeNow,
+    });
+    const compactedPlans: PlannedCompaction[] = [];
+    const compactedOpt: Record<string, { newBase: Record<string, VocabEntry>; compactCutTs: number }> = {};
+    const supersededVocabHashes = new Set<string>();
+    for (const plan of plannedCompactions) {
+      if (configEpoch !== startEpoch) return abortDisabled();
+      await syncWebdavPutGz(cfg, `vocab/${plan.newHash}.json.gz`, plan.newJson);
+      await writeCompactedVocabBase(plan.lang, plan.newHash, plan.newBase);
+      const prevHash = localBundle.vocabBases[plan.lang]?.hash;
+      if (prevHash && prevHash !== plan.newHash) supersededVocabHashes.add(prevHash);
+      compactedPlans.push(plan);
+      compactedOpt[plan.lang] = { newBase: plan.newBase, compactCutTs: plan.compactCutTs };
+    }
+
     // Push lightweight snapshot first so cards/subs/progress never get blocked by large audio I/O.
-    const buildOwn = (audioOffers: SyncState['audioOffers'], audioHave: string[], audioAck: Record<string, string>, ts: number) =>
-      buildLocalSnapshot({ platform: opts.platform, ownDir: opts.ownDir, clipPacks: clipRes.clipPacks, audioOffers, audioHave, audioAck, lastMergedAt: ts, now: ts });
-    const pushOwn = async (bundle: Awaited<ReturnType<typeof buildLocalSnapshot>>) => {
-      await uploadMissingSubs(bundle.subsByHash);
+    const buildOwn = (
+      audioOffers: SyncState['audioOffers'],
+      audioHave: string[],
+      audioAck: Record<string, string>,
+      ts: number,
+      compacted?: Record<string, { newBase: Record<string, VocabEntry>; compactCutTs: number }>,
+    ) => buildLocalSnapshot({
+      platform: opts.platform, ownDir: opts.ownDir, clipPacks: clipRes.clipPacks,
+      audioOffers, audioHave, audioAck, lastMergedAt: ts, now: ts, compactedVocab: compacted,
+    });
+    let remoteVocabNames: Set<string> | null = null;
+    const ensureOwnVocab = async (vocabByHash: Record<string, string>) => {
+      const checked = await ensureRemoteVocabBases(cfg, vocabTransport, vocabByHash, isFatalSyncErr);
+      if (checked.remoteNames) remoteVocabNames = checked.remoteNames;
+    };
+    const pushOwn = async (bundle: Awaited<ReturnType<typeof buildLocalSnapshot>>, vocabVerified = false) => {
+      await uploadMissingSubs(cfg, bundle.subsByHash, uploadedSubs);
+      if (!vocabVerified) await ensureOwnVocab(bundle.vocabByHash);
       await syncWebdavPutGz(cfg, `devices/${ownFile}`, JSON.stringify(bundle.snapshot));
     };
 
@@ -369,12 +347,33 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       ? { ...result.localAudioAck, ...Object.fromEntries(Object.entries(preAudioSt.audioAck).filter(([k]) => !(k in state.audioAck) && !(k in result.localAudioAck))) }
       : {};
     syncedGen = getSyncDirtyGen();
-    let finalBundle = await buildOwn(preAudioSt.audioOffers, localAudioHave, preAudioAck, finalSyncAt);
+    let finalBundle = await buildOwn(preAudioSt.audioOffers, localAudioHave, preAudioAck, finalSyncAt, compactedPlans.length ? compactedOpt : undefined);
     const freshHash = snapshotContentHash(finalBundle.snapshot), changed = summaryChanged(result.summary);
-    const needPush = !state.initialized || state.dirty || changed || !remoteHasOwn ||
+    const needPush = !state.initialized || state.dirty || changed || result.vocabChanged || result.ledgerChanged || compactedPlans.length > 0 || !remoteHasOwn ||
       result.rekeys.length > 0 || clipRes.clipsUploaded > 0 || clipRes.clipsDownloaded > 0 || freshHash !== state.lastPublishedHash;
     if (configEpoch !== startEpoch) return abortDisabled();
-    if (needPush) { await pushOwn(finalBundle); finalUploaded = true; finalHash = freshHash; }
+    // Self-heal: verify all vocab bases referenced by this device's snapshot exist remotely every round.
+    await ensureOwnVocab(finalBundle.vocabByHash);
+    if (configEpoch !== startEpoch) return abortDisabled();
+    if (needPush) {
+      await pushOwn(finalBundle, true);
+      finalUploaded = true;
+      finalHash = freshHash;
+      // Step 4: prune compacted delta entries ONLY AFTER L1a publish succeeds; concurrent lookups survive.
+      for (const plan of compactedPlans) {
+        await pruneCompactedVocabDelta(plan.lang, plan.newBase, plan.compactCutTs);
+      }
+      // Step 5: GC ONLY this device's own superseded vocab/<hash>.json.gz when zero 180d active peers reference it.
+      if (supersededVocabHashes.size > 0 && skippedCount === 0 && !result.newerFormat) {
+        const activeHashes = new Set<string>(Object.values(finalBundle.snapshot.vocabBase ?? {}));
+        for (const p of peers) {
+          if (Math.max(p.exportedAt, p.lastMergedAt) >= finalSyncAt - ACTIVE_PEER_WINDOW_MS) {
+            for (const h of Object.values(sanitizeVocabBaseRefs(p.vocabBase))) activeHashes.add(h);
+          }
+        }
+        await gcUnusedRemoteVocab(cfg, vocabTransport, activeHashes, supersededVocabHashes, isFatalSyncErr, remoteVocabNames);
+      }
+    }
     if (configEpoch !== startEpoch) return abortDisabled();
 
     refreshRuntime({ phase: 'clips' });
@@ -418,7 +417,8 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
     });
     notifyAudioStateChanged();
     refreshRuntime({ syncing: false, phase: 'idle', pendingAlert: null });
-    if (changed || !state.initialized || clipRes.clipsDownloaded > 0 || audioRes.downloadedCount > 0 || result.rekeys.length > 0) notifySyncApplied();
+    if (changed || result.rekeys.length > 0) notifyVideosChanged();
+    if (changed || result.vocabChanged || result.ledgerChanged || !state.initialized || clipRes.clipsDownloaded > 0 || audioRes.downloadedCount > 0 || result.rekeys.length > 0) notifySyncApplied();
     return { status: 'ok', summary: result.summary, uploaded: finalUploaded, clipsDownloaded: clipRes.clipsDownloaded, clipsUploaded: clipRes.clipsUploaded, newerFormat: result.newerFormat };
   } catch (e) {
     if (configEpoch !== startEpoch) return abortDisabled();

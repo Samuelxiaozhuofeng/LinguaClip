@@ -1,6 +1,7 @@
 // Pure helpers for phone home, language display names, track language matching,
 // weekly/today visibility checks, and missing/desktop audio classification.
 import type { VideoRecord } from '../types';
+import { isTextOnly } from '../utils/mediaKind';
 import type { ReviewCard } from '../utils/review';
 import type { Today } from '../utils/today';
 import { getToday } from '../utils/today';
@@ -135,6 +136,7 @@ export function isDesktopPath(path?: string): boolean {
  * missing videoPath, unstored blob:<id>, or a local filesystem path (e.g. from desktop/Android).
  */
 export function isWebAudioMissing(r: VideoRecord, have: Set<string> | null): boolean {
+  if (isTextOnly(r)) return false;
   if (r.importJob && !r.importJob.error) return false;
   const p = r.videoPath ?? r.importJob?.source ?? '';
   if (!p) return !r.importJob;

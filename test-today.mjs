@@ -71,4 +71,23 @@ assert.equal(T.getDays(3, at(2026, 3, 1)).map(d => d.date).join(), '2026-02-27,2
 store = {};
 assert.deepEqual(T.getDays(2, at(2026, 10, 3)), [{ date: '2026-10-02', sec: 0, lines: 0 }, { date: '2026-10-03', sec: 0, lines: 0 }], 'empty history');
 
+// --- Item 6b: pausedOverlapMs & effectiveTickSec pure overlap math (single, multi, overlapping, cross-window) ---
+assert.equal(T.pausedOverlapMs(0, 5000, []), 0);
+assert.equal(T.pausedOverlapMs(0, 5000, [{ start: 1000, end: 3400 }]), 2400, '2.4s inside 5s window');
+assert.equal(T.effectiveTickSec(0, 5000, [{ start: 1000, end: 3400 }]), 3, '5 - 2.4 = 2.6 -> 3s');
+assert.equal(
+  T.pausedOverlapMs(0, 5000, [{ start: 400, end: 1600 }, { start: 2200, end: 3800 }]),
+  2800,
+  'multiple disjoint pauses inside one tick',
+);
+assert.equal(T.effectiveTickSec(0, 5000, [{ start: 400, end: 1600 }, { start: 2200, end: 3800 }]), 2, '5 - 2.8 = 2.2 -> 2s');
+assert.equal(
+  T.pausedOverlapMs(0, 5000, [{ start: 1000, end: 3500 }, { start: 2000, end: 4000 }]),
+  3000,
+  'overlapping pause spans merge without double-deducting',
+);
+assert.equal(T.pausedOverlapMs(0, 5000, [{ start: 3000, end: 7400 }]), 2000, 'cross-window left half');
+assert.equal(T.pausedOverlapMs(5000, 10000, [{ start: 3000, end: 7400 }]), 2400, 'cross-window right half');
+assert.equal(T.effectiveTickSec(5000, 10000, [{ start: 3000, end: 12000 }]), 0, 'full window covered -> 0s');
+
 console.log('today: all checks passed');

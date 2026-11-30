@@ -4,8 +4,9 @@
 import React, { useEffect, useState } from 'react';
 import { useT } from '../../utils/i18n';
 import { getAIConfig, getEndpoint, saveAIConfig } from '../../utils/aiConfig';
-import { getTodayBar, getWeekStats, setPracticeFlag } from '../../utils/storage';
+import { getCondensedPlay, getCrossAppear, getRelistenOn, getShadowing, getSpeakOutput, getTodayBar, getVocabMarks, getVocabPct, getWeekStats, setPracticeFlag } from '../../utils/storage';
 import { autoAddOn, setAutoAdd } from '../autoAdd';
+import { haptic, hapticOn, setHapticOn } from '../haptic';
 import { AI_WAYS, isWayOn, MORE_WAY_DESC_KEY, setWayOn, subscribeWays, WAY_LABEL_KEY } from '../phoneWays';
 import { MORE_WAYS, type PhoneWay } from '../ways/types';
 import { sheet } from '../ui';
@@ -14,7 +15,15 @@ export const PracticeSection: React.FC = () => {
   const t = useT();
   const [autoAdd, setAutoAddState] = useState(autoAddOn);
   const [todayOn, setTodayOn] = useState(getTodayBar);
+  const [relistenOn, setRelistenOn] = useState(getRelistenOn);
   const [weekOn, setWeekOn] = useState(getWeekStats);
+  const [vocabPctOn, setVocabPctOn] = useState(getVocabPct);
+  const [vocabMarksOn, setVocabMarksOn] = useState(getVocabMarks);
+  const [crossAppearOn, setCrossAppearOn] = useState(getCrossAppear);
+  const [shadowOn, setShadowOn] = useState(getShadowing);
+  const [speakOutputOn, setSpeakOutputOn] = useState(getSpeakOutput);
+  const [condensedOn, setCondensedOn] = useState(getCondensedPlay);
+  const [hapticEnabled, setHapticEnabled] = useState(hapticOn);
   const [, bumpWays] = useState(0);
   const [aiCfg, setAiCfg] = useState(getAIConfig);
   // Same AI config fields as the desktop's Settings → AI (keywordPrep.keywordsOn / phrasePrep.phrasesOn).
@@ -38,6 +47,15 @@ export const PracticeSection: React.FC = () => {
   const toggleWeek = (on: boolean) => {
     setWeekOn(on);
     setPracticeFlag('weekStats', on);
+  };
+  const toggleShadow = (on: boolean) => {
+    setShadowOn(on);
+    setPracticeFlag('shadowing', on);
+  };
+  const toggleHaptic = (on: boolean) => {
+    setHapticEnabled(on);
+    setHapticOn(on);
+    if (on) haptic('tick');
   };
   const toggleWay = (w: PhoneWay, on: boolean) => {
     setWayOn(w, on);
@@ -68,13 +86,109 @@ export const PracticeSection: React.FC = () => {
             onChange={e => toggleToday(e.target.checked)}
           />
         </label>
-        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('m.practiceRelistenTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.practiceRelistenHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={relistenOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setRelistenOn(e.target.checked); setPracticeFlag('relistenOn', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
           <span className="text-[15px]">{t('m.practiceWeekStats')}</span>
           <input
             type="checkbox"
             checked={weekOn}
             className="w-5 h-5 shrink-0 accent-accent"
             onChange={e => toggleWeek(e.target.checked)}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('settingsGeneral.vocabPct')}</span>
+            <span className="text-[13px] text-mute">{t('settingsGeneral.vocabPctHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={vocabPctOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setVocabPctOn(e.target.checked); setPracticeFlag('vocabPct', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('settingsGeneral.vocabMarks')}</span>
+            <span className="text-[13px] text-mute">{t('settingsGeneral.vocabMarksHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={vocabMarksOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setVocabMarksOn(e.target.checked); setPracticeFlag('vocabMarks', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('settingsGeneral.crossAppear')}</span>
+            <span className="text-[13px] text-mute">{t('settingsGeneral.crossAppearHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={crossAppearOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setCrossAppearOn(e.target.checked); setPracticeFlag('crossAppear', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('m.practiceShadowTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.practiceShadowHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={shadowOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => toggleShadow(e.target.checked)}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('m.practiceSpeakOutputTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.practiceSpeakOutputHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={speakOutputOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setSpeakOutputOn(e.target.checked); setPracticeFlag('speakOutput', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('m.practiceCondensedPlayTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.practiceCondensedPlayHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={condensedOn}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => { setCondensedOn(e.target.checked); setPracticeFlag('condensedPlay', e.target.checked); }}
+          />
+        </label>
+        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
+          <span className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[15px]">{t('m.practiceHapticTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.practiceHapticHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={hapticEnabled}
+            className="w-5 h-5 shrink-0 accent-accent"
+            onChange={e => toggleHaptic(e.target.checked)}
           />
         </label>
       </div>

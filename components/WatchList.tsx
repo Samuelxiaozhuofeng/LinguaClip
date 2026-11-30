@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { MoreHorizontal, X } from 'lucide-react';
 import { Subtitle } from '../types';
-import { Btn } from './ui';
+import { Btn, Menu } from './ui';
 import { formatTimeCode, LIST_PCT } from '../utils/storage';
 import { useT } from '../utils/i18n';
 
@@ -16,7 +16,8 @@ const WatchList: React.FC<{
   onPick: (i: number) => void;
   onResize: (pct: number, done: boolean) => void;
   onClose: () => void;
-}> = ({ lines, at, pct, onPick, onResize, onClose }) => {
+  onEditLine?: (i: number) => void;
+}> = ({ lines, at, pct, onPick, onResize, onClose, onEditLine }) => {
   const t = useT();
   const box = useRef<HTMLDivElement>(null);
   const hover = useRef(false);
@@ -49,11 +50,40 @@ const WatchList: React.FC<{
       </div>
       <div ref={box} className="relative flex-1 overflow-y-auto py-2" onMouseEnter={() => { hover.current = true; }} onMouseLeave={() => { hover.current = false; }}>
         {lines.map((l, i) => (
-          <button key={l.id} type="button" data-i={i} onClick={e => { e.currentTarget.blur(); if (!window.getSelection()?.toString()) onPick(i); }} // a drag to select text isn't a jump
-            className={`w-full text-left px-4 py-2 flex gap-3 border-l-2 ${i === at ? 'border-accent bg-accent-soft text-ink' : 'border-transparent text-ink/70 hover:bg-shade'}`}>
-            <span className="shrink-0 pt-0.5 text-xs tabular-nums text-mute">{formatTimeCode(l.startTime)}</span>
-            <span className="text-[15px] leading-snug select-text">{l.text}</span>
-          </button>
+          <div
+            key={l.id}
+            data-i={i}
+            className={`group flex items-start gap-1 border-l-2 ${i === at ? 'border-accent bg-accent-soft text-ink' : 'border-transparent text-ink/70 hover:bg-shade'}`}
+          >
+            <button
+              type="button"
+              onClick={e => { e.currentTarget.blur(); if (!window.getSelection()?.toString()) onPick(i); }} // a drag to select text isn't a jump
+              className="flex-1 min-w-0 text-left pl-4 pr-2 py-2 flex gap-3"
+            >
+              <span className="shrink-0 pt-0.5 text-xs tabular-nums text-mute">{formatTimeCode(l.startTime)}</span>
+              <span className="text-[15px] leading-snug select-text">{l.text}</span>
+            </button>
+            {onEditLine && (
+              <div className="shrink-0 pr-1.5 pt-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                <Menu
+                  items={[{ label: t('subEdit.btn'), onClick: () => onEditLine(i) }]}
+                  trigger={(open, toggle) => (
+                    <Btn
+                      square
+                      size="sm"
+                      flat
+                      onClick={toggle}
+                      title={t('reader.lineMore')}
+                      aria-label={t('reader.lineMore')}
+                      className={open ? '!opacity-100 !bg-line !text-ink' : ''}
+                    >
+                      <MoreHorizontal size={15} />
+                    </Btn>
+                  )}
+                />
+              </div>
+            )}
+          </div>
         ))}
       </div>
     </aside>

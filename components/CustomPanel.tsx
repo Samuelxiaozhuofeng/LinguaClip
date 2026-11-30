@@ -7,6 +7,7 @@ import { canCloze } from '../utils/aiDrills';
 import { CustomConfig, CustomPick, LEVELS, Level, LineLabel, MINUTE_CHOICES, PaceMode, pickCustom } from '../utils/customPick';
 import { Listen, Reader } from '@pro';
 import { isAudioRecord } from '../utils/desktop';
+import { isTextOnly } from '../utils/mediaKind';
 import { defaultChoiceForNew } from '../utils/studyWays';
 import { KeywordBlock } from './KeywordCard';
 import { getLevelJob, prepareLevels, readLevels, subscribeLevels } from '../utils/levelPrep';
@@ -44,6 +45,7 @@ export async function nextPick(record: VideoRecord, cfg: CustomConfig, pace: Pac
 // whose level this video isn't graded for yet, nothing to pick, or last read with no Pro reader.
 // `practiceOnly` ("practise with dictation / blur"): starts section by section if never started, watched, or read.
 export async function resumeChoice(record: VideoRecord, lm: LearningMode, practiceOnly = false): Promise<PanelChoice | null> {
+  if (isTextOnly(record)) return Reader ? { kind: 'read', by: 'all' } : null;
   let way = getLastWay(record.id);
   if ((way === 'watch' || way === 'read') && practiceOnly) way = 'all';
   if (!way) return practiceOnly ? { kind: 'all' } : defaultChoiceForNew(record, getWatchPrefs().chosen, !!Listen);
@@ -71,11 +73,12 @@ const CustomPanel: React.FC<{
     const c = { ...getCustomConfig(), ...(last ? { on: last === 'custom' } : {}) };
     return hasAi ? c : { ...c, level: null };
   });
+  const textOnly = isTextOnly(record);
   const listen = !!Listen && isAudioRecord(record);
-  const [watch, setWatch] = useState(() => (listen && (!!record.podcast || !last)) || (last ? last === 'watch' : getWatchPrefs().chosen));
+  const [watch, setWatch] = useState(() => !textOnly && ((listen && (!!record.podcast || !last)) || (last ? last === 'watch' : getWatchPrefs().chosen)));
   // A podcast episode: intensive listening or dictation only (docs/private/podcast.md, 精听).
   const pod = listen && !!record.podcast;
-  const [read, setRead] = useState(false);
+  const [read, setRead] = useState(textOnly);
   const [readBy, setReadBy] = useState<ReadBy>(() => getWatchPrefs().readBy);
   const subs = useMemo(() => parseSRT(record.subtitleText), [record.subtitleText]);
   const [labels, setLabels] = useState<LineLabel[] | null>(null);
@@ -187,7 +190,9 @@ const CustomPanel: React.FC<{
             <Seg value={read ? 'read' : watch ? 'watch' : cfg.on ? 'custom' : 'all'} onChange={v => {
               setWaiting(false); setRead(v === 'read'); setWatch(v === 'watch');
               if (v === 'all' || v === 'custom') set({ on: v === 'custom' });
-            }} options={[
+            }} options={textOnly ? [
+              { value: 'read', label: t('custom.read') },
+            ] : [
               { value: 'all', label: t(pod ? 'custom.allListen' : 'custom.all') },
               ...(pod ? [] : [{ value: 'custom', label: t('custom.custom') }]),
               { value: 'watch', label: t(listen ? 'custom.listen' : 'custom.watch') },

@@ -8,6 +8,7 @@ import { parseSRT } from './srtParser';
 import { compareStamp, epNormKey, episodeUuid } from './syncClock';
 import { DAYS_DEV_KEY, POS_AT_KEY, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY } from './syncConfig';
 import { mergeCard } from './syncCardMerge';
+import { mergeRelistenState } from './relisten';
 import {
   DAYS_DEV_KEEP,
   type CardSyncMeta,
@@ -179,7 +180,12 @@ export function mergeTwoVideos(
   const lose = cmp >= 0 ? b : a;
   const updatedBy = cmp >= 0 ? byA : byB;
 
-  const contentWin = aComp !== bComp ? (aComp ? a : b) : win;
+  const subCmp = compareStamp(a.subsAt ?? 0, a.subsBy ?? '', b.subsAt ?? 0, b.subsBy ?? '');
+  const contentWin = aComp !== bComp
+    ? (aComp ? a : b)
+    : subCmp !== 0
+      ? (subCmp > 0 ? a : b)
+      : win;
   const contentLose = contentWin === a ? b : a;
   const dateAdded =
     a.dateAdded > 0 && b.dateAdded > 0 ? Math.min(a.dateAdded, b.dateAdded) : (a.dateAdded || b.dateAdded || 0);
@@ -195,13 +201,13 @@ export function mergeTwoVideos(
     };
   }
 
-  return {
+  const merged: SyncVideoHeader = {
     ...lose,
     ...win,
     id: a.id,
     displayName: win.displayName || lose.displayName,
     videoFileName: contentWin.videoFileName || contentLose.videoFileName,
-    subtitleFileName: contentWin.subtitleFileName || contentLose.subtitleFileName,
+    subtitleFileName: contentWin.subtitleFileName !== undefined ? contentWin.subtitleFileName : contentLose.subtitleFileName,
     srtHash: contentWin.srtHash || contentLose.srtHash,
     totalSubtitles: contentWin.totalSubtitles || contentLose.totalSubtitles,
     ...(aComp || bComp ? {} : { importing: true }),
@@ -213,6 +219,16 @@ export function mergeTwoVideos(
     ...(win.lang ?? lose.lang ? { lang: win.lang ?? lose.lang } : {}),
     ...(podcast ? { podcast } : {}),
   };
+  if (contentWin.subsAt !== undefined) merged.subsAt = contentWin.subsAt;
+  else delete merged.subsAt;
+  if (contentWin.subsBy !== undefined) merged.subsBy = contentWin.subsBy;
+  else delete merged.subsBy;
+  if (contentWin.mediaKind !== undefined) merged.mediaKind = contentWin.mediaKind;
+  else delete merged.mediaKind;
+  const mergedRelisten = mergeRelistenState(a.relisten, b.relisten);
+  if (mergedRelisten) merged.relisten = mergedRelisten;
+  else delete merged.relisten;
+  return merged;
 }
 
 export function resolveVideoPathForLocal(

@@ -1,7 +1,7 @@
 import { fetch } from '@tauri-apps/plugin-http';
 import { getLang, type Lang } from './i18n';
 import { parseJisho, parseWiktionary } from './dictionaryEn';
-import { localDictsFor, localDictsReady, lookupLocal } from './localDict';
+import * as LocalDict from './localDict';
 
 // Dictionary lookup without AI, after ODH (github.com/ninja33/ODH, MIT): the
 // same public dictionary pages it reads, fetched through the http plugin (no
@@ -79,9 +79,9 @@ export const saveDictSources = (patch: Partial<DictSources>) => {
 export const dictsOff = async (lang: DictLang): Promise<'all' | 'noLocal' | null> => {
   const { online, local } = getDictSources();
   if (online) return null;
-  await localDictsReady();
+  await LocalDict.localDictsReady();
   if (!local) return 'all';
-  return localDictsFor(lang).length ? null : 'noLocal';
+  return LocalDict.localDictsFor(lang).length ? null : 'noLocal';
 };
 
 // Each interface language keeps its own choice, so switching back restores it.
@@ -411,7 +411,7 @@ const fromSource = async (source: DictSource, word: string, lang: DictLang): Pro
 // first". If nothing answers and something was unreachable, that error stands
 // ("unreachable", not "no such word").
 export const lookupWord = async (word: string, lang: DictLang): Promise<DictEntry[] | null> => {
-  await localDictsReady();
+  await LocalDict.localDictsReady();
   const ui = getLang();
   const { online, local, localFirst } = getDictSources(ui);
   const list = dictOptions(ui)[lang];
@@ -433,9 +433,9 @@ export const lookupWord = async (word: string, lang: DictLang): Promise<DictEntr
     }
     return null;
   };
-  const fromLocal = () => (local ? lookupLocal(word, lang) : null);
+  const fromLocal = () => (local ? LocalDict.lookupLocal(word, lang) : null);
   const found = localFirst ? (await fromLocal()) ?? (await fromOnline()) : (await fromOnline()) ?? (await fromLocal());
-  if (found) return found;
+  if (found) return local && found.some(e => e.source !== 'local') && LocalDict.attachLocalMeta ? LocalDict.attachLocalMeta(found, lang) : found;
   if (failure) throw failure;
   return null;
 };

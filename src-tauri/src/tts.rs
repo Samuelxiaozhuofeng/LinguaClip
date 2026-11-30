@@ -12,14 +12,14 @@ use crate::tts_gec;
 // constants to match edge-tts constants.py (and drm.py if the algorithm changed).
 // Goes through reqwest so the macOS system proxy applies: from mainland China a
 // direct connection is reset most of the time.
-const TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const GEC_VERSION: &str = "2-143.0.3650.75";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
-const ENDPOINT: &str = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
+pub(crate) const TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+pub(crate) const GEC_VERSION: &str = "2-143.0.3650.75";
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+pub(crate) const ENDPOINT: &str = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
 const TIMEOUT: Duration = Duration::from_secs(12);
-const MAX_TEXT: usize = 300;
+pub(crate) const MAX_TEXT: usize = 300;
 
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
   s.replace('&', "&amp;")
     .replace('<', "&lt;")
     .replace('>', "&gt;")
@@ -27,16 +27,16 @@ fn xml_escape(s: &str) -> String {
     .replace('"', "&quot;")
 }
 
-fn valid_voice(v: &str) -> bool {
+pub(crate) fn valid_voice(v: &str) -> bool {
   !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn hex_id() -> String {
+pub(crate) fn hex_id() -> String {
   uuid::Uuid::new_v4().simple().to_string()
 }
 
 // A binary frame is: 2-byte big-endian header length, header text, payload.
-fn audio_payload(frame: &[u8]) -> Option<&[u8]> {
+pub(crate) fn audio_payload(frame: &[u8]) -> Option<&[u8]> {
   if frame.len() < 2 {
     return None;
   }

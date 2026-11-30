@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Film, Headphones } from 'lucide-react';
+import { BookOpen, Film, Headphones } from 'lucide-react';
 import { videoSrcFromPath } from '../utils/desktop';
 
 // A shelf card's cover: one frame grabbed from the video itself, nothing saved
@@ -62,23 +62,26 @@ function coverOf(path: string): Promise<string | null> {
   return hit;
 }
 
-const VideoCover: React.FC<{ path?: string; audio?: boolean; image?: string; className?: string; children?: React.ReactNode }> = ({ path, audio, image, className = 'aspect-video rounded-xl', children }) => {
+const VideoCover: React.FC<{ path?: string; audio?: boolean; article?: boolean; image?: string; className?: string; children?: React.ReactNode }> = ({ path, audio, article, image, className = 'aspect-video rounded-xl', children }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [art, setArt] = useState(true); // the podcast picture loaded (or is still loading)
+  const noFrame = !!audio || !!article;
   useEffect(() => {
     let live = true;
     setSrc(null);
-    if (path && !audio) coverOf(path).then(url => { if (live) setSrc(url); });
+    if (path && !noFrame) coverOf(path).then(url => { if (live) setSrc(url); });
     return () => { live = false; };
-  }, [path, audio]);
+  }, [path, noFrame]);
   useEffect(() => setArt(true), [image]);
   return (
-    <div className={`relative overflow-hidden ${audio ? 'bg-shade' : 'bg-line'} flex items-center justify-center ${className}`}>
-      {audio
-        ? image && art
-          ? <img src={image} alt="" onError={() => setArt(false)} className="h-[68%] aspect-square rounded-xl object-cover shadow-card" />
-          : <Headphones size={22} className="text-mute" />
-        : src ? <img src={src} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <Film size={22} className="text-mute" />}
+    <div className={`relative overflow-hidden ${noFrame ? 'bg-shade' : 'bg-line'} flex items-center justify-center ${className}`}>
+      {article
+        ? <BookOpen size={24} className="text-mute" />
+        : audio
+          ? image && art
+            ? <img src={image} alt="" onError={() => setArt(false)} className="h-[68%] aspect-square rounded-xl object-cover shadow-card" />
+            : <Headphones size={22} className="text-mute" />
+          : src ? <img src={src} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <Film size={22} className="text-mute" />}
       {children}
     </div>
   );

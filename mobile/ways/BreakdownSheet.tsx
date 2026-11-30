@@ -1,8 +1,9 @@
 // "Break it down for me" bottom sheet (拆开教我 + 听力难点; docs/breakdown.md, android-roadmap.md M2.3).
 // Reuses utils/breakdownPrep.ts and utils/aiDrills.ts pure logic directly (never imports desktop components).
 // Half-screen drawer expandable to full-screen via swipe on the handle or the expand toggle.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle, VideoRecord } from '../../types';
+import { aiRouter } from '../../utils/aiConfig';
 import {
   BREAKDOWN_MIN_WORDS,
   askBreakdown,
@@ -18,6 +19,7 @@ import { detectLang, type DictLang } from '../../utils/dictionary';
 import { getLang, useT } from '../../utils/i18n';
 import { parseSRT } from '../../utils/srtParser';
 import { useBackClose } from '../backClose';
+import { MobileTutorContext } from '../WordSheet';
 import { AUDIO_ENGINE_PLATFORM } from '../platform/audioEngine';
 import { prepareSrc, videoSrcFromPath } from '../platform/desktop';
 import { CAN_SPEAK_WORD, speakWordAux, stopWordAux } from '../platform/wordPlatform';
@@ -32,6 +34,7 @@ export interface BreakdownSheetProps {
   onPlayLine?: () => void;
   /** Optional language hint for aux pronunciation (auto-detected if omitted). */
   lang?: DictLang | null;
+  onAskTutor?: () => void;
 }
 
 const VALID_DICT_LANGS = new Set<string>(['en', 'ja', 'es', 'fr', 'de', 'zh', 'ko', 'it', 'pt', 'ru']);
@@ -58,8 +61,10 @@ export const BreakdownSheet: React.FC<BreakdownSheetProps> = ({
   onClose,
   onPlayLine,
   lang: langProp,
+  onAskTutor,
 }) => {
   const t = useT();
+  const openMobileTutor = useContext(MobileTutorContext);
   useBackClose(true, onClose);
   const [full, setFull] = useState(false);
   const [state, setState] = useState<SheetState>({ status: 'loading' });
@@ -381,6 +386,25 @@ export const BreakdownSheet: React.FC<BreakdownSheetProps> = ({
                     })
                   )}
                 </section>
+              )}
+
+              {(onAskTutor || openMobileTutor) && aiRouter('tutor') && (
+                <button
+                  type="button"
+                  data-testid="breakdown-ask-tutor"
+                  onClick={() => {
+                    if (onAskTutor) {
+                      onAskTutor();
+                      return;
+                    }
+                    const extra = state.data.points.map(p => p.note).filter(Boolean).join('\n');
+                    onClose();
+                    openMobileTutor?.({ line, extra: extra || undefined });
+                  }}
+                  className="min-h-[44px] rounded-xl bg-shade text-ink text-[14px] font-medium"
+                >
+                  {t('tutor.askBtn')}
+                </button>
               )}
             </>
           )}

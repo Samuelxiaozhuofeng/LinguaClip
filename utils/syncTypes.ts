@@ -4,6 +4,8 @@
 import type { VideoRecord } from '../types';
 import type { Clip, ReviewCard } from './review';
 import type { LastWay } from './storage';
+import type { VocabEntry } from './vocabBrain';
+import type { LedgerDev, VocabMonthly } from './growthLedger';
 
 export const SYNC_FORMAT = 1;
 export const MAX_REVLOGS = 8;
@@ -46,6 +48,10 @@ export interface CardSyncMeta {
   noteAt?: number;
   /** Writer device id for deterministic tie-breaking on noteAt. */
   noteBy?: string;
+  /** Latest timestamp when card text was edited (e.g. subtitle edit remap). */
+  textAt?: number;
+  /** Writer device id for deterministic tie-breaking on textAt. */
+  textBy?: string;
 }
 
 export interface VideoTombstone {
@@ -136,6 +142,10 @@ export interface DeviceSnapshot {
   audioOffers?: Record<string, SyncAudioOffer>;
   audioHave?: string[];
   audioAck?: Record<string, string>;
+  vocabBase?: Record<string, string>;
+  vocabDelta?: Record<string, Record<string, VocabEntry>>;
+  ledger?: LedgerDev;
+  vocabMonthly?: VocabMonthly;
 }
 
 export interface MergeOptions {

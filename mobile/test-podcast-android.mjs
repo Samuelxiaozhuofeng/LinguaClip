@@ -15,7 +15,7 @@ import { join } from 'node:path';
 const out = join(tmpdir(), `mobile-podcast-android-${process.pid}.mjs`);
 await build({
   stdin: {
-    contents: "export * from './mobile/opml'; export * from './mobile/platform/deleteAndroid';",
+    contents: "export * from './mobile/opml'; export * from './mobile/platform/deleteAndroid'; export { setAskSheetHandler } from './mobile/askSheet';",
     resolveDir: '.',
     loader: 'ts',
   },
@@ -186,9 +186,10 @@ const M = await import(out);
 
   // Android bridge mock
   let mockNet = { connected: true, wifi: true, metered: false };
-  let confirmCalls = 0;
-  let confirmAnswer = false;
-  globalThis.confirm = () => { confirmCalls += 1; return confirmAnswer; };
+  let askCalls = 0;
+  let askAnswer = 'secondary';
+  let lastAskOpts = null;
+  M.setAskSheetHandler(opts => { askCalls += 1; lastAskOpts = opts; return askAnswer; });
   globalThis.window = {
     LinguaAndroid: {
       isAvailable: () => true,
@@ -201,27 +202,33 @@ const M = await import(out);
 
   // Wi-Fi connected -> no prompt, returns true.
   assert.equal(await M.confirmPodcastDownloadNetwork(), true);
-  assert.equal(confirmCalls, 0);
+  assert.equal(askCalls, 0);
 
   // Cellular + wifiOnly off -> no prompt, returns true.
   mockNet = { connected: true, wifi: false, metered: true };
   M.setPodcastWifiOnly(false);
   assert.equal(await M.confirmPodcastDownloadNetwork(), true);
-  assert.equal(confirmCalls, 0);
+  assert.equal(askCalls, 0);
 
-  // Cellular + wifiOnly on + user cancels -> returns false.
+  // Cellular + wifiOnly on + user taps "Wait for Wi-Fi" -> returns false.
   M.setPodcastWifiOnly(true);
-  confirmAnswer = false;
+  askAnswer = 'secondary';
   assert.equal(await M.confirmPodcastDownloadNetwork(), false);
-  assert.equal(confirmCalls, 1);
+  assert.equal(askCalls, 1);
+  assert.ok(lastAskOpts?.primaryLabel && lastAskOpts?.secondaryLabel, 'in-app sheet must receive button labels');
 
-  // Cellular + wifiOnly on + user confirms -> returns true.
-  confirmAnswer = true;
+  // Cellular + wifiOnly on + user dismisses sheet -> returns false (safe default).
+  askAnswer = 'dismiss';
+  assert.equal(await M.confirmPodcastDownloadNetwork(), false);
+  assert.equal(askCalls, 2);
+
+  // Cellular + wifiOnly on + user taps "Download now" -> returns true.
+  askAnswer = 'primary';
   assert.equal(await M.confirmPodcastDownloadNetwork(), true);
-  assert.equal(confirmCalls, 2);
+  assert.equal(askCalls, 3);
 
+  M.setAskSheetHandler(null);
   delete globalThis.window;
-  delete globalThis.confirm;
 }
 
 // --- 4. Safe Android deletion order, clip preservation, stop timeout & restore lock ---
@@ -338,6 +345,69 @@ const M = await import(out);
     purgeFiles: async () => 0,
   });
   assert.equal(asked, 1, 'a card clipped just before delete must be offered for keeping');
+}
+
+// Async confirmKeepClips (in-app bottom sheet) and pre-selected keepCards (chosen before undo window).
+{
+  let asyncPrompted = 0;
+  let keptArg = null;
+  await M.runDeleteAndroidRecord('ep-async-sheet', {
+    outsideRestore: async fn => fn(),
+    getAllCards: async () => [{ id: 'c1', videoId: 'ep-async-sheet', clip: { kind: 'audio', file: 'ep-async-sheet_1.00.m4a', from: 1 } }],
+    confirmKeepClips: async n => {
+      asyncPrompted = n;
+      await Promise.resolve();
+      return false;
+    },
+    cancelRustImport: async () => {},
+    deleteVideoRecord: async () => {},
+    deleteVideoCards: async (_id, keep) => { keptArg = keep; return []; },
+    keepOrphans: () => {},
+    forgetVideoLocal: () => {},
+    releaseSrc: () => {},
+    deleteAudio: async () => {},
+    deleteCache: async () => {},
+    purgeFiles: async () => 0,
+  });
+  assert.equal(asyncPrompted, 1, 'async confirmKeepClips should be awaited');
+  assert.equal(keptArg, false, 'user choosing "delete all" must pass keep=false');
+
+  // Pre-selected keepCards bypasses clipNow & confirmKeepClips so background flush never blocks on UI.
+  let clipCalled = false;
+  let confirmCalled = false;
+  let preselectedOrder = [];
+  await M.runDeleteAndroidRecord('ep-preselected', {
+    outsideRestore: async fn => fn(),
+    keepCards: true,
+    clipNow: async () => { clipCalled = true; return 1; },
+    getAllCards: async () => [],
+    confirmKeepClips: () => { confirmCalled = true; return false; },
+    cancelRustImport: async () => { preselectedOrder.push('cancelRust'); },
+    deleteVideoRecord: async () => { preselectedOrder.push('1.deleteRecord'); },
+    deleteVideoCards: async (_id, keep) => {
+      preselectedOrder.push(`2.deleteCards:${keep}`);
+      return ['c1'];
+    },
+    keepOrphans: ids => { preselectedOrder.push(`2b.keepOrphans:${ids.join(',')}`); },
+    forgetVideoLocal: () => { preselectedOrder.push('3a.forgetLocal'); },
+    releaseSrc: () => { preselectedOrder.push('3b.releaseSrc'); },
+    deleteAudio: async () => { preselectedOrder.push('3c.deleteAudio'); },
+    deleteCache: async () => { preselectedOrder.push('3d.deleteCache'); },
+    purgeFiles: async () => { preselectedOrder.push('4.purgeFiles'); return 1; },
+  });
+  assert.equal(clipCalled, false, 'pre-selected delete skips redundant clipNow');
+  assert.equal(confirmCalled, false, 'pre-selected delete never prompts again');
+  assert.deepEqual(preselectedOrder, [
+    'cancelRust',
+    '1.deleteRecord',
+    '2.deleteCards:true',
+    '2b.keepOrphans:c1',
+    '3a.forgetLocal',
+    '3b.releaseSrc',
+    '3c.deleteAudio',
+    '3d.deleteCache',
+    '4.purgeFiles',
+  ]);
 }
 
 // --- 5. Startup orphan sweep 6 safety invariants ---

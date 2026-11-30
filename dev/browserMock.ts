@@ -57,7 +57,7 @@ const readZip = (path: string) => {
 };
 
 type SyncFile = { content: string; etag: string; size: number };
-type SyncPack = { snapshotJson: string; subs: [string, string][]; clips: Record<string, string> };
+type SyncPack = { snapshotJson: string; subs: [string, string][]; clips: Record<string, string>; vocab?: [string, string][] };
 const byteLen = (s: string) => new TextEncoder().encode(s).byteLength;
 const loadObj = <T extends Record<string, any>>(key: string): T => {
   try { return JSON.parse(sessionStorage.getItem(key) || '{}') as T; } catch { return {} as T; }
@@ -157,7 +157,7 @@ const isLocalHost = (host: string) => {
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const VALID_SHA = /^[0-9a-f]{64}$/;
 const SAFE_CLIP = /^[A-Za-z0-9._-]+$/;
-const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio']);
+const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab']);
 const SYNC_CACHE_KINDS = new Set(['cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases']);
 const REKEY_KINDS = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases'];
 const checkClipName = (name: string) => {
@@ -169,6 +169,7 @@ const checkRelPath = (rel: string) => {
   const [sub, rest] = idx < 0 ? ['', ''] : [rel.slice(0, idx), rel.slice(idx + 1)];
   const ok = (sub === 'devices' && rest.endsWith('.json.gz') && VALID_ID.test(rest.slice(0, -8)))
     || (sub === 'subs' && rest.endsWith('.srt.gz') && VALID_SHA.test(rest.slice(0, -7)))
+    || (sub === 'vocab' && rest.endsWith('.json.gz') && VALID_SHA.test(rest.slice(0, -8)))
     || (sub === 'caches' && rest.endsWith('.json.gz') && (() => { const s = rest.slice(0, -8); const d = s.indexOf('.'); return d > 0 && VALID_ID.test(s.slice(0, d)) && SYNC_CACHE_KINDS.has(s.slice(d + 1)); })())
     || (sub === 'clip-packs' && rest.endsWith('.zip') && /^[A-Za-z0-9_-]{1,196}$/.test(rest.slice(0, -4)))
     || (sub === 'audio' && rest.endsWith('.m4a') && (() => { const parts = rest.slice(0, -4).split('__'); return (parts.length === 2 || parts.length === 3) && parts.every(p => VALID_ID.test(p)); })());
@@ -207,7 +208,13 @@ const syncMock = {
   get media(): Record<string, { sha256: string; bytes: number }> { return storeProxy<Record<string, { sha256: string; bytes: number }>>(SYNC_MEDIA_KEY); },
   set media(v: Record<string, { sha256: string; bytes: number }>) { saveObj(SYNC_MEDIA_KEY, v ?? {}); },
   fail: null as string | null,
-  putPeer(devId: string, snapshotObj: unknown, subsMap?: Record<string, string>, clipPacksMap?: Record<string, Record<string, string> | string[] | string>) {
+  putPeer(
+    devId: string,
+    snapshotObj: unknown,
+    subsMap?: Record<string, string>,
+    clipPacksMap?: Record<string, Record<string, string> | string[] | string>,
+    vocabMap?: Record<string, string>,
+  ) {
     const store = loadObj<Record<string, SyncFile>>(SYNC_FILES_KEY);
     const snap = typeof snapshotObj === 'string' ? snapshotObj : JSON.stringify(snapshotObj);
     store[`devices/${devId}.json.gz`] = { content: snap, etag: nextEtag(), size: byteLen(snap) };
@@ -219,6 +226,10 @@ const syncMock = {
       const path = k.startsWith('clip-packs/') ? k : `clip-packs/${k.endsWith('.zip') ? k : `${k}.zip`}`;
       const body = typeof clips === 'string' ? clips : JSON.stringify(Array.isArray(clips) ? Object.fromEntries(clips.map(n => [n, `mock-clip:${n}`])) : clips);
       store[path] = { content: body, etag: nextEtag(), size: byteLen(body) };
+    }
+    if (vocabMap) for (const [k, json] of Object.entries(vocabMap)) {
+      const path = k.startsWith('vocab/') ? k : `vocab/${k.endsWith('.json.gz') ? k : `${k}.json.gz`}`;
+      store[path] = { content: json, etag: nextEtag(), size: byteLen(json) };
     }
     saveObj(SYNC_FILES_KEY, store);
   },
@@ -257,12 +268,23 @@ const mock = {
   updateFail: null as null | 'download' | 'install',
   localDicts: [] as Args[],
   dictFail: null as string | null,
+  dictFreq: {} as Record<string, Record<string, unknown[] | number>>,
   putBackup: (path: string, zip: Zip) => setZips({ ...zips(), [path]: zip }),
   failUnpack: (msg: string | null) => (msg ? sessionStorage.setItem('__mock_unpack_fail', msg) : sessionStorage.removeItem('__mock_unpack_fail')),
+  // set to (args, send, signal) => Promise<void> | void to fake AI SSE streaming in browser tests
+  aiStream: null as ((args: Args, send: (ev: unknown) => void, signal: AbortSignal) => Promise<void> | void) | null,
+  // set to fake tts_article or fetch_article_html in browser dev/e2e tests
+  ttsArticle: null as ((args: Args, send: (p: { done: number; total: number }) => void) => Promise<unknown> | unknown) | null,
+  fetchArticleHtml: null as ((url: string) => Promise<{ finalUrl: string; html: string } | string> | { finalUrl: string; html: string } | string) | null,
+  // set to (args) => { text, words } to fake blind-ASR shadowing diagnosis in browser dev
+  shadowTranscribe: null as ((args: Args) => unknown) | null,
+  // set to (args) => EpubBook to customize EPUB parsing in browser dev/e2e
+  epubBook: null as ((args: Args) => unknown) | null,
   sync: syncMock,
   emit,
 };
 (window as any).__MOCK__ = mock;
+const activeAiStreams = new Map<string, AbortController>();
 
 let dictFixture: Args | null = null;
 const fixture = async (): Promise<Args> => (dictFixture ??= await (await fetch('/dev/fixtures/dict-sample.json')).json());
@@ -333,12 +355,27 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       const fx = await fixture();
       const keys = new Set(args.keys as string[]);
       return (args.ids as string[]).flatMap(id => {
+        const d = mock.localDicts.find(x => x.id === id);
         const src = rowsFor(fx, id);
         const rows = src?.rows.filter(r => keys.has(r[0] as string) || keys.has(r[1] as string)) ?? [];
-        if (!rows.length) return [];
+        const meta = Array.isArray(d?.meta)
+          ? (d.meta as unknown[]).filter(m => Array.isArray(m) ? keys.has(String(m[0])) : keys.has(String((m as Args)?.k ?? (m as Args)?.key ?? '')))
+          : [];
+        if (!rows.length && !meta.length) return [];
         const used = new Set(rows.flatMap(r => `${r[2] ?? ''} ${r[7] ?? ''}`.split(/\s+/)));
-        return [{ id, rows, tags: Object.fromEntries(Object.entries(src!.tags).filter(([k]) => used.has(k))) }];
+        const tags = src ? Object.fromEntries(Object.entries(src.tags).filter(([k]) => used.has(k))) : {};
+        return [{ id, rows, tags, ...(meta.length ? { meta } : {}) }];
       });
+    }
+    case 'dict_freq_batch': {
+      const langMap = mock.dictFreq[String(args.lang ?? '')] ?? {};
+      const out: Record<string, unknown[]> = {};
+      for (const k of (args.keys ?? []) as string[]) {
+        const val = langMap[k];
+        if (Array.isArray(val)) out[k] = val;
+        else if (typeof val === 'number') out[k] = [{ dict: 'mock', mode: 'freq', data: val }];
+      }
+      return out;
     }
     case 'plugin:dialog|save': {
       const pick = mock.pick ?? `${__DEV_HOME__}/Desktop/${args.options?.defaultPath}`;
@@ -404,7 +441,12 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
         mock.pick = null;
         return pick;
       }
-      const pick = mock.pick ?? (exts.includes('srt') ? `${FIXTURE}.srt` : `${FIXTURE}.mp4`);
+      if (exts.includes('epub')) {
+        const pick = mock.pick ?? `${OWN}/sample-book.epub`;
+        mock.pick = null;
+        return pick;
+      }
+      const pick = mock.pick ?? (exts.includes('srt') ? `${FIXTURE}.srt` : exts.includes('mp3') && !exts.includes('mp4') ? `${FIXTURE}.mp3` : `${FIXTURE}.mp4`);
       mock.pick = null;
       return pick;
     }
@@ -529,6 +571,55 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       return null; // recorded in __MOCK__.calls; real files untouched
     case 'tts':
       return mock.tts ? mock.tts(args) : null;
+    case 'tts_article': {
+      const send = (p: { done: number; total: number }) => args.onProgress?.onmessage?.(p);
+      const validVoice = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(v);
+      if (!validVoice(args.voice)) throw 'invalid voice';
+      if (args.voices != null) {
+        if (!Array.isArray(args.voices) || !args.voices.every(validVoice)) throw 'invalid voice';
+      }
+      if (mock.ttsArticle) return await mock.ttsArticle(args, send);
+      const id = String(args.id ?? 'article');
+      const lines = Array.isArray(args.lines) ? (args.lines as string[]) : [];
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const fmt = (sec: number) => {
+        const ms = Math.round(sec * 1000);
+        const h = Math.floor(ms / 3600000);
+        const m = Math.floor((ms % 3600000) / 60000);
+        const s = Math.floor((ms % 60000) / 1000);
+        return `${pad2(h)}:${pad2(m)}:${pad2(s)},${String(ms % 1000).padStart(3, '0')}`;
+      };
+      let cursor = 0;
+      const blocks: string[] = [];
+      const words: { word: string; start: number; end: number; line: number }[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        const text = String(lines[i] ?? '').trim();
+        const dur = 2.5;
+        blocks.push(`${i + 1}\n${fmt(cursor)} --> ${fmt(cursor + dur)}\n${text}`);
+        const toks = text.split(/\s+/).filter(Boolean);
+        const step = toks.length ? dur / toks.length : 0;
+        toks.forEach((word, k) => {
+          words.push({ word, start: cursor + k * step, end: cursor + (k + 1) * step, line: i });
+        });
+        cursor += dur;
+        send({ done: i + 1, total: lines.length });
+      }
+      const audioPath = `${OWN}/${id}.mp3`;
+      const media = loadObj<Record<string, { sha256: string; bytes: number }>>(SYNC_MEDIA_KEY);
+      media[audioPath] = { sha256: mockSha256Hex(audioPath), bytes: 1024 };
+      saveObj(SYNC_MEDIA_KEY, media);
+      return { audioPath, srt: blocks.join('\n\n') + (blocks.length ? '\n' : ''), words };
+    }
+    case 'fetch_article_html': {
+      const url = String(args.url ?? '');
+      if (mock.fetchArticleHtml) {
+        const out = await mock.fetchArticleHtml(url);
+        return typeof out === 'string' ? { finalUrl: url, html: out } : { finalUrl: out?.finalUrl || url, html: out?.html ?? '' };
+      }
+      const res = await fetch(url);
+      if (!res.ok) throw `HTTP ${res.status}`;
+      return { finalUrl: res.url || url, html: await res.text() };
+    }
     case 'anki_request': {
       const res = await fetch(args.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: args.body });
       const text = await res.text();
@@ -741,6 +832,12 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
         if (!VALID_SHA.test(hash)) throw `sync:invalid_path:subs/${hash}.srt.gz`;
         if (!seenSub.has(hash)) { seenSub.add(hash); subs.push([hash, String(srt)]); }
       }
+      const vocab: [string, string][] = [];
+      const seenVocab = new Set<string>();
+      for (const [hash, json] of (args.vocab ?? []) as [string, string][]) {
+        if (!VALID_SHA.test(hash)) throw `sync:invalid_path:vocab/${hash}.json.gz`;
+        if (!seenVocab.has(hash)) { seenVocab.add(hash); vocab.push([hash, String(json)]); }
+      }
       const localClips = loadObj<Record<string, string>>(SYNC_CLIPS_KEY);
       const clips: Record<string, string> = {};
       for (const name of new Set<string>(args.clipFiles ?? [])) {
@@ -748,7 +845,7 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
         if (name in localClips) clips[name] = localClips[name];
       }
       const packs = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY);
-      packs[dest] = { snapshotJson: String(args.snapshotJson ?? ''), subs, clips };
+      packs[dest] = { snapshotJson: String(args.snapshotJson ?? ''), subs, clips, ...(vocab.length ? { vocab } : {}) };
       saveObj(SYNC_PACKS_KEY, packs);
       return dest;
     }
@@ -763,7 +860,10 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       const pack = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY)[String(args.path ?? '')];
       if (!pack) throw 'sync:io:not found';
       if (typeof pack.snapshotJson !== 'string') throw 'sync:corrupt:missing_sync_json';
-      return { snapshotJson: pack.snapshotJson, subs: pack.subs ?? [], clipNames: Object.keys(pack.clips ?? {}) };
+      return {
+        snapshotJson: pack.snapshotJson, subs: pack.subs ?? [], clipNames: Object.keys(pack.clips ?? {}),
+        ...(pack.vocab?.length ? { vocab: pack.vocab } : {}),
+      };
     }
     case 'sync_unpack_merge_pack': {
       const pack = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY)[String(args.path ?? '')];
@@ -790,6 +890,138 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       }
       return { moved, mediaPaths: [] };
     }
+    case 'ai_chat_abort': {
+      const id = String(args.requestId ?? '');
+      const ac = activeAiStreams.get(id);
+      if (ac) {
+        activeAiStreams.delete(id);
+        ac.abort();
+      }
+      return null;
+    }
+    case 'ai_chat_stream': {
+      const id = String(args.requestId ?? '');
+      const prev = activeAiStreams.get(id);
+      if (prev) prev.abort();
+      const ac = new AbortController();
+      activeAiStreams.set(id, ac);
+      const send = (ev: unknown) => args.onEvent?.onmessage?.(ev);
+      try {
+        if (mock.aiStream) {
+          await mock.aiStream(args, send, ac.signal);
+          return null;
+        }
+        const url = String(args.url ?? '');
+        const rawHeaders = (args.headers && typeof args.headers === 'object' ? args.headers : {}) as Record<string, string>;
+        const headers: Record<string, string> = Object.keys(rawHeaders).some(k => k.toLowerCase() === 'accept')
+          ? { ...rawHeaders }
+          : { Accept: 'text/event-stream, application/json', ...rawHeaders };
+        const res = await fetch(url, { method: 'POST', headers, body: String(args.body ?? ''), signal: ac.signal });
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          const code = res.status === 400 || res.status === 405 || res.status === 501 ? 'http_fallback' : 'http';
+          send({ type: 'error', code, status: res.status, message: text.trim().slice(0, 200) || `HTTP ${res.status}` });
+          return null;
+        }
+        const { createSseParser } = await import('../utils/aiStream');
+        const parser = createSseParser(send);
+        if (!res.body) {
+          parser.feed(await res.text());
+          parser.finish();
+          return null;
+        }
+        const reader = res.body.getReader();
+        const cancelReader = () => { void reader.cancel().catch(() => {}); };
+        ac.signal.addEventListener('abort', cancelReader, { once: true });
+        const decoder = new TextDecoder('utf-8');
+        try {
+          if (ac.signal.aborted) {
+            cancelReader();
+            send({ type: 'error', code: 'aborted', message: 'aborted' });
+            return null;
+          }
+          while (true) {
+            const { done, value } = await reader.read();
+            if (ac.signal.aborted) {
+              send({ type: 'error', code: 'aborted', message: 'aborted' });
+              return null;
+            }
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              const chunk = decoder.decode(value, { stream: true });
+              if (chunk) parser.feed(chunk);
+              if (parser.isDone()) {
+                await reader.cancel().catch(() => {});
+                break;
+              }
+            }
+          }
+          const tail = decoder.decode();
+          if (tail) parser.feed(tail);
+          parser.finish();
+        } finally {
+          ac.signal.removeEventListener('abort', cancelReader);
+          reader.releaseLock();
+        }
+      } catch (err) {
+        if (ac.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          send({ type: 'error', code: 'aborted', message: 'aborted' });
+        } else {
+          send({ type: 'error', code: 'network', message: err instanceof Error ? err.message : String(err) });
+        }
+      } finally {
+        if (activeAiStreams.get(id) === ac) activeAiStreams.delete(id);
+        args.onEvent?.cleanupCallback?.();
+      }
+      return null;
+    }
+    case 'shadow_transcribe': {
+      if (mock.shadowTranscribe) return mock.shadowTranscribe(args);
+      const bytes = Array.isArray(args.wavBytes) ? args.wavBytes : [];
+      if (bytes.length < 44 || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) {
+        throw 'shadow:bad_wav';
+      }
+      return { text: '', words: [] };
+    }
+    case 'parse_epub': {
+      if (mock.epubBook) return await mock.epubBook(args);
+      return {
+        title: 'The Little Journey',
+        author: 'Sample Author',
+        lang: 'en',
+        coverPath: null,
+        chapters: [
+          {
+            title: 'Chapter 1: Morning Light',
+            paragraphs: [
+              'The morning train arrived quietly at the small coastal station.',
+              'Elena adjusted her scarf and stepped onto the wooden platform, breathing in the crisp ocean air.',
+              'Everything felt unfamiliar yet strangely welcoming.',
+            ],
+          },
+          {
+            title: 'Chapter 2: The Old Bookshop',
+            paragraphs: [
+              'Down a narrow lane lined with cedar trees stood a bookshop with brass bells above the door.',
+              'Inside, shelves reached the ceiling and smelled faintly of paper and roasted coffee.',
+              'The shopkeeper looked up over his glasses and offered a warm greeting.',
+            ],
+          },
+          {
+            title: 'Chapter 3: Evening Harbor',
+            paragraphs: [
+              'By dusk the fishing boats had returned and amber lanterns shimmered across the dark water.',
+              'She opened her notebook on the pier and wrote down the three new expressions she had heard that afternoon.',
+            ],
+          },
+        ],
+      };
+    }
+    case 'whisper_daemon_status':
+    case 'whisper_daemon_stop':
+      return { available: false, running: false, endpoint: null, model: null, serverPath: null, idleTimeoutSecs: 300 };
+    case 'whisper_daemon_start':
+      throw 'missing:whisper-server';
     default:
       // start_import, open_youtube_login, window chrome… nothing to do in a browser
       return null;

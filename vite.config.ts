@@ -21,20 +21,43 @@ const corsProxy: Plugin = {
       for await (const c of req) chunks.push(c as Buffer);
       const headers = { ...req.headers } as Record<string, string>;
       for (const h of ['host', 'origin', 'referer', 'connection', 'content-length', 'x-proxy-url']) delete headers[h];
+      const ac = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
       try {
         const r = await fetch(target, {
           method: req.method,
           headers,
           body: req.method === 'GET' || req.method === 'HEAD' ? undefined : Buffer.concat(chunks),
+          signal: ac.signal,
         });
         res.statusCode = r.status;
         r.headers.forEach((v, k) => {
           if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(k)) res.setHeader(k, v);
         });
-        res.end(Buffer.from(await r.arrayBuffer()));
+        if (!r.body) {
+          res.end();
+          return;
+        }
+        const reader = r.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) res.write(Buffer.from(value));
+          }
+          if (!res.writableEnded) res.end();
+        } finally {
+          reader.releaseLock();
+        }
       } catch (e) {
-        res.statusCode = 502;
-        res.end(String(e));
+        if (!res.headersSent) {
+          res.statusCode = 502;
+          res.end(String(e));
+        } else if (!res.writableEnded) {
+          res.end();
+        }
       }
     });
   },

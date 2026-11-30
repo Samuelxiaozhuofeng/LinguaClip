@@ -1,6 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
 import { isAudioRecord } from './desktop';
+import { isTextOnly, type MediaRecordLike } from './mediaKind';
 import { buildSections } from './sections';
 import { lineAt } from './srtParser';
 import { matches } from './shortcuts';
@@ -19,13 +20,14 @@ export const WAY_SHORTCUT: Record<StudyWay, 'dict.way1' | 'dict.way2' | 'dict.wa
   dict: 'dict.way4',
 };
 
-export function waysForRecord(record: Pick<VideoRecord, 'podcast'>, hasReader: boolean): StudyWay[] {
+export function waysForRecord(record: Partial<MediaRecordLike>, hasReader: boolean): StudyWay[] {
+  if (isTextOnly(record)) return ['read'];
   return !record.podcast && hasReader ? ['read', 'watch', 'blur', 'dict'] : ['watch', 'blur', 'dict'];
 }
 
 export function wayForKey(
   e: KeyboardEvent | ReactKeyboardEvent,
-  record: Pick<VideoRecord, 'podcast'>,
+  record: Partial<MediaRecordLike>,
   hasReader: boolean,
 ): StudyWay | null {
   const allowed = waysForRecord(record, hasReader);
@@ -62,10 +64,11 @@ export function sectionSubAt(
 // defaulting to watch on a fresh install).
 export type NewVideoChoice = { kind: 'all' } | { kind: 'watch' } | { kind: 'listen' } | { kind: 'read'; by: ReadBy };
 export function defaultChoiceForNew(
-  record: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'>,
+  record: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>,
   chosenWatch: boolean,
   hasListen: boolean,
 ): NewVideoChoice {
+  if (isTextOnly(record)) return { kind: 'read', by: 'all' };
   const audio = isAudioRecord(record);
   if (audio) return { kind: hasListen ? 'listen' : 'watch' };
   return chosenWatch ? { kind: 'watch' } : { kind: 'all' };

@@ -1,8 +1,6 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter } from './aiConfig';
-import { readJsonBody } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
-import { BREAKDOWN_MIN_WORDS, Breakdown, breakdownRules, clozeRouter, soundsOn, spaceWords, validateBreakdown } from './aiDrills';
+import { BREAKDOWN_MIN_WORDS, Breakdown, breakdownRules, soundsOn, spaceWords, validateBreakdown } from './aiDrills';
 import { readCacheText, writeCacheText } from './desktop';
 import { parseSRT } from './srtParser';
 
@@ -80,19 +78,17 @@ export function parseBatchResponse(content: string, lines: string[]): (Breakdown
   });
 }
 
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
 async function askBatch(lines: string[], lang: 'zh' | 'en'): Promise<(Breakdown | null)[]> {
-  const router = aiRouter('breakdown');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: batchPrompt(lines, lang) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const { content } = await chat({
+    feature: 'breakdown',
+    messages: [{ role: 'user', content: batchPrompt(lines, lang) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    background: true,
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parseBatchResponse(content, lines);
 }
 
@@ -155,8 +151,10 @@ export async function prepareBreakdowns(recordId: string, subtitleText: string, 
     await Promise.all(batches.map(lines => withAiSlot('breakdown', async () => {
       if (job.cancelled) return;
       let answers: (Breakdown | null)[] = [];
-      try { answers = await askBatch(lines, lang); } catch {
-        try { answers = await askBatch(lines, lang); } catch { /* these lines fall back to asking on click */ }
+      try { answers = await askBatch(lines, lang); } catch (err) {
+        if (!skipOuterRetry(err)) {
+          try { answers = await askBatch(lines, lang); } catch { /* these lines fall back to asking on click */ }
+        }
       }
       answers.forEach((a, i) => { if (a) cache.lines[lines[i]] = a; });
       if (answers.some(Boolean)) save();

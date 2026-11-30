@@ -8,7 +8,7 @@ import {
   ImportQuality,
   ImportTools,
   importTools,
-  isYouTubeUrl,
+  isSupportedVideoUrl,
   probeImportSizes,
   startLocalImport,
   startUrlImport,
@@ -80,7 +80,7 @@ const AddVideo: React.FC<Props> = ({ initialPath, initialSrt, onClose, onPractic
   const [pickedTrack, setPickedTrack] = useState<number | null | undefined>(undefined);
   const [trash, setTrashState] = useState(loadTrash);
   const trimmed = url.trim();
-  const valid = isYouTubeUrl(trimmed);
+  const valid = isSupportedVideoUrl(trimmed);
   const trackList = convert && tracks.path === path ? tracks.list : null;
   const track = srt || !trackList ? null
     : pickedTrack !== undefined ? pickedTrack

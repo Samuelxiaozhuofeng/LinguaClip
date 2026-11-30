@@ -184,7 +184,11 @@ export const formatLastPracticed = (timestamp: number): string => {
 // Merged into the stored record inside one transaction, so a caller holding a stale copy can't roll back progress.
 export const patchVideoRecord = async (
   videoId: string,
-  patch: Partial<Pick<VideoRecord, 'learningMode' | 'blurPlaybackMode' | 'videoPath' | 'lastPracticed' | 'lang'>>
+  patch: Partial<Pick<VideoRecord,
+    'learningMode' | 'blurPlaybackMode' | 'videoPath' | 'lastPracticed' | 'lang'
+    | 'subtitleText' | 'totalSubtitles' | 'subsAt' | 'subsBy' | 'videoFileName'
+    | 'mediaKind' | 'sourceUrl' | 'generated' | 'book' | 'relisten' | 'series'
+  >>
 ): Promise<void> => {
   try {
     await updateVideoWith(videoId, record => ({ ...record, ...patch }));

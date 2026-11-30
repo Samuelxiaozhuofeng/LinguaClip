@@ -20,6 +20,8 @@ import {
   type ReviewCard,
 } from '../utils/review';
 import { metaOnMissedChange, notifySyncDirty, touchCardMetaInTx } from '../utils/syncMeta';
+import { inferVideoLang, recordVocabListenMissed } from '../utils/vocabBrain';
+import { haptic } from './haptic';
 import { mergeBgMarks, type Mark } from './listenBoundaries';
 import { holdCardClips, refillClipsAfterRestore } from './review/nativeRuntime';
 
@@ -188,10 +190,18 @@ export function markLineMissed(
   sessionCreated?: Set<string>,
 ): Promise<boolean> {
   if (!record.id) return Promise.resolve(false);
+  if (record.generated) {
+    // AI-generated materials NEVER write FSRS line cards; only log light listening recall in vocab brain.
+    const lang = inferVideoLang(record);
+    if (lang) void recordVocabListenMissed(lang, line.text).catch(console.error);
+    return Promise.resolve(false);
+  }
   const cardId = lineCardId(record.id, line.startTime);
   return enqueue(cardId, async () => {
     const existed = (await getCard(cardId)) !== null;
     await addLine(lineRefOf(record, line), 'missed');
+    const lang = inferVideoLang(record);
+    if (lang) void recordVocabListenMissed(lang, line.text).catch(console.error);
     if (!existed) {
       sessionCreated?.add(cardId);
       return true;
@@ -207,7 +217,7 @@ export function unmarkLineMissed(
   line: Subtitle,
   sessionCreated?: Set<string>,
 ): Promise<boolean> {
-  if (!record.id) return Promise.resolve(false);
+  if (!record.id || record.generated) return Promise.resolve(false);
   const cardId = lineCardId(record.id, line.startTime);
   return enqueue(cardId, async () => {
     const createdHere = sessionCreated?.has(cardId) ?? false;
@@ -223,7 +233,7 @@ export function unmarkLineMissed(
 // Summary "remove from review": deletes whole only if fresh missed-only (holding standalone clips until
 // undo settles); otherwise strips only 'missed' so bookmarked / reviewed / multi-reason cards stay intact.
 export function removeMissedFromReview(record: VideoRecord, line: Subtitle): Promise<HeldRemoval | null> {
-  if (!record.id) return Promise.resolve(null);
+  if (!record.id || record.generated) return Promise.resolve(null);
   const cardId = lineCardId(record.id, line.startTime);
   return enqueue(cardId, async () => {
     const { removed, stripped } = await mutateMissedCard(cardId, planSummaryRemoveCard);
@@ -245,6 +255,10 @@ export function restoreMissedToReview(
   heldPromise?: Promise<HeldRemoval | null>,
 ): Promise<void> {
   if (!record.id) return Promise.resolve();
+  if (record.generated) {
+    if (heldPromise) return heldPromise.then(h => { h?.release(); }).catch(() => {});
+    return Promise.resolve();
+  }
   const cardId = lineCardId(record.id, line.startTime);
   return enqueue(cardId, async () => {
     const held = heldPromise ? await heldPromise.catch(() => null) : null;
@@ -296,6 +310,7 @@ export function useListenMarks(
   }, [record.id, lines]);
 
   const markLine = useCallback((id: number) => {
+    haptic('tick');
     touchedRef.current.add(id);
     const idx = indexOf.get(id);
     const line = idx !== undefined ? lines[idx] : undefined;
@@ -304,6 +319,7 @@ export function useListenMarks(
   }, [indexOf, lines]);
 
   const flipMark = useCallback((id: number, onMsg: string, offMsg: string) => {
+    haptic('tick');
     touchedRef.current.add(id);
     const idx = indexOf.get(id);
     const line = idx !== undefined ? lines[idx] : undefined;

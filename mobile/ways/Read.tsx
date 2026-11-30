@@ -5,74 +5,52 @@
 // Phrases cards, the full subtitle list with non-blocking AI translations, tap-word & long-press
 // phrase lookup, and the "Break it down" sheet (only offered when AI is set up).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Subtitle, VideoRecord } from '../../types';
+import type { Subtitle } from '../../types';
 import { useSavedLines } from '../../hooks/useSavedLines';
-import { getTransJob, parseTransCache, prepareTrans, subscribeTrans, type TransTo } from '../../pro/transPrep';
-import { canCloze, hashSrt } from '../../utils/aiDrills';
+import type { TransTo } from '../../pro/transPrep';
+import { canCloze } from '../../utils/aiDrills';
 import { detectLang } from '../../utils/dictionary';
 import { useLang, useT } from '../../utils/i18n';
 import { downloadJa, loadJa, useJaState, useJaVersion } from '../../utils/japanese';
 import { settleSplits } from '../../utils/jaSegments';
-import { addLooked, getLooked, getReadPos, lookedKey, setGloss, setReadPos, useLookedVersion } from '../../utils/readLooked';
-import { lineAt, parseSRT } from '../../utils/srtParser';
+import { addLooked, getLooked, lookedKey, setGloss, setReadPos, useLookedVersion } from '../../utils/readLooked';
+import { parseSRT } from '../../utils/srtParser';
 import { getWatchPrefs, saveWatchPrefs } from '../../utils/storage';
-import { readCacheText } from '../platform/desktop';
+import { claimReadWordsCount } from '../../utils/growthLedger';
+import { getWordTokens, tokenizeText } from '../../utils/textTokenizer';
+import { recordLedgerMetric } from '../../utils/today';
 import { errText } from '../ui';
-import { useWordLookup, type Def } from '../useWordLookup';
+import { useWordLookup } from '../useWordLookup';
 import { WordSheet } from '../WordSheet';
 import { KeywordsCard } from '../reader/KeywordsCard';
 import { ReaderDock } from '../reader/ReaderDock';
 import { PhrasesCard, useReaderPhrases } from '../reader/PhrasesCard';
 import { ReadLine } from '../reader/ReadLine';
 import { ReaderAudio, useReaderPlayer } from '../reader/useReaderPlayer';
+import { firstPlainMeaning, resolveInitialIndex, useLineTools, useReadTrans } from '../reader/useLineTools';
 import { BreakdownSheet } from './BreakdownSheet';
 import type { WayProps } from './types';
-
-function firstPlainMeaning(def: Def, key: string | null): string {
-  const entry = def.dict?.find(e => e.word === key) ?? def.dict?.[0];
-  const sense = entry?.senses[0];
-  if (sense) {
-    const rows = sense.text
-      .map(p => (typeof p === 'string' ? p : 'ruby' in p ? p.ruby : ''))
-      .join('')
-      .split('\n')
-      .map(r => r.trim())
-      .filter(Boolean);
-    return rows.find(r => /[\u4e00-\u9fff]/.test(r)) ?? rows[0] ?? '';
-  }
-  return (def.ai?.definition ?? '').replace(/<[^>]*>/g, '');
-}
-
-function resolveInitialIndex(record: VideoRecord, lines: Subtitle[], startSec: number): number {
-  if (!lines.length) return 0;
-  if (Number.isFinite(startSec) && startSec > 0) {
-    const i = lineAt(lines, startSec);
-    if (i >= 0) return i;
-  }
-  const readPos = getReadPos(record.id);
-  if (readPos > 0) {
-    const i = lines.findIndex(l => l.startTime >= readPos - 0.01);
-    if (i >= 0) return i;
-  }
-  return 0;
-}
+import SubtitleEditModal from '../../components/SubtitleEditModal';
+import { MobileShadowingBar, useMobileShadowing } from '../ShadowingBar';
 
 export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, noAudio = false, chrome }) => {
   const t = useT();
   const uiLang = useLang();
   const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
 
-  const lines = useMemo(
+  const pausePlayerRef = useRef<() => void>(() => {});
+  const rawLines = useMemo(
     () => [...parseSRT(record.subtitleText)].sort((a, b) => a.startTime - b.startTime),
     [record.subtitleText],
   );
-  const indexOf = useMemo(() => new Map(lines.map((l, i) => [l.id, i])), [lines]);
+  const dictLang = useMemo(() => detectLang(rawLines.map(l => l.text)), [rawLines]);
+  const tools = useLineTools({ record, dictLang, onPause: () => pausePlayerRef.current() });
+  const { liveRecord, lines, indexOf } = tools;
   const initialIndex = useMemo(
-    () => resolveInitialIndex(record, lines, startSec),
-    [record.id, lines], // eslint-disable-line react-hooks/exhaustive-deps
+    () => resolveInitialIndex(liveRecord, lines, startSec),
+    [liveRecord.id, lines], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
-  const dictLang = useMemo(() => detectLang(lines.map(l => l.text)), [lines]);
   const ja = dictLang === 'ja';
   const jaVersion = useJaVersion();
   const jaState = useJaState();
@@ -112,10 +90,33 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
     setReadPos(record.id, idx === 0 ? 0 : line.startTime);
   }, [lines, onLine, onPos, record.id]);
 
-  const player = useReaderPlayer(record, lines, initialIndex, onActiveLine, noAudio);
+  const player = useReaderPlayer(liveRecord, lines, initialIndex, onActiveLine, noAudio);
+  pausePlayerRef.current = player.pause;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const userScrollingRef = useRef(false);
   const scrollIdleRef = useRef<number | null>(null);
+  const readCountedRef = useRef<string | null>(null);
+  const readEngagedRef = useRef(false);
+  const readMetaRef = useRef({ lines, dictLang, chapter: record.book?.index });
+  readMetaRef.current = { lines, dictLang, chapter: record.book?.index };
+
+  useEffect(() => {
+    readCountedRef.current = null;
+    readEngagedRef.current = false;
+    const rid = record.id;
+    const dwellId = window.setTimeout(() => { readEngagedRef.current = true; }, 3000);
+    return () => {
+      window.clearTimeout(dwellId);
+      if (!readEngagedRef.current || readCountedRef.current === rid) return;
+      const cur = readMetaRef.current;
+      if (cur.lines.length === 0) return;
+      readCountedRef.current = rid;
+      const n = cur.lines.reduce((sum, l) => sum + getWordTokens(tokenizeText(l.text)).length, 0);
+      if (n > 0 && claimReadWordsCount(rid, { chapter: cur.chapter })) {
+        void recordLedgerMetric('wordsRead', n, cur.dictLang).catch(() => {});
+      }
+    };
+  }, [record.id]);
 
   useEffect(() => {
     if (lines.length > 0) {
@@ -155,58 +156,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
 
   // --- Translations (pro/transPrep.ts): cached per SRT hash, background AI fill, retry on failure ---
   const hasAi = canCloze();
-  const [showTrans, setShowTrans] = useState(true);
-  const [trans, setTrans] = useState<(string | null)[] | null>(null);
-  const [transBusy, setTransBusy] = useState(false);
-  const [transFailed, setTransFailed] = useState(false);
-  const texts = useMemo(() => lines.map(l => l.text), [lines]);
-  const srtHash = useMemo(() => hashSrt(texts.join('\n')), [texts]);
-
-  const runTrans = useCallback((askAiIfMissing: boolean) => {
-    if (!texts.length) return;
-    let live = true;
-    const startAi = () => {
-      if (!hasAi || !live) return;
-      setTransBusy(true);
-      setTransFailed(false);
-      prepareTrans(record.id, texts, transTo)
-        .then(res => {
-          if (!live) return;
-          setTrans(res);
-          const anyMissing = res.some(x => x === null);
-          setTransFailed(anyMissing);
-        })
-        .catch(e => {
-          console.error(e);
-          if (live) setTransFailed(true);
-        })
-        .finally(() => {
-          if (live) setTransBusy(false);
-        });
-    };
-
-    readCacheText(record.id, 'trans').then(raw => {
-      if (!live) return;
-      const cached = raw ? parseTransCache(raw, srtHash, transTo, texts.length) : null;
-      if (cached) setTrans(cached);
-      const complete = !!cached && cached.every(Boolean);
-      if (!complete && askAiIfMissing && hasAi) startAi();
-    }, () => {
-      if (askAiIfMissing && hasAi) startAi();
-    });
-
-    return () => { live = false; };
-  }, [record.id, texts, srtHash, transTo, hasAi]);
-
-  useEffect(() => runTrans(true), [runTrans]);
-
-  useEffect(() => subscribeTrans(() => {
-    const job = getTransJob(record.id);
-    if (job) {
-      setTrans(job.lines);
-      if (job.failed) setTransFailed(true);
-    }
-  }), [record.id]);
+  const { showTrans, setShowTrans, trans, transBusy, transFailed, runTrans } = useReadTrans(record.id, lines, transTo, hasAi);
 
   // --- Looked-up words, saved lines, phrases, breakdown ---
   const lookedVersion = useLookedVersion();
@@ -215,8 +165,12 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
     videoId: record.id,
     fullSubtitles: lines,
     videoFileName: record.videoFileName,
+    generated: record.generated,
   });
-  const ref = useMemo(() => ({ videoId: record.id, videoName: record.videoFileName }), [record.id, record.videoFileName]);
+  const ref = useMemo(
+    () => ({ videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang: dictLang }),
+    [record.id, record.videoFileName, record.generated, dictLang],
+  );
 
   const { def, lookup, explain, close, keep } = useWordLookup(dictLang, ja);
   const [breakdownLine, setBreakdownLine] = useState<Subtitle | null>(null);
@@ -227,6 +181,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
   }, [indexOf, lines]);
 
   const openLookup = useCallback((text: string, line: Subtitle, isPhrase: boolean) => {
+    readEngagedRef.current = true;
     player.pause();
     addLooked(record.id, text, ja);
     const idx = indexOf.get(line.id);
@@ -246,7 +201,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
     }
   }, [def, ja, record.id]);
 
-  const phrases = useReaderPhrases(record, lines);
+  const phrases = useReaderPhrases(liveRecord, lines);
   const jumpToLine = useCallback((line: Subtitle) => {
     const idx = indexOf.get(line.id);
     if (idx === undefined) return;
@@ -262,15 +217,34 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
     player.playLine(idx, 'single');
   }, [indexOf, player]);
 
-  const playTapped = useCallback((idx: number) => {
-    userScrollingRef.current = false;
-    player.playLine(idx);
-  }, [player]);
-
   const openBreakdown = useCallback((line: Subtitle) => {
     player.pause();
     setBreakdownLine(line);
   }, [player]);
+
+  const activeLine = lines[player.current];
+  const shadow = useMobileShadowing({
+    line: activeLine,
+    lang: dictLang,
+    playing: player.playing,
+    holdEndCount: player.holdEndCount,
+    blocked: !!def || !!breakdownLine || !!tools.menuLine || tools.editIndex !== null,
+    disabled: noAudio,
+    onPauseMain: player.pause,
+    onPlayOriginal: () => { if (activeLine) player.playLine(player.current, 'single'); },
+    onAdvance: () => {
+      if (player.current + 1 < lines.length) player.playLine(player.current + 1, 'single');
+    },
+  });
+  const shadowGapActive = shadow.enabled && shadow.gapOn;
+  useEffect(() => {
+    if (shadowGapActive && player.mode !== 'single') player.setMode('single');
+  }, [shadowGapActive, player.mode, player.setMode]);
+
+  const playTapped = useCallback((idx: number) => {
+    userScrollingRef.current = false;
+    player.playLine(idx, shadowGapActive ? 'single' : undefined);
+  }, [player, shadowGapActive]);
 
   // Top bar: slide away on a deliberate scroll down, back on scroll up or near the top. Only the
   // user's own scrolling counts (auto-follow during playback never toggles it).
@@ -292,6 +266,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
   };
 
   const onUserScroll = () => {
+    if ((scrollerRef.current?.scrollTop ?? 0) > 16) readEngagedRef.current = true;
     userScrollingRef.current = true;
     if (scrollIdleRef.current !== null) window.clearTimeout(scrollIdleRef.current);
     scrollIdleRef.current = window.setTimeout(() => {
@@ -359,14 +334,14 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
         )}
 
         <KeywordsCard
-          record={record}
+          record={liveRecord}
           lines={lines}
           lang={dictLang}
           onJumpLine={jumpToLine}
           onPlayLine={noAudio ? undefined : playSpecificLine}
         />
 
-        <PhrasesCard record={record} phrases={phrases} onJump={jumpToLine} />
+        <PhrasesCard record={liveRecord} phrases={phrases} onJump={jumpToLine} />
 
         {showTrans && transBusy && !trans?.every(Boolean) && (
           <p className="px-2 text-xs text-mute" role="status">{t('m.readTransWait')}</p>
@@ -407,10 +382,22 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
               onSave={toggleSave}
               onBreakdown={hasAi ? openBreakdown : undefined}
               onRetryTrans={hasAi ? () => runTrans(true) : undefined}
+              simplifyOpen={tools.simpOpen.has(line.id)}
+              simplifiedText={tools.simplifiedOf(line)}
+              simplifyPending={tools.simpBusy.has(line.id)}
+              simplifyFailed={tools.simpFail.has(line.id)}
+              onToggleSimplify={tools.canSimplify ? tools.toggleSimplify : undefined}
+              onMore={tools.openMore}
             />
           ))}
         </div>
       </div>
+
+      {shadow.enabled && (
+        <div className="px-3 pt-1.5 pb-[calc(72px+env(safe-area-inset-bottom))] shrink-0">
+          <MobileShadowingBar shadow={shadow} />
+        </div>
+      )}
 
       <ReaderDock
         playing={player.playing}
@@ -435,6 +422,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
         <WordSheet
           key={`${def.word}|${def.line.id}`}
           def={def}
+          videoId={liveRecord.id}
           onClose={close}
           onExplain={explain}
           onKeep={k => keep(k, ref)}
@@ -444,13 +432,38 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
 
       {breakdownLine && (
         <BreakdownSheet
-          record={record}
+          record={liveRecord}
           line={breakdownLine}
           around={aroundOf(breakdownLine)}
           lang={dictLang}
           onPlayLine={noAudio ? undefined : () => playSpecificLine(breakdownLine)}
           onClose={() => setBreakdownLine(null)}
         />
+      )}
+
+      {tools.menuLine && (
+        <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label={t('reader.lineMore')}>
+          <button type="button" aria-label={t('m.close')} className="absolute inset-0 bg-black/25" onClick={tools.closeMore} />
+          <div className="relative bg-page rounded-t-[22px] shadow-lift px-5 pt-4 pb-[max(20px,env(safe-area-inset-bottom))] flex flex-col gap-1">
+            {tools.tutorReady && (
+              <button type="button" onClick={() => tools.askTutor(tools.menuLine!)} className="w-full min-h-[48px] text-left text-[15px] font-medium text-ink">
+                {t('tutor.askBtn')}
+              </button>
+            )}
+            {tools.canSimplify && (
+              <button type="button" onClick={() => tools.toggleSimplify(tools.menuLine!)} className="w-full min-h-[48px] text-left text-[15px] font-medium text-ink">
+                {t(tools.simpOpen.has(tools.menuLine.id) ? 'simplify.hide' : 'simplify.btn')}
+              </button>
+            )}
+            <button type="button" onClick={() => tools.startEdit(tools.menuLine!)} className="w-full min-h-[48px] text-left text-[15px] font-medium text-ink">
+              {t('subEdit.btn')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tools.editIndex !== null && (
+        <SubtitleEditModal record={liveRecord} lines={lines} index={tools.editIndex} onSaved={tools.onSavedEdit} onClose={tools.closeEdit} />
       )}
     </div>
   );

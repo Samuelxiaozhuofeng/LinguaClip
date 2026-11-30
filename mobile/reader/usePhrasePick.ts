@@ -6,6 +6,7 @@
 // - Lift finger after expanding (or tap second word) → onPhrase(exactSubstring)
 // - Tap outside / blank space → cancels selection; blocks native text selection & context menu.
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { haptic } from '../haptic';
 import {
   expandRangeByHandle,
   extractPhraseText,
@@ -17,12 +18,6 @@ import {
 
 const LONG_PRESS_MS = 450;
 const MOVE_CANCEL_PX = 12;
-
-function hapticTick(): void {
-  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-    try { navigator.vibrate(10); } catch { /* ignore unsupported WebView */ }
-  }
-}
 
 export type PhrasePickSelection = {
   anchor: number;
@@ -235,7 +230,7 @@ export function usePhrasePick({ tokens, onWord, onPhrase, onSelectingChange }: U
         timerRef.current = null;
         if (!pressRef.current || pressRef.current.index !== index) return;
         suppressClickRef.current = true;
-        hapticTick();
+        haptic('tick');
         updateSel({ anchor: index, range: [index, index], dragging: true, handle: null });
       }, LONG_PRESS_MS);
     },

@@ -1,6 +1,5 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter } from './aiConfig';
-import { getAIConfig, readJsonBody } from './aiConfig';
+import { aiRouter, getAIConfig } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 import { hashSrt } from './aiDrills';
 import { readCacheText, writeCacheText } from './desktop';
@@ -102,19 +101,17 @@ export function phrasePrompt(lines: Line[], from: number, to: number, lang: Lang
 ${rows.join('\n')}`;
 }
 
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
 async function askOnce(lines: Line[], from: number, to: number, lang: Lang): Promise<Phrase[]> {
-  const router = aiRouter('keywords');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: phrasePrompt(lines, from, to, lang) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const { content } = await chat({
+    feature: 'keywords',
+    messages: [{ role: 'user', content: phrasePrompt(lines, from, to, lang) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    background: true,
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parsePhraseResponse(content, lines, from, to);
 }
 
@@ -142,7 +139,7 @@ export function preparePhrases(recordId: string, subtitleText: string): Promise<
     const ask = (a: number, b: number) => (live() ? askOnce(lines, a, b, lang) : Promise.reject(new Error('stopped')));
     const retry = (a: number, b: number) => new Promise(r => setTimeout(r, 1500)).then(() => ask(a, b));
     const got = await Promise.all(phraseBatches(lines).map(([a, b]) =>
-      withAiSlot('cloze', () => ask(a, b).catch(() => retry(a, b)), live))).catch(() => { dead = true; return null; });
+      withAiSlot('cloze', () => ask(a, b).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : retry(a, b))), live))).catch(() => { dead = true; return null; });
     if (!got || job.cancelled) return null;
     const file: Phrases = { v: 1, srt: srtOf(lines), lang, items: got.flat() };
     job.saving = writeCacheText(recordId, 'phrases', JSON.stringify(file)).catch(() => {});

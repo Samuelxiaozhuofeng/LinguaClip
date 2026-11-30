@@ -9,6 +9,7 @@ import { t } from '../../utils/i18n';
 import { deleteVideoCards, getAllCards, keepOrphans, readAll, type ReviewCard } from '../../utils/review';
 import * as VideoStorage from '../../utils/videoStorage';
 import { deleteAudio, deleteCache, getCopy, outsideRestore } from '../store';
+import { askConfirm } from '../askSheet';
 import { releaseSrc } from './desktop';
 
 export { confirmPodcastDownloadNetwork } from '../opml';
@@ -18,7 +19,9 @@ const STOP_JOB_TIMEOUT_MS = 2000;
 export interface DeleteAndroidDeps {
   outsideRestore: typeof outsideRestore;
   getAllCards: () => Promise<ReviewCard[]>;
-  confirmKeepClips: (n: number) => boolean;
+  confirmKeepClips: (n: number) => boolean | Promise<boolean>;
+  /** Pre-selected keepCards choice from the UI sheet before the undo window; skips clipNow & confirmKeepClips. */
+  keepCards?: boolean;
   /** Cut this video's missing card clips while it is still here (utils/clips clipVideoNow; no-op when off). */
   clipNow?: (id: string) => Promise<number>;
   stopJob?: (id: string) => Promise<void>;
@@ -55,14 +58,19 @@ const CLIP_NOW_MS = 20_000;
 
 export async function runDeleteAndroidRecord(id: string, deps: DeleteAndroidDeps): Promise<boolean> {
   return deps.outsideRestore(async () => {
-    // Cards saved a moment ago may not have their clip yet (desktop Home does the same); its count
-    // is of clips really on disk. Bounded: a stalled streamed cut must not hold the delete (and the restore lock).
-    const onDisk = deps.clipNow
-      ? await Promise.race([deps.clipNow(id), new Promise<null>(r => setTimeout(() => r(null), CLIP_NOW_MS))]).catch(() => null)
-      : null;
-    const cards = await deps.getAllCards();
-    const clipCount = onDisk ?? cards.filter(c => c.videoId === id && !!c.clip).length;
-    const keepCards = clipCount > 0 ? deps.confirmKeepClips(clipCount) : false;
+    let keepCards: boolean;
+    if (deps.keepCards !== undefined) {
+      keepCards = deps.keepCards;
+    } else {
+      // Cards saved a moment ago may not have their clip yet (desktop Home does the same); its count
+      // is of clips really on disk. Bounded: a stalled streamed cut must not hold the delete (and the restore lock).
+      const onDisk = deps.clipNow
+        ? await Promise.race([deps.clipNow(id), new Promise<null>(r => setTimeout(() => r(null), CLIP_NOW_MS))]).catch(() => null)
+        : null;
+      const cards = await deps.getAllCards();
+      const clipCount = onDisk ?? cards.filter(c => c.videoId === id && !!c.clip).length;
+      keepCards = clipCount > 0 ? await deps.confirmKeepClips(clipCount) : false;
+    }
 
     const timeoutMs = deps.stopTimeoutMs ?? STOP_JOB_TIMEOUT_MS;
     await stopWithTimeout(
@@ -94,13 +102,21 @@ export async function runDeleteAndroidRecord(id: string, deps: DeleteAndroidDeps
 
 export function deleteAndroidRecord(
   id: string,
-  opts?: { stopJob?: (id: string) => Promise<void> },
+  opts?: { stopJob?: (id: string) => Promise<void>; keepCards?: boolean },
 ): Promise<boolean> {
   return runDeleteAndroidRecord(id, {
     outsideRestore,
     getAllCards,
+    keepCards: opts?.keepCards,
     clipNow: targetId => import('../../utils/clips').then(m => m.clipVideoNow(targetId)),
-    confirmKeepClips: n => (typeof confirm === 'function' ? confirm(t('m.keepClipsConfirm', { n })) : true),
+    confirmKeepClips: n => askConfirm({
+      title: t('m.keepClipsTitle'),
+      body: t('m.keepClipsBody', { n }),
+      confirmLabel: t('m.keepClipsKeep'),
+      cancelLabel: t('m.keepClipsDeleteAll'),
+      dismissAs: true,
+      fallback: true,
+    }),
     stopJob: opts?.stopJob,
     cancelRustImport: targetId => invoke<void>('cancel_import', { id: targetId }),
     deleteVideoRecord: VideoStorage.deleteVideoRecord,

@@ -2,11 +2,18 @@
 // Shows AnkiDroid installation / permission / initialization / ready status, actions,
 // and auto-refreshes when returning to foreground (visibilitychange / focus).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useT } from '../../utils/i18n';
+import type { DictLang } from '../../utils/dictionary';
+import { langName } from '../../utils/deckLang';
+import { getLang, useT } from '../../utils/i18n';
+import {
+  clearVocabAnkiBaseline, getAllVocabAnkiSummaries, importAnkiDroidBaseline, type VocabAnkiSummary,
+} from '../../utils/vocabAnki';
 import { isAndroidNative } from '../platform/androidBridge';
-import { ankiOpen, ankiRequestPermission, ankiStatus, type AnkiDroidStatus } from '../platform/ankiDroid';
+import { ankiDecks, ankiOpen, ankiRequestPermission, ankiStatus, type AnkiDeck, type AnkiDroidStatus } from '../platform/ankiDroid';
 import { classifyAnkiStatus } from '../review/cardFilter';
 import { btnSmall, btnSoft, sheet } from '../ui';
+
+const VOCAB_LANGS: DictLang[] = ['en', 'ja', 'es', 'fr', 'de', 'no'];
 
 export const AnkiSection: React.FC = () => {
   const android = isAndroidNative();
@@ -14,7 +21,19 @@ export const AnkiSection: React.FC = () => {
   const [status, setStatus] = useState<AnkiDroidStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  const [vocabOpen, setVocabOpen] = useState(false);
+  const [decks, setDecks] = useState<AnkiDeck[]>([]);
+  const [vocabLang, setVocabLang] = useState<DictLang>('en');
+  const [vocabDeck, setVocabDeck] = useState('');
+  const [vocabFieldIdx, setVocabFieldIdx] = useState(0);
+  const [vocabBusy, setVocabBusy] = useState(false);
+  const [vocabMsg, setVocabMsg] = useState('');
+  const [summaries, setSummaries] = useState<Partial<Record<DictLang, VocabAnkiSummary>>>({});
   const alive = useRef(true);
+
+  const refreshSummaries = useCallback(() => {
+    getAllVocabAnkiSummaries().then(s => { if (alive.current) setSummaries(s); }).catch(() => {});
+  }, []);
 
   const refresh = useCallback(() => {
     if (!android) return;
@@ -110,6 +129,96 @@ export const AnkiSection: React.FC = () => {
             {t('m.ankiRefresh')}
           </button>
         </div>
+        {state === 'ready' && (
+          <div className="pt-2 border-t border-shade flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !vocabOpen;
+                setVocabOpen(next);
+                if (next) {
+                  refreshSummaries();
+                  ankiDecks().then(r => { if (alive.current) setDecks(r?.decks ?? []); }).catch(() => {});
+                }
+              }}
+              className="text-left text-[13px] text-ink font-medium py-1 flex items-center justify-between"
+            >
+              <span>{t('settingsAnki.vocabFold')}</span>
+              <span className="text-mute">{vocabOpen ? '▾' : '▸'}</span>
+            </button>
+            {vocabOpen && (
+              <div className="flex flex-col gap-2.5 pb-1">
+                <p className="text-xs text-mute leading-relaxed">{t('settingsAnki.vocabHint')}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={vocabLang}
+                    onChange={e => setVocabLang(e.target.value as DictLang)}
+                    aria-label={t('settingsAnki.vocabLang')}
+                    className="h-10 rounded-lg border border-line bg-page px-2.5 text-sm"
+                  >
+                    {VOCAB_LANGS.map(l => <option key={l} value={l}>{langName(l, getLang(), '')}</option>)}
+                  </select>
+                  <select
+                    value={vocabFieldIdx}
+                    onChange={e => setVocabFieldIdx(Number(e.target.value) || 0)}
+                    aria-label={t('settingsAnki.vocabField')}
+                    className="h-10 rounded-lg border border-line bg-page px-2.5 text-sm"
+                  >
+                    <option value={0}>{t('settingsAnki.vocabFieldAuto')}</option>
+                    {[1, 2, 3, 4, 5, 6, 7].map(i => (
+                      <option key={i} value={i}>{t('settingsAnki.vocabFieldIdx', { n: i + 1 })}</option>
+                    ))}
+                  </select>
+                </div>
+                <select
+                  value={vocabDeck}
+                  onChange={e => setVocabDeck(e.target.value)}
+                  aria-label={t('settingsAnki.vocabDeck')}
+                  className="h-10 w-full rounded-lg border border-line bg-page px-2.5 text-sm"
+                >
+                  <option value="">{t('settingsAnki.selectDeck')}</option>
+                  {decks.map(d => <option key={d.id} value={d.name}>{d.name}</option>)}
+                </select>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={!vocabDeck || vocabBusy}
+                    onClick={async () => {
+                      setVocabBusy(true); setVocabMsg('');
+                      try {
+                        const res = await importAnkiDroidBaseline([vocabDeck], vocabFieldIdx, vocabLang);
+                        refreshSummaries();
+                        if (alive.current) {
+                          setVocabMsg(res.count === 0 ? t('settingsAnki.vocabEmpty') : res.truncated ? t('settingsAnki.vocabTruncated') : '');
+                        }
+                      } catch (e) {
+                        if (alive.current) setVocabMsg(`${t('settingsAnki.vocabFailed')}${e instanceof Error ? e.message : String(e)}`);
+                      } finally {
+                        if (alive.current) setVocabBusy(false);
+                      }
+                    }}
+                    className={btnSmall}
+                  >
+                    {vocabBusy ? t('settingsAnki.vocabImporting') : t('settingsAnki.vocabImport')}
+                  </button>
+                  {summaries[vocabLang] && (
+                    <span className="text-xs text-mute flex items-center gap-2">
+                      {t('settingsAnki.vocabImported', { n: summaries[vocabLang]!.count, deck: summaries[vocabLang]!.deckNames.join(', ') })}
+                      <button
+                        type="button"
+                        onClick={() => { void clearVocabAnkiBaseline(vocabLang).then(refreshSummaries); }}
+                        className="text-ink underline underline-offset-2"
+                      >
+                        {t('settingsAnki.vocabClear')}
+                      </button>
+                    </span>
+                  )}
+                </div>
+                {vocabMsg && <p className="text-xs text-accent break-all">{vocabMsg}</p>}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

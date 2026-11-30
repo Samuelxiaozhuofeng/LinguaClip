@@ -1,6 +1,6 @@
-import { fetch } from '@tauri-apps/plugin-http';
 import { ClozeLevel } from '../types';
-import { aiRouter, getAIConfig, readJsonBody, type AiRouter } from './aiConfig';
+import { aiRouter, getAIConfig, type AiRouter } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 import { tokenizeText, getWordTokens } from './textTokenizer';
 import { hasKana } from './japanese';
@@ -144,28 +144,28 @@ ${blocks.join('\n\n')}`;
   return { prompt, counts };
 }
 
-async function askOnce(texts: string[]): Promise<(number[] | null)[]> {
-  const router = aiRouter('cloze');
-  if (!router) throw new Error('no router configured');
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
+// background = nobody is waiting on screen → the daily cap applies (docs/ai-providers.md).
+async function askOnce(texts: string[], background: boolean): Promise<(number[] | null)[]> {
   const { prompt, counts } = promptFor(texts);
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: prompt }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const { content } = await chat({
+    feature: 'cloze',
+    messages: [{ role: 'user', content: prompt }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    ...(background ? { background: true } : {}),
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parseClozeResponse(content, counts);
 }
 
-async function ask(texts: string[]): Promise<(number[] | null)[]> {
+async function ask(texts: string[], urgent?: () => boolean): Promise<(number[] | null)[]> {
   try {
-    return await askOnce(texts);
-  } catch {
-    return await askOnce(texts);
+    return await askOnce(texts, !urgent?.());
+  } catch (err) {
+    if (skipOuterRetry(err)) throw err;
+    return await askOnce(texts, !urgent?.());
   }
 }
 
@@ -183,7 +183,7 @@ export async function generateCloze(
     let done = 0;
     await Promise.all(groups.map(({ start, end }) => withAiSlot('cloze', async () => {
       try {
-        const ranked = await ask(texts.slice(start, end));
+        const ranked = await ask(texts.slice(start, end), urgent);
         for (let j = 0; j < ranked.length; j++) results[start + j] = ranked[j];
       } catch {
         // this batch stays null → those lines practise as full write
@@ -339,21 +339,20 @@ ${listing}`;
 // One short prompt to the router; the answer text, or null. A network hiccup
 // gets one retry; an answer that fails the checks does not.
 async function askShort(prompt: string): Promise<string | null> {
-  const router = aiRouter('breakdown');
-  if (!router) return null;
-  const once = async (): Promise<string | null> => {
-    const res = await fetch(`${router.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: router.headers,
-      body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: prompt }] }),
-      signal: AbortSignal.timeout(BREAKDOWN_TIMEOUT_MS),
+  const once = async (): Promise<string> => {
+    const { content } = await chat({
+      feature: 'breakdown',
+      messages: [{ role: 'user', content: prompt }],
+      timeoutMs: BREAKDOWN_TIMEOUT_MS,
     });
-    if (!res.ok) throw new Error(`router ${res.status}`);
-    const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-    const content = body?.choices?.[0]?.message?.content;
-    return typeof content === 'string' ? content : null;
+    return content;
   };
-  try { return await once(); } catch { try { return await once(); } catch { return null; } }
+  try {
+    return await once();
+  } catch (err) {
+    if (err instanceof AiError && (err.code === 'no_config' || err.code === 'aborted')) return null;
+    try { return await once(); } catch { return null; }
+  }
 }
 
 export async function askBreakdown(words: string[], lang: 'zh' | 'en'): Promise<Breakdown | null> {

@@ -3,9 +3,10 @@ import type { Subtitle, VideoRecord } from '../types';
 import { keepFields } from '../components/DefinitionPanel';
 import type { Looked } from '../components/WatchSummary';
 import { useLookup, aroundOf } from '../hooks/useLookup';
-import { addLine, addWord, lineCardsFor, type ReviewCard } from '../utils/review';
+import { addLine, lineCardsFor, type ReviewCard } from '../utils/review';
 import type { DictLang } from '../utils/dictionary';
 import { addLooked, getLooked, lookedKey, useLookedVersion } from '../utils/readLooked';
+import { saveWordGuarded, type WordSaveOutcome } from '../utils/storyStudio';
 
 // What the listening page sends to review: words looked up (kept from the card or the summary)
 // and the hard lines ticked in the summary — added as "missed", then dictated.
@@ -33,13 +34,19 @@ export function useListenWords(record: VideoRecord, lines: Subtitle[], dictLang:
     const fields = keepFields(def, lookedKey(def.word, ja));
     setWords(ws => ws.map(w => (w.key === k && (!w.fields || (fields && fields.ai !== w.fields.ai && def.context === w.line.text)) ? { ...w, fields } : w)));
   }, [def]); // eslint-disable-line react-hooks/exhaustive-deps
-  const keep = (word: string, l: Subtitle, definition: string, example: string, ai = '') => {
+  const keep = (word: string, l: Subtitle, definition: string, example: string, ai = ''): Promise<WordSaveOutcome> => {
     const k = keyOf(word);
     setKept(s => new Set(s).add(k));
-    addWord({ videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime }, word, definition, example, ai)
-      .catch(e => { console.error(e); setKept(s => { const n = new Set(s); n.delete(k); return n; }); });
+    return saveWordGuarded({
+      ref: { videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime },
+      word, definition, example, ai, generated: record.generated, lang: dictLang,
+    }).catch(e => {
+      console.error(e);
+      setKept(s => { const n = new Set(s); n.delete(k); return n; });
+      return 'saved' as const;
+    });
   };
-  const keepOne = (w: Word) => { if (w.fields) keep(w.word, w.line, w.fields.definition, w.fields.example, w.fields.ai); };
+  const keepOne = (w: Word) => { if (w.fields) void keep(w.word, w.line, w.fields.definition, w.fields.example, w.fields.ai); };
 
   // The hard lines ticked go into review first (one at a time: a failure leaves the rest for "again", which adds nothing twice).
   const [adding, setAdding] = useState(false);
@@ -47,6 +54,7 @@ export function useListenWords(record: VideoRecord, lines: Subtitle[], dictLang:
   const [drill, setDrill] = useState<ReviewCard[] | null>(null);
   const [drillMissing, setDrillMissing] = useState(false);
   const addMissed = async (picked: Subtitle[]) => {
+    if (record.generated) return true; // AI-generated materials never write FSRS sentence cards
     setAdding(true); setAddFail(false);
     try {
       for (const l of picked) if (marks.has(l.id)) await addLine({ videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime }, 'missed');
@@ -55,6 +63,7 @@ export function useListenWords(record: VideoRecord, lines: Subtitle[], dictLang:
   };
   const startDrill = async (picked: Subtitle[]) => {
     setDrillMissing(false);
+    if (record.generated) { setDrillMissing(true); return; }
     if (!(await addMissed(picked))) return;
     const cards = await lineCardsFor(record.id, picked).catch(() => [] as ReviewCard[]);
     setAdding(false);

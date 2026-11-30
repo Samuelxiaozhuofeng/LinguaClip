@@ -312,6 +312,24 @@ export function mergeCard(
   const bornAt = Math.max(mA.bornAt || a.createdAt || 0, mB.bornAt || b.createdAt || 0);
 
   const pickStr = (x: string, y: string) => (!x ? y : !y ? x : x <= y ? x : y);
+
+  // 6b. text: textAt LWW (fall back to lexicographic pickStr when neither side has textAt)
+  const textAtA = typeof mA.textAt === 'number' && Number.isFinite(mA.textAt) && mA.textAt > 0 ? mA.textAt : 0;
+  const textAtB = typeof mB.textAt === 'number' && Number.isFinite(mB.textAt) && mB.textAt > 0 ? mB.textAt : 0;
+  const textByA = mA.textBy ?? devA;
+  const textByB = mB.textBy ?? devB;
+  let mergedText: string;
+  let mergedTextAt = 0;
+  let mergedTextBy: string | undefined;
+  if (textAtA === 0 && textAtB === 0) {
+    mergedText = pickStr(a.text, b.text);
+  } else {
+    const textCmp = compareStamp(textAtA, textByA, textAtB, textByB);
+    mergedText = textCmp > 0 ? a.text : textCmp < 0 ? b.text : pickStr(a.text, b.text);
+    mergedTextAt = Math.max(textAtA, textAtB);
+    mergedTextBy = textCmp >= 0 ? textByA : textByB;
+  }
+
   const clip = a.clip ?? b.clip;
 
   const card: ReviewCard = {
@@ -320,7 +338,7 @@ export function mergeCard(
     videoId: a.videoId || b.videoId,
     videoName: pickStr(a.videoName, b.videoName),
     ...(a.videoPath !== undefined ? { videoPath: a.videoPath } : b.videoPath !== undefined ? { videoPath: b.videoPath } : {}),
-    text: pickStr(a.text, b.text),
+    text: mergedText,
     start: a.start,
     end: a.end,
     ...(a.word !== undefined ? { word: a.word } : b.word !== undefined ? { word: b.word } : {}),
@@ -344,6 +362,7 @@ export function mergeCard(
     ...(missedAt !== 0 ? { missedAt } : {}),
     ...(unmasteredAt > 0 ? { unmasteredAt } : {}),
     ...(mergedNoteAt > 0 ? { noteAt: mergedNoteAt, noteBy: mergedNoteBy } : {}),
+    ...(mergedTextAt > 0 ? { textAt: mergedTextAt, ...(mergedTextBy ? { textBy: mergedTextBy } : {}) } : {}),
   };
 
   return { card, meta };

@@ -102,29 +102,67 @@ pub(crate) fn find_bin(name: &str) -> Result<PathBuf, String> {
 }
 
 fn is_url(source: &str) -> bool {
+  let lower = source.trim().to_ascii_lowercase();
+  lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn extract_http_host(source: &str) -> Option<String> {
   let t = source.trim();
-  t.starts_with("https://") || t.starts_with("http://")
+  let rest = if t.len() >= 8 && t[..8].eq_ignore_ascii_case("https://") {
+    &t[8..]
+  } else if t.len() >= 7 && t[..7].eq_ignore_ascii_case("http://") {
+    &t[7..]
+  } else {
+    return None;
+  };
+  let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+  if authority.is_empty()
+    || authority.contains('@')
+    || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+  {
+    return None;
+  }
+  let (host_raw, port_opt) = match authority.rsplit_once(':') {
+    Some((h, p)) if !h.contains('[') => (h, Some(p)),
+    _ => (authority, None),
+  };
+  if let Some(p) = port_opt {
+    if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+      return None;
+    }
+  }
+  let lower = host_raw.to_ascii_lowercase();
+  let host = lower.strip_prefix("www.").unwrap_or(&lower);
+  if host.is_empty() { None } else { Some(host.to_string()) }
+}
+
+fn matches_domain(host: &str, domain: &str) -> bool {
+  host == domain || host.ends_with(&format!(".{domain}"))
 }
 
 fn is_youtube_url(source: &str) -> bool {
-  let t = source.trim();
-  let rest = if let Some(r) = t.strip_prefix("https://") {
-    r
-  } else if let Some(r) = t.strip_prefix("http://") {
-    r
+  let Some(host) = extract_http_host(source) else { return false };
+  matches_domain(&host, "youtube.com") || host == "youtu.be"
+}
+
+pub(crate) fn is_supported_video_url(source: &str) -> bool {
+  let Some(host) = extract_http_host(source) else { return false };
+  matches_domain(&host, "youtube.com")
+    || host == "youtu.be"
+    || matches_domain(&host, "bilibili.com")
+    || host == "b23.tv"
+    || matches_domain(&host, "ted.com")
+    || matches_domain(&host, "vimeo.com")
+}
+
+fn download_format_selector(quality: u32, is_yt: bool) -> String {
+  if is_yt {
+    format!("bv*[height<={quality}][vcodec^=avc1]+ba[acodec^=mp4a]/b[height<={quality}][vcodec^=avc1]")
   } else {
-    return false;
-  };
-  let host = rest
-    .split('/')
-    .next()
-    .unwrap_or("")
-    .split(':')
-    .next()
-    .unwrap_or("")
-    .trim_start_matches("www.")
-    .to_ascii_lowercase();
-  host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be"
+    format!(
+      "bv*[height<={quality}][vcodec^=avc1]+ba[acodec^=mp4a]/b[height<={quality}][vcodec^=avc1]/bv*[height<={quality}][ext=mp4]+ba[ext=m4a]/b[height<={quality}][ext=mp4]/bv*[height<={quality}]+ba/b[height<={quality}]"
+    )
+  }
 }
 
 fn parse_download_pct(line: &str) -> Option<u32> {
@@ -326,10 +364,16 @@ fn download_video(
   let yt_dlp = crate::yt_tools::find_yt_dlp().ok_or_else(|| "missing:yt-dlp".to_string())?;
   emit(app, ImportProgress::stage(id, "download", Some(0)));
   let template = dir.join("%(title).80s [%(id)s].%(ext)s");
-  let login_dir = yt_login_dir()?;
+  let is_yt = is_youtube_url(url);
   let runtime = crate::yt_tools::js_runtime_args();
-  let cookies = crate::yt_cookies::prepare(&login_dir).map_err(|e| format!("download:{e}"))?;
-  let mut args: Vec<String> = cookies.args().to_vec();
+  // Only attach YouTube Chrome cookies for YouTube URLs; never send YouTube cookies to third-party sites.
+  let cookies = if is_yt {
+    let login_dir = yt_login_dir()?;
+    Some(crate::yt_cookies::prepare(&login_dir).map_err(|e| format!("download:{e}"))?)
+  } else {
+    None
+  };
+  let mut args: Vec<String> = cookies.as_ref().map(|c| c.args().to_vec()).unwrap_or_default();
   args.extend(runtime);
   // Windows writes a pipe in the ANSI code page: a CJK title or user name would come
   // back as a path that does not exist. The path line we parse must be UTF-8.
@@ -342,11 +386,9 @@ fn download_video(
   // The codec belongs in the filter, not only in `-S`: `-S` merely sorts, so a clip
   // with no H.264 at this height would still download as VP9/AV1, which this Mac's
   // player cannot show — and the file then sits on disk with no way to delete it from
-  // the app. Restricting the selector makes that case a visible error instead.
+  // the app. Non-YouTube sites (Bilibili / TED / Vimeo) fall back safely to mp4/best.
   args.push("-f".into());
-  args.push(format!(
-    "bv*[height<={quality}][vcodec^=avc1]+ba[acodec^=mp4a]/b[height<={quality}][vcodec^=avc1]"
-  ));
+  args.push(download_format_selector(quality, is_yt));
   // A watch URL copied out of a playlist carries `list=`; without this yt-dlp would
   // fetch the whole playlist while the size we showed was for one video.
   args.push("--no-playlist".into());
@@ -825,12 +867,16 @@ fn done(app: &AppHandle, id: &str, video: &Path, subtitle_text: Option<String>, 
   );
 }
 
+fn is_video_site_import(source: &str, name: Option<&str>) -> bool {
+  name.is_none() && is_url(source) && is_supported_video_url(source)
+}
+
 fn run_import(app: &AppHandle, id: &str, source: &str, name: Option<&str>, lang: &str, quality: u32, engine: &Engine, convert: bool, subs: Option<Subs>) -> Result<(), String> {
   let dir = movies_dir()?;
   std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-  let is_yt = is_url(source) && is_youtube_url(source);
-  if is_yt {
+  let is_video_site = is_video_site_import(source, name);
+  if is_video_site {
     crate::yt_tools::ensure(|pct| {
       emit(app, ImportProgress::stage(id, "ytSetup", Some(pct)));
     })?;
@@ -851,12 +897,12 @@ fn run_import(app: &AppHandle, id: &str, source: &str, name: Option<&str>, lang:
   };
   crate::import_queue::check()?;
 
-  let podcast = is_url(source) && !is_yt;
-  let video = if is_yt {
+  let podcast = is_url(source) && !is_video_site;
+  let video = if is_video_site {
     download_video(app, id, source, &dir, quality)?
   } else if is_url(source) {
     // Any other link is a podcast episode, which comes with the file name to save it as.
-    let stem = name.and_then(crate::podcast::safe_stem).ok_or_else(|| "download:not a YouTube URL".to_string())?;
+    let stem = name.and_then(crate::podcast::safe_stem).ok_or_else(|| "download:not a supported video URL".to_string())?;
     emit(app, ImportProgress::stage(id, "download", Some(0)));
     crate::podcast::download(source.trim(), &dir, &stem, crate::import_queue::check, |pct| {
       emit(app, ImportProgress::stage(id, "download", Some(pct)));
@@ -1126,17 +1172,23 @@ pub async fn probe_import_sizes(url: String) -> Result<QualitySizes, String> {
 
 fn probe_sizes_blocking(url: String) -> Result<QualitySizes, String> {
   let url = url.trim().to_string();
-  if !is_youtube_url(&url) {
-    return Err("download:not a YouTube URL".into());
+  if !is_supported_video_url(&url) {
+    return Err("download:not a supported video URL".into());
   }
   let _yt_lock = crate::yt_tools::yt_dlp_lock();
   let yt = crate::yt_tools::find_yt_dlp().ok_or_else(|| "missing:yt-dlp".to_string())?;
-  let login_dir = yt_login_dir()?;
   let runtime = crate::yt_tools::js_runtime_args();
-  let cookies = crate::yt_cookies::prepare(&login_dir).map_err(|e| format!("probe:{e}"))?;
+  let cookies = if is_youtube_url(&url) {
+    let login_dir = yt_login_dir()?;
+    Some(crate::yt_cookies::prepare(&login_dir).map_err(|e| format!("probe:{e}"))?)
+  } else {
+    None
+  };
   let mut cmd = command(&yt);
   cmd.env("PATH", augmented_path());
-  cmd.args(cookies.args());
+  if let Some(c) = cookies.as_ref() {
+    cmd.args(c.args());
+  }
   cmd.args(&runtime);
   if let Some(ffmpeg) = crate::convert::find() {
     cmd.arg("--ffmpeg-location").arg(ffmpeg);
@@ -1439,5 +1491,65 @@ mod tests {
     assert_eq!(sizes.h1080, None, "1080 avc1 has no filesize so the tier is missing");
     assert_eq!(sizes.h720, Some(210000000));
     assert_eq!(sizes.h480, Some(110000000));
+  }
+
+  #[test]
+  fn supported_video_url_whitelist_allows_four_sites_and_rejects_others() {
+    for ok in [
+      "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "HTTPS://WWW.YOUTUBE.COM/watch?v=jNQXAC9IVRw",
+      "https://m.youtube.com/watch?v=jNQXAC9IVRw",
+      "https://youtu.be/jNQXAC9IVRw",
+      "https://www.bilibili.com/video/BV1xx411c7mD",
+      "HTTPS://WWW.BILIBILI.COM/video/BV1xx411c7mD",
+      "https://m.bilibili.com/video/BV1xx411c7mD",
+      "https://b23.tv/abc123",
+      "HTTPS://WWW.b23.tv/abc123",
+      "https://www.ted.com/talks/some_talk",
+      "https://embed.ted.com/talks/some_talk",
+      "https://vimeo.com/123456789",
+      "https://player.vimeo.com/video/123456789",
+    ] {
+      assert!(is_supported_video_url(ok), "expected allowed: {ok}");
+    }
+    for bad in [
+      "https://example.com/video.mp4",
+      "https://notyoutube.com/watch?v=abc",
+      "https://evilbilibili.com/video/BV1",
+      "https://youtube.com@evil.com/watch?v=abc",
+      "http://127.0.0.1:8080/watch",
+      "http://192.168.1.1/video",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "",
+    ] {
+      assert!(!is_supported_video_url(bad), "expected rejected: {bad}");
+    }
+    // YouTube-only helper must stay strict so YouTube cookies never go to Bilibili/TED/Vimeo.
+    assert!(is_youtube_url("https://www.youtube.com/watch?v=jNQXAC9IVRw"));
+    assert!(is_youtube_url("https://youtu.be/jNQXAC9IVRw"));
+    assert!(!is_youtube_url("https://www.bilibili.com/video/BV1xx411c7mD"));
+    assert!(!is_youtube_url("https://www.ted.com/talks/some_talk"));
+    assert!(!is_youtube_url("https://vimeo.com/123456789"));
+  }
+
+  #[test]
+  fn download_format_selector_uses_safe_fallback_for_non_youtube() {
+    let yt = download_format_selector(1080, true);
+    let other = download_format_selector(720, false);
+    assert_eq!(yt, "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/b[height<=1080][vcodec^=avc1]");
+    assert!(other.starts_with("bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]"));
+    assert!(other.contains("[ext=mp4]"));
+    assert!(other.ends_with("/b[height<=720]"));
+  }
+
+  #[test]
+  fn podcast_episode_on_video_site_domain_is_not_treated_as_video_site() {
+    assert!(!is_video_site_import("https://www.ted.com/talks/audio.mp3", Some("TED Radio Hour")));
+    assert!(!is_video_site_import("https://vimeo.com/12345.mp3", Some("Vimeo Podcast")));
+    assert!(!is_video_site_import("https://www.bilibili.com/audio/au123", Some("Bili Podcast")));
+    assert!(is_video_site_import("https://www.ted.com/talks/some_talk", None));
+    assert!(is_video_site_import("https://vimeo.com/123456789", None));
+    assert!(is_video_site_import("https://www.bilibili.com/video/BV1xx411c7mD", None));
   }
 }

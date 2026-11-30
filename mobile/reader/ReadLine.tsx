@@ -6,11 +6,14 @@
 //   width, docs/android.md「沉浸阅读」); tap anywhere off a word to play this line.
 // - Active line highlights in bg-accent-soft with one compact row: ☆ save, and "Break down"
 //   (拆开教我) only when AI is set up. Saved lines keep a small accent ★ by their number.
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import type { Subtitle } from '../../types';
 import { useT } from '../../utils/i18n';
+import { detectLang } from '../../utils/langDetect';
 import { lookedKey } from '../../utils/readLooked';
+import { getVocabMarks } from '../../utils/storage';
 import { sentenceParts } from '../../utils/textTokenizer';
+import { ensureVocabLoaded, getVocabMarkKindAutoSync, useVocabVersion } from '../../utils/vocabBrain';
 import { sliceTextByMarks, type PickToken, type TextMark } from './phrasePick';
 import { PickHandleDot, usePhrasePick } from './usePhrasePick';
 import { useJustShown } from '../justShown';
@@ -36,6 +39,12 @@ export const ReadLine: React.FC<{
   /** Undefined = no AI set up: the button is not shown. */
   onBreakdown?: (line: Subtitle) => void;
   onRetryTrans?: () => void;
+  simplifyOpen?: boolean;
+  simplifiedText?: string | null;
+  simplifyPending?: boolean;
+  simplifyFailed?: boolean;
+  onToggleSimplify?: (line: Subtitle) => void;
+  onMore?: (line: Subtitle) => void;
 }> = React.memo(({
   line,
   index,
@@ -56,8 +65,18 @@ export const ReadLine: React.FC<{
   onSave,
   onBreakdown,
   onRetryTrans,
+  simplifyOpen,
+  simplifiedText,
+  simplifyPending,
+  simplifyFailed,
+  onToggleSimplify,
+  onMore,
 }) => {
   const t = useT();
+  const vocabMarksOn = getVocabMarks();
+  const vocabVersion = useVocabVersion();
+  useEffect(() => { if (vocabMarksOn) void ensureVocabLoaded(); }, [vocabMarksOn]);
+  const lineLang = useMemo(() => (vocabMarksOn ? (ja ? 'ja' : detectLang([line.text])) : null), [vocabMarksOn, ja, line.text]);
 
   const groups = useMemo(() => {
     let at = 0;
@@ -159,6 +178,16 @@ export const ReadLine: React.FC<{
             );
           }
           const seen = !!g.key && looked.has(g.key);
+          const vMark = vocabMarksOn && g.word ? getVocabMarkKindAutoSync(g.word, ja, lineLang) : null;
+          const underlineCls = selected
+            ? ''
+            : seen
+              ? 'border-b border-dotted border-accent/70'
+              : vMark === 'listenMissed'
+                ? 'border-b border-dotted border-accent'
+                : vMark === 'learning'
+                  ? 'border-b border-mute/45'
+                  : '';
           const startEdge = pick.isStart(gi);
           const endEdge = pick.isEnd(gi);
           return (
@@ -166,9 +195,10 @@ export const ReadLine: React.FC<{
               key={gi}
               type="button"
               {...pick.bindWord(gi, g.word)}
+              data-vocab-v={vocabMarksOn ? vocabVersion : undefined}
               className={`relative inline rounded px-0.5 -mx-0.5 align-baseline active:bg-accent-soft ${
                 selected ? 'bg-accent/20 text-ink' : ''
-              } ${seen && !selected ? 'border-b border-dotted border-accent/70' : ''}`}
+              } ${underlineCls}`}
             >
               {startEdge && <PickHandleDot side="start" bind={pick.bindHandle('start')} />}
               {pieces}
@@ -180,6 +210,39 @@ export const ReadLine: React.FC<{
 
       {pick.selecting && (
         <p className="text-xs text-accent" role="status">{t('m.phraseHint')}</p>
+      )}
+
+      {simplifyOpen && (
+        <div
+          data-testid="read-simplified-line"
+          onClick={e => e.stopPropagation()}
+          className="rounded-lg bg-page border border-line px-3 py-2 flex items-start gap-2"
+        >
+          <span className="shrink-0 mt-0.5 px-1.5 py-0.5 rounded bg-shade text-[11px] font-medium text-mute">
+            {t('simplify.label')}
+          </span>
+          <div className="flex-1 min-w-0 text-[15px] leading-relaxed">
+            {simplifiedText ? (
+              <p className="font-serif text-ink/90 break-words">{simplifiedText}</p>
+            ) : simplifyPending ? (
+              <span className="text-xs text-mute">{t('simplify.loading')}</span>
+            ) : simplifyFailed && onToggleSimplify ? (
+              <button type="button" onClick={() => onToggleSimplify(line)} className="text-xs text-accent underline">
+                {t('simplify.failed')}
+              </button>
+            ) : null}
+          </div>
+          {onToggleSimplify && (
+            <button
+              type="button"
+              aria-label={t('simplify.hide')}
+              onClick={() => onToggleSimplify(line)}
+              className="shrink-0 w-7 h-7 -mr-1 text-mute text-base flex items-center justify-center"
+            >
+              ×
+            </button>
+          )}
+        </div>
       )}
 
       {showTrans && transText && (
@@ -214,6 +277,17 @@ export const ReadLine: React.FC<{
               className="min-h-[40px] px-3 rounded-lg text-xs font-medium text-ink"
             >
               {t('m.breakdownBtn')}
+            </button>
+          )}
+          {onMore && (
+            <button
+              type="button"
+              data-testid="read-line-more"
+              aria-label={t('reader.lineMore')}
+              onClick={e => { e.stopPropagation(); if (!actionsTooSoon()) onMore(line); }}
+              className="min-h-[40px] min-w-[40px] px-2 rounded-lg text-base font-medium text-mute"
+            >
+              ⋯
             </button>
           )}
         </div>

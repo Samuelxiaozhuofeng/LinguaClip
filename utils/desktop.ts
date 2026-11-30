@@ -89,7 +89,12 @@ export const dictDownload = (urls: string[], replace?: string) => invoke<LocalDi
 export const dictUpdate = (id: string, change: { enabled?: boolean; lang?: string }) => invoke<LocalDict[]>('dict_update', { id, ...change });
 export const dictMove = (id: string, dirStep: -1 | 1) => invoke<LocalDict[]>('dict_move', { id, dirStep });
 export const dictRemove = (id: string) => invoke<LocalDict[]>('dict_remove', { id });
+export type DictMetaItem =
+  | [string, string, unknown]
+  | { k?: string; key?: string; dict?: string; dictId?: string; mode: string; data: unknown };
 export const dictLookup = <R>(ids: string[], keys: string[]) => invoke<R[]>('dict_lookup', { ids, keys });
+export const dictFreqBatch = (lang: string, keys: string[]): Promise<Record<string, DictMetaItem[]>> =>
+  invoke<Record<string, DictMetaItem[]>>('dict_freq_batch', { lang, keys }).catch(() => ({}));
 export const onDictProgress = (fn: (p: DictProgress) => void) => listen<DictProgress>('dict-import-progress', e => fn(e.payload));
 export async function pickDictZip(): Promise<string | null> {
   const selected = await open({ multiple: false, filters: [{ name: 'Yomitan', extensions: ['zip'] }] });
@@ -132,6 +137,11 @@ export const cutClip = (src: string, from: number, to: number, name: string, kin
 export const sweepClips = (keep: string[]) => invoke<number>('sweep_clips', { keep });
 export const clipsInfo = () => invoke<{ dir: string; bytes: number }>('clips_info');
 export const clipPath = async (file: string) => join(await ownDir(), 'clips', file);
+export async function resolveCardClipSrc(clipFile: string): Promise<string | null> {
+  if (!clipFile || clipFile.includes('/') || clipFile.includes('\\') || clipFile.includes('..')) return null;
+  const full = await clipPath(clipFile);
+  return (await pathExists(full)) ? videoSrcFromPath(full) : null;
+}
 
 // Backups (src-tauri/src/backup.rs, docs/backup.md). `dest` set = a backup the user saves by hand;
 // unset = into <own dir>/backups as today's automatic one ("auto") or a before-restore one ("pre").
@@ -279,7 +289,7 @@ export const relaunchApp = (): Promise<void> => relaunch();
 // Cross-device serverless sync (docs/sync.md, src-tauri/src/sync_webdav.rs & sync_packs.rs).
 export type WebDavTestResult = { ok: boolean; remoteRoot: string; existingDevices: number };
 export type RemoteEntry = { name: string; etag?: string | null; size?: number | null };
-export type MergePackContents = { snapshotJson: string; subs: [string, string][]; clipNames: string[] };
+export type MergePackContents = { snapshotJson: string; subs: [string, string][]; clipNames: string[]; vocab?: [string, string][] };
 export type RekeyFilesResult = { moved: number; mediaPaths: [string, string][] };
 export type UploadedSyncAudio = { file: string; sha256: string; bytes: number; durSec: number };
 
@@ -288,7 +298,7 @@ export const syncWebdavTest = (config: WebDavConfig): Promise<WebDavTestResult> 
   invoke<WebDavTestResult>('sync_webdav_test', { config });
 export const syncWebdavList = (
   config: WebDavConfig,
-  subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio',
+  subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab',
 ): Promise<RemoteEntry[]> => invoke<RemoteEntry[]>('sync_webdav_list', { config, subpath });
 export const syncWebdavGetGz = (config: WebDavConfig, relPath: string): Promise<string> =>
   invoke<string>('sync_webdav_get_gz', { config, relPath });
@@ -325,7 +335,8 @@ export const syncWriteMergePack = (
   snapshotJson: string,
   subs: [string, string][],
   clipFiles: string[],
-): Promise<string> => invoke<string>('sync_write_merge_pack', { dest, snapshotJson, subs, clipFiles });
+  vocab?: [string, string][],
+): Promise<string> => invoke<string>('sync_write_merge_pack', { dest, snapshotJson, subs, clipFiles, ...(vocab?.length ? { vocab } : {}) });
 export const syncWriteMergeJson = (dest: string | null, content: string): Promise<string> =>
   invoke<string>('sync_write_merge_json', { dest, content });
 export const syncReadMergePack = (path: string): Promise<MergePackContents> =>
@@ -353,3 +364,87 @@ export async function pickSyncPackFile(): Promise<
   return { kind: 'zip', path: selected };
 }
 export const shareSyncPackFile = async (_path: string, _title: string, _mime?: string): Promise<void> => {};
+
+// AI SSE streaming through Rust (src-tauri/src/ai_stream.rs). Dynamic import of Channel avoids
+// breaking existing tests whose @tauri-apps/api/core stub omits Channel.
+export type AiStreamErrorCode = 'http_fallback' | 'aborted' | 'http' | 'network' | 'timeout';
+export type AiStreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'usage'; input: number; output: number }
+  | { type: 'activity' } // raw bytes arrived (no text yet): renews the idle timeout
+  | { type: 'done' }
+  | { type: 'error'; code: AiStreamErrorCode | string; status?: number; message: string };
+export type AiStreamRequest = {
+  requestId: string;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  signal?: AbortSignal;
+};
+
+export async function streamAiChat(
+  req: AiStreamRequest,
+  onEvent: (event: AiStreamEvent) => void,
+): Promise<void> {
+  const core = await import('@tauri-apps/api/core');
+  if (req.signal?.aborted) {
+    onEvent({ type: 'error', code: 'aborted', message: 'aborted' });
+    return;
+  }
+  let settled = false;
+  let resolveDone: (() => void) | null = null;
+  const donePromise = new Promise<void>(r => { resolveDone = r; });
+  const dispatch = (ev: AiStreamEvent) => {
+    if (ev.type === 'done' || ev.type === 'error') {
+      settled = true;
+      resolveDone?.();
+    }
+    onEvent(ev);
+  };
+  const channel = typeof core.Channel === 'function'
+    ? new core.Channel<AiStreamEvent>(dispatch)
+    : ({ onmessage: dispatch } as unknown);
+  await invoke<void>('ai_chat_stream', {
+    requestId: req.requestId,
+    url: req.url,
+    headers: req.headers,
+    body: req.body,
+    onEvent: channel,
+  });
+  if (!settled) {
+    // WebView IPC can deliver the final Channel frame a tick after invoke resolves.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      donePromise,
+      new Promise<void>(r => { timer = setTimeout(r, 200); }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+  }
+}
+
+export async function abortAiChat(requestId: string): Promise<void> {
+  await invoke<void>('ai_chat_abort', { requestId });
+}
+
+export {
+  ttsArticle, fetchArticleHtml, shadowTranscribe,
+  whisperDaemonStatus, whisperDaemonStart, whisperDaemonStop,
+  type TtsArticleProgress, type TtsArticleWord, type TtsArticleResult, type FetchArticleResult,
+  type ShadowWord, type ShadowTranscript, type ShadowTranscribeArgs, type WhisperDaemonStatus,
+} from './desktopMedia';
+
+// EPUB import & on-demand local book covers (src-tauri/src/epub.rs).
+export type EpubChapter = { title: string; paragraphs: string[] };
+export type EpubBook = { title: string; author?: string | null; lang?: string | null; coverPath?: string | null; chapters: EpubChapter[] };
+export const epubSupported = (): boolean => true;
+export const parseEpub = (path: string, bookId: string) => invoke<EpubBook>('parse_epub', { path, bookId });
+export const pickEpubFile = async (): Promise<string | null> => { const s = await open({ multiple: false, filters: [{ name: 'EPUB', extensions: ['epub'] }] }); return typeof s === 'string' ? s : null; };
+export const pickAudioPath = async (): Promise<string | null> => { const s = await open({ multiple: false, filters: [{ name: 'Audio', extensions: AUDIO }] }); return typeof s === 'string' ? s : null; };
+export async function resolveBookCoverSrc(bookId: string): Promise<string | null> {
+  if (!bookId || /[/\\]|\.\./.test(bookId)) return null;
+  const dir = await join(await ownDir(), 'covers');
+  for (const ext of ['png', 'jpg', 'jpeg', 'webp'] as const) {
+    const p = await join(dir, `${bookId}.${ext}`);
+    if (await pathExists(p)) return videoSrcFromPath(p);
+  }
+  return null;
+}

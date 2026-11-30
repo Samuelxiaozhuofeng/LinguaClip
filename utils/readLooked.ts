@@ -53,7 +53,7 @@ export const lookedKey = (word: string, ja: boolean): string | null => {
 
 // jaLemma keeps a verb's れる / させる (頼まれた → 頼まれる, which is what gets looked
 // up); a mark wants the verb itself.
-const jaKey = (word: string): string => {
+export const jaKey = (word: string): string => {
   const ms = jaMorphs(word)?.filter(m => !m.punct) ?? [];
   const cut = ms.findIndex((m, i) => i > 0 && m.pos === '動詞' && m.d1 === '接尾' && ms[i - 1].pos === '動詞');
   return cut > 0 ? ms.slice(0, cut - 1).map(m => m.s).join('') + ms[cut - 1].base : jaLemma(word);

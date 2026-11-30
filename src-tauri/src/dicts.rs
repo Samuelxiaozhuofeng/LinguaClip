@@ -4,17 +4,20 @@
 // could get out of step with the dictionaries, and nothing here ever deletes a
 // finished `.db` except the user's own remove.
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde_json::value::RawValue;
+use rusqlite::{params, Connection, OpenFlags};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_http::reqwest;
 
 use crate::dicts_import::{self as imp, Carry, LANGS, SCHEMA};
+pub use crate::dicts_meta::{DictHits, DictMetaHit};
+#[cfg(test)]
+use crate::dicts_meta::lookup_one;
+use crate::dicts_meta::{dedup_freq_keys, dict_freq_batch_ids, dict_lookup_in};
 use crate::whisper_setup::parts_dir;
 
 const EVENT: &str = "dict-import-progress";
@@ -32,12 +35,12 @@ pub fn dicts_dir() -> PathBuf {
   parts_dir().with_file_name("dicts")
 }
 
-fn db_path(dir: &Path, id: &str) -> PathBuf {
+pub(crate) fn db_path(dir: &Path, id: &str) -> PathBuf {
   dir.join(format!("{id}.db"))
 }
 
 // Ids are our own uuids; refuse anything that could point outside the folder.
-fn check_id(id: &str) -> Result<(), String> {
+pub(crate) fn check_id(id: &str) -> Result<(), String> {
   if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
     Ok(())
   } else {
@@ -349,87 +352,55 @@ pub fn dict_remove(id: String) -> Result<Vec<DictInfo>, String> {
   Ok(list_in(&dir))
 }
 
-#[derive(serde::Serialize)]
-pub struct DictHits {
-  id: String,
-  // Format-3 term rows, in file order.
-  rows: Vec<Box<RawValue>>,
-  // name → [category, notes] for the tags those rows use.
-  tags: HashMap<String, (Option<String>, Option<String>)>,
-}
-
-fn lookup_one(db: &Connection, keys: &[String]) -> rusqlite::Result<(Vec<Box<RawValue>>, HashMap<String, (Option<String>, Option<String>)>)> {
-  let marks = vec!["?"; keys.len()].join(",");
-  let mut q = db.prepare(&format!("SELECT DISTINCT block FROM keys WHERE k IN ({marks}) ORDER BY block"))?;
-  let blocks: Vec<i64> = q.query_map(rusqlite::params_from_iter(keys), |r| r.get(0))?.flatten().collect();
-  let mut rows = Vec::new();
-  let mut tag_names: Vec<String> = Vec::new();
-  for b in blocks {
-    let Some(data) = db.query_row("SELECT data FROM blocks WHERE id = ?1", [b], |r| r.get::<_, Vec<u8>>(0)).optional()? else { continue };
-    let mut json = String::new();
-    if flate2::read::ZlibDecoder::new(&data[..]).read_to_string(&mut json).is_err() {
-      continue;
-    }
-    let Ok(block) = serde_json::from_str::<Vec<Box<RawValue>>>(&json) else { continue };
-    for row in block {
-      let Ok(cells) = serde_json::from_str::<Vec<&RawValue>>(row.get()) else { continue };
-      let cell = |i: usize| cells.get(i).and_then(|v| serde_json::from_str::<String>(v.get()).ok()).unwrap_or_default();
-      if keys.contains(&cell(0)) || keys.contains(&cell(1)) {
-        for i in [2, 7] {
-          tag_names.extend(cell(i).split_whitespace().map(str::to_string));
-        }
-        rows.push(row);
-      }
-    }
-  }
-  tag_names.sort();
-  tag_names.dedup();
-  let mut tags = HashMap::new();
-  let mut tq = db.prepare_cached("SELECT category, notes FROM tags WHERE name = ?1")?;
-  for t in tag_names {
-    if let Some(v) = tq.query_row([&t], |r| Ok((r.get(0)?, r.get(1)?))).optional()? {
-      tags.insert(t, v);
-    }
-  }
-  Ok((rows, tags))
-}
-
 // Looks `keys` (headwords or readings) up in each of `ids`, in that order. A
 // book that cannot be read is skipped and logged, not taken as "no such word"
 // by accident: the caller falls through to the online dictionaries either way.
 #[tauri::command]
 pub async fn dict_lookup(ids: Vec<String>, keys: Vec<String>) -> Result<Vec<DictHits>, String> {
   tauri::async_runtime::spawn_blocking(move || {
-    let keys: Vec<String> = keys.into_iter().filter(|k| !k.is_empty()).take(50).collect();
+    let mut conns = CONNS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(dict_lookup_in(&dicts_dir(), conns.get_or_insert_with(HashMap::new), ids, keys))
+  })
+  .await
+  .map_err(|e| format!("disk:{e}"))?
+}
+
+fn enabled_ids_for_lang(dir: &Path, lang: &str) -> Vec<String> {
+  list_in(dir)
+    .into_iter()
+    .filter(|d| d.enabled && !d.broken && !d.needs_reimport && d.lang.as_deref() == Some(lang))
+    .map(|d| d.id)
+    .collect()
+}
+
+#[cfg(test)]
+fn dict_freq_batch_in(dir: &Path, map: &mut HashMap<String, Connection>, lang: &str, keys: Vec<String>) -> HashMap<String, Vec<DictMetaHit>> {
+  let keys = dedup_freq_keys(keys);
+  if keys.is_empty() {
+    return HashMap::new();
+  }
+  let ids = enabled_ids_for_lang(dir, lang);
+  if ids.is_empty() {
+    return HashMap::new();
+  }
+  dict_freq_batch_ids(dir, map, &ids, &keys)
+}
+
+#[tauri::command]
+pub async fn dict_freq_batch(lang: String, keys: Vec<String>) -> Result<HashMap<String, Vec<DictMetaHit>>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let keys = dedup_freq_keys(keys);
     if keys.is_empty() {
-      return Ok(Vec::new());
+      return Ok(HashMap::new());
     }
     let dir = dicts_dir();
-    let mut conns = CONNS.lock().unwrap_or_else(|e| e.into_inner());
-    let map = conns.get_or_insert_with(HashMap::new);
-    let mut out = Vec::new();
-    for id in ids {
-      if check_id(&id).is_err() {
-        continue;
-      }
-      if !map.contains_key(&id) {
-        match Connection::open_with_flags(db_path(&dir, &id), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) {
-          Ok(c) => {
-            map.insert(id.clone(), c);
-          }
-          Err(e) => {
-            log::warn!("dictionary {id} unreadable: {e}");
-            continue;
-          }
-        }
-      }
-      match lookup_one(&map[&id], &keys) {
-        Ok((rows, tags)) if !rows.is_empty() => out.push(DictHits { id, rows, tags }),
-        Ok(_) => {}
-        Err(e) => log::warn!("dictionary {id} lookup failed: {e}"),
-      }
+    // Scan dictionary headers before locking CONNS so disk metadata I/O never stalls concurrent dict_lookup calls.
+    let ids = enabled_ids_for_lang(&dir, &lang);
+    if ids.is_empty() {
+      return Ok(HashMap::new());
     }
-    Ok(out)
+    let mut conns = CONNS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(dict_freq_batch_ids(&dir, conns.get_or_insert_with(HashMap::new), &ids, &keys))
   })
   .await
   .map_err(|e| format!("disk:{e}"))?
@@ -438,3 +409,7 @@ pub async fn dict_lookup(ids: Vec<String>, keys: Vec<String>) -> Result<Vec<Dict
 #[cfg(test)]
 #[path = "dicts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "dicts_meta_tests.rs"]
+mod meta_tests;

@@ -76,15 +76,21 @@ export const AiSection: React.FC = () => {
     }
   };
 
+  const setDefaultModel = (v: string) => {
+    const cur = getAIConfig();
+    patch({ model: v, ...(cur.tiers?.fast !== undefined ? { tiers: { ...cur.tiers, fast: v.trim() } } : {}) });
+  };
+
   const setFeature = (f: AiFeature, v: string) => {
     // '' = the user picked "use default" here (aiConfig.modelFor), not "never set".
     patch({ featureModels: { ...cfg.featureModels, [f]: v } });
   };
 
+  const defaultModel = cfg.model || cfg.tiers?.fast?.trim() || '';
   const missing = [
     !key.trim() || badKey ? t('m.aiNeedKey') : '',
     !normalizeBaseUrl(cfg.baseUrl) ? t('m.aiNeedUrl') : '',
-    !cfg.model?.trim() ? t('m.aiNeedModel') : '',
+    !defaultModel.trim() ? t('m.aiNeedModel') : '',
   ].filter(Boolean);
   const preset = provider === 'custom' ? null : AI_PRESETS[provider];
 
@@ -136,11 +142,11 @@ export const AiSection: React.FC = () => {
           </button>
         </div>
         {manual ? (
-          <input type="text" aria-label={t('m.aiDefaultModel')} className={field} value={cfg.model ?? ''} {...noAuto}
-            onChange={e => patch({ model: e.target.value })} />
+          <input type="text" aria-label={t('m.aiDefaultModel')} className={field} value={defaultModel} {...noAuto}
+            onChange={e => setDefaultModel(e.target.value)} />
         ) : (
-          <ModelSelect label={t('m.aiDefaultModel')} value={cfg.model ?? ''} models={models}
-            empty={models.length ? t('m.aiPickModel') : t('m.aiFetchFirst')} onChange={v => patch({ model: v })} />
+          <ModelSelect label={t('m.aiDefaultModel')} value={defaultModel} models={models}
+            empty={models.length ? t('m.aiPickModel') : t('m.aiFetchFirst')} onChange={setDefaultModel} />
         )}
         <div className="flex items-start justify-between gap-3">
           <p role="status" className={`text-[13px] leading-relaxed ${fetchMsg && !fetchMsg.ok ? 'text-accent' : 'text-mute'}`}>

@@ -3,6 +3,7 @@ import { Languages, SunMoon } from 'lucide-react';
 import { AnkiConfig, AIConfig, AnkiCardTemplateConfig } from '../types';
 import * as Anki from '../utils/anki';
 import * as AI from '../utils/ai';
+import { AI_FEATURES, modelFor, normalizeBaseUrl } from '../utils/aiConfig';
 import * as Storage from '../utils/storage';
 import { useAnkiConnection } from '../hooks/useAnkiConnection';
 import { useT, useLang, setLang, Lang } from '../utils/i18n';
@@ -43,19 +44,7 @@ const Settings: React.FC = () => {
   const [fieldMapping, setFieldMapping] = useState<Record<string, string>>({});
   const [deckByLang, setDeckByLang] = useState<DeckByLang>({});
 
-  const [aiModel, setAiModel] = useState('');
-  const [aiTemperature, setAiTemperature] = useState(0.7);
-  const [aiPrompt, setAiPrompt] = useState(AI.DEFAULT_PROMPT);
-  const [aiApiKey, setAiApiKey] = useState('');
-  const [aiBaseUrl, setAiBaseUrl] = useState('');
-  const [aiSegmentModel, setAiSegmentModel] = useState('');
-  const [aiAutoBreakdown, setAiAutoBreakdown] = useState(false);
-  const [aiBreakdownSounds, setAiBreakdownSounds] = useState(true);
-  const [aiAutoCloze, setAiAutoCloze] = useState(false);
-  const [aiAutoKeywords, setAiAutoKeywords] = useState(false);
-  const [aiAutoPhrases, setAiAutoPhrases] = useState(false);
-  const [aiJaCheck, setAiJaCheck] = useState(false);
-  const [aiLimits, setAiLimits] = useState<NonNullable<AIConfig['limits']>>({});
+  const [aiCfg, setAiCfg] = useState<AIConfig>(() => AI.getAIConfig());
   const [cachedModels, setCachedModels] = useState<string[]>(() => AI.getCachedModels());
 
   const [sectionLength, setSectionLength] = useState(Storage.DEFAULT_SECTION_LENGTH);
@@ -86,21 +75,6 @@ const Settings: React.FC = () => {
       }
       ankiConnection.connect(savedAnki.url);
     }
-
-    const savedAI = AI.getAIConfig();
-    setAiModel(savedAI.model);
-    setAiTemperature(savedAI.temperature);
-    setAiPrompt(savedAI.promptTemplate || AI.DEFAULT_PROMPT);
-    setAiApiKey(savedAI.apiKey || '');
-    setAiBaseUrl(savedAI.baseUrl || '');
-    setAiSegmentModel(savedAI.segmentModel || '');
-    setAiAutoBreakdown(!!savedAI.autoBreakdown);
-    setAiBreakdownSounds(savedAI.breakdownSounds !== false);
-    setAiAutoCloze(!!savedAI.autoCloze);
-    setAiAutoKeywords(!!savedAI.autoKeywords);
-    setAiAutoPhrases(!!savedAI.autoPhrases);
-    setAiJaCheck(!!savedAI.jaSegmentAi);
-    setAiLimits(savedAI.limits || {});
 
     const savedPractice = Storage.getPracticeConfig();
     setSectionLength(savedPractice.sectionLength);
@@ -133,28 +107,30 @@ const Settings: React.FC = () => {
     return card;
   };
 
-  const saveAI = (next: Partial<AIConfig> & { prompt?: string } = {}) => {
-    AI.saveAIConfig({
-      ...AI.getAIConfig(), // keep fields this page does not show (phone's provider / per-feature models)
-      model: next.model ?? aiModel,
-      temperature: next.temperature ?? aiTemperature,
-      promptTemplate: next.promptTemplate ?? next.prompt ?? aiPrompt,
-      apiKey: next.apiKey ?? aiApiKey,
-      baseUrl: next.baseUrl ?? aiBaseUrl,
-      segmentModel: next.segmentModel ?? aiSegmentModel,
-      autoBreakdown: next.autoBreakdown ?? aiAutoBreakdown,
-      breakdownSounds: next.breakdownSounds ?? aiBreakdownSounds,
-      autoCloze: next.autoCloze ?? aiAutoCloze,
-      autoKeywords: next.autoKeywords ?? aiAutoKeywords,
-      autoPhrases: next.autoPhrases ?? aiAutoPhrases,
-      jaSegmentAi: next.jaSegmentAi ?? aiJaCheck,
-      limits: next.limits ?? aiLimits,
-    });
+  // Preserve any fields written by mobile (profiles, provider, featureModels, tiers, dailyTokenCap, etc.).
+  const saveAI = (next: AIConfig) => {
+    const merged: AIConfig = { ...AI.getAIConfig(), ...next };
+    setAiCfg(merged);
+    AI.saveAIConfig(merged);
     flashSaved();
   };
 
-  const badAiKey = AI.isBadKey(aiApiKey);
-  const aiReady = !!(aiApiKey && !badAiKey && aiBaseUrl.trim() && (aiModel.trim() || aiSegmentModel.trim()));
+  const patchAI = (patch: Partial<AIConfig>) => {
+    const merged: AIConfig = { ...AI.getAIConfig(), ...patch };
+    setAiCfg(merged);
+    AI.saveAIConfig(merged);
+    flashSaved();
+  };
+
+  const aiApiKey = aiCfg.apiKey ?? '';
+  const badAiKey = !!aiApiKey && AI.isBadKey(aiApiKey);
+  const aiReady = !!(
+    aiApiKey &&
+    !badAiKey &&
+    normalizeBaseUrl(aiCfg.baseUrl) &&
+    AI_FEATURES.some((f) => !!modelFor(f, aiCfg))
+  );
+  const lookupAiReady = AI.aiReady();
 
   const jumpTo = (target: Layer, anchorId: string) => {
     setLayer(target);
@@ -201,15 +177,12 @@ const Settings: React.FC = () => {
             }}
             onSaved={flashSaved}
           />
-          <SettingsLookup onSaved={flashSaved} aiReady={AI.aiReady()} goAI={goAI}>
+          <SettingsLookup onSaved={flashSaved} aiReady={lookupAiReady} goAI={goAI}>
             <AiPrompt
-              aiReady={AI.aiReady() /* the same check word lookup makes: needs the main model */}
+              aiReady={lookupAiReady /* the same check word lookup makes: needs the lookup/fast model */}
               goAI={goAI}
-              prompt={aiPrompt}
-              setPrompt={(v) => {
-                setAiPrompt(v);
-                saveAI({ promptTemplate: v });
-              }}
+              prompt={aiCfg.promptTemplate ?? AI.DEFAULT_PROMPT}
+              setPrompt={(v) => patchAI({ promptTemplate: v })}
             />
           </SettingsLookup>
           <SettingsCards onSaved={flashSaved} />
@@ -223,72 +196,18 @@ const Settings: React.FC = () => {
               aiReady={aiReady}
               goAI={goAI}
               cachedModels={cachedModels}
-              segmentModel={aiSegmentModel}
-              setSegmentModel={(v) => {
-                setAiSegmentModel(v);
-                saveAI({ segmentModel: v });
-              }}
-              autoBreakdown={aiAutoBreakdown}
-              setAutoBreakdown={(v) => {
-                setAiAutoBreakdown(v);
-                saveAI({ autoBreakdown: v });
-              }}
-              breakdownSounds={aiBreakdownSounds}
-              setBreakdownSounds={(v) => {
-                setAiBreakdownSounds(v);
-                saveAI({ breakdownSounds: v });
-              }}
-              autoCloze={aiAutoCloze}
-              setAutoCloze={(v) => {
-                setAiAutoCloze(v);
-                saveAI({ autoCloze: v });
-              }}
-              autoKeywords={aiAutoKeywords}
-              setAutoKeywords={(v) => {
-                setAiAutoKeywords(v);
-                saveAI({ autoKeywords: v });
-              }}
-              autoPhrases={aiAutoPhrases}
-              setAutoPhrases={(v) => {
-                setAiAutoPhrases(v);
-                saveAI({ autoPhrases: v });
-              }}
-              jaCheck={aiJaCheck}
-              setJaCheck={(v) => {
-                setAiJaCheck(v);
-                saveAI({ jaSegmentAi: v });
-              }}
+              config={aiCfg}
+              onPatch={patchAI}
             />
           </SettingsTranscribe>
           <SettingsAI
-            aiModel={aiModel}
-            setAiModel={(v) => {
-              setAiModel(v);
-              saveAI({ model: v });
-            }}
-            aiTemperature={aiTemperature}
-            setAiTemperature={(v) => {
-              setAiTemperature(v);
-              saveAI({ temperature: v });
-            }}
-            aiApiKey={aiApiKey}
-            setAiApiKey={(v) => {
-              setAiApiKey(v);
-              saveAI({ apiKey: v });
-            }}
-            aiBaseUrl={aiBaseUrl}
-            setAiBaseUrl={(v) => {
-              setAiBaseUrl(v);
-              saveAI({ baseUrl: v });
-            }}
-            aiLimits={aiLimits}
-            setAiLimits={(v) => {
-              setAiLimits(v);
-              saveAI({ limits: v });
-            }}
+            config={aiCfg}
+            onPatch={patchAI}
+            onReplace={saveAI}
+            cachedModels={cachedModels}
+            onModelsFetched={setCachedModels}
             goLookup={goLookup}
             goImport={goImport}
-            onModelsFetched={setCachedModels}
           />
         </div>
       )}

@@ -10,6 +10,7 @@ import { detectLang } from '../utils/dictionary';
 import { downloadJa, loadJa, useJaState } from '../utils/japanese';
 import { settleSplits } from '../utils/jaSegments';
 import { addLooked, lookedKey } from '../utils/readLooked';
+import { persistEpisodeListenDone } from '../utils/relisten';
 import { useSavedLines } from '../hooks/useSavedLines';
 import { useListenText } from '../pro/useListenText';
 import { AUDIO_ENGINE_PLATFORM } from './platform/audioEngine';
@@ -18,7 +19,9 @@ import { removeMissedFromReview, restoreMissedToReview, type HeldRemoval } from 
 import { useMediaSession, type MediaActions } from './mediaSession';
 import { useWordLookup, cardWordForFirst, firstFields, saveWordCard, type Keep } from './useWordLookup';
 import { Blind, DrillBar, HeardAsk, PassSheet, StepBar, Summary } from './ListenParts';
+import { getSpeakOutput } from '../utils/storage';
 import { LineCard, Transcript } from './LineView';
+import { SpeakOutputSheet } from './SpeakOutputSheet';
 import { WordSheet } from './WordSheet';
 import { btnPrimary, errText } from './ui';
 
@@ -71,12 +74,14 @@ export const Listen: React.FC<{
   const effMode = L.free ? L.mode : L.queue ? (L.shown ? 'show' : 'hide') : L.pass === 2 ? 'show' : 'hide';
   const { scroller, follow, setFollow, leave, hasTrans, trans, transBusy, openT, onTrans } = useListenText(record, lines, L.pausedRef, cur?.id ?? null, effMode, sec, L.playing);
   const transOf = (l: Subtitle) => (openT.has(l.id) ? trans?.[L.indexOf.get(l.id)!] ?? (transBusy ? null : t('reader.transFailed')) : undefined);
-  const { savedIds, savedItems, toggleSave } = useSavedLines({ videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName });
-  const ref = { videoId: record.id, videoName: record.videoFileName };
+  const { savedIds, savedItems, toggleSave } = useSavedLines({ videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated });
+  const ref = { videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang };
 
   // --- Words: a tap pauses and opens the meaning; closing plays the paused line again ---
   const { def, lookup, explain, close, keep } = useWordLookup(lang, ja);
-  const [words, setWords] = useState<Word[]>([]); // since the last summary
+  const [words, setWords] = useState<Word[]>([]);
+  const [speakOpen, setSpeakOpen] = useState(false);
+  const speakOn = useMemo(getSpeakOutput, []); // since the last summary
   const onWord = (word: string, line: Subtitle) => {
     L.holdFor();
     addLooked(record.id, word, ja);
@@ -98,7 +103,10 @@ export const Listen: React.FC<{
     if (!w?.fields) return;
     const savedWord = w.cardWord?.trim() || w.word;
     setWords(ws => ws.map(x => (x.key === key ? { ...x, kept: true } : x)));
-    saveWordCard({ ...ref, text: w.line.text, start: w.line.startTime, end: w.line.endTime }, savedWord, w.fields)
+    saveWordCard(
+      { videoId: record.id, videoName: record.videoFileName, text: w.line.text, start: w.line.startTime, end: w.line.endTime },
+      savedWord, w.fields, undefined, { generated: record.generated, lang },
+    )
       .catch(e => { console.error(e); setWords(ws => ws.map(x => (x.key === key ? { ...x, kept: false } : x))); });
   };
 
@@ -122,7 +130,24 @@ export const Listen: React.FC<{
       }
     }
   }, [L.summary, L.duration]); // eslint-disable-line react-hooks/exhaustive-deps
-  const heard = (id: number) => { const s = L.sections.findIndex(x => x.subtitles.some(l => l.id === id)); return s >= Math.min(since.current, sec) && s <= Math.max(since.current, sec); };
+  const summarySec = L.summary ? L.summary.sec : sec;
+  const summaryLastSec = summarySec === L.sections.length - 1;
+  const [relistenRun, setRelistenRun] = useState(0);
+  const relistenFiredRef = useRef<string | null>(null);
+  useEffect(() => {
+    relistenFiredRef.current = null;
+    setRelistenRun(0);
+  }, [record.id]);
+  useEffect(() => {
+    if (!L.summary || !(L.summary.ended || summaryLastSec)) return;
+    const key = `${record.id}:${relistenRun}`;
+    if (relistenFiredRef.current === key) return;
+    relistenFiredRef.current = key;
+    void persistEpisodeListenDone(record.id, L.marks.size).then(res => {
+      if (res?.comparison) L.say(t('relisten.compare', { prev: res.comparison.prevMissed, now: res.comparison.lastMissed }));
+    }).catch(() => {});
+  }, [L.summary, summaryLastSec, record.id, relistenRun, L.marks.size, L.say, t]);
+  const heard = (id: number) => { const s = L.sections.findIndex(x => x.subtitles.some(l => l.id === id)); return s >= Math.min(since.current, summarySec) && s <= Math.max(since.current, summarySec); };
   const onRemoveMissed = (line: Subtitle) => {
     L.setLineMarked(line.id, false);
     const held = removeMissedFromReview(record, line);
@@ -303,13 +328,25 @@ export const Listen: React.FC<{
           onStart={() => L.startPass(2)} onOn={L.moveOn} onClose={() => L.setPassCard(false)} />
       )}
       {L.summary && (
-        <Summary key={`${sec}-${L.summary.ended}`} title={L.summary.ended || L.lastSec ? t('listen.allDone') : t('listen.sectionDone', { n: sec + 1 })}
+        <Summary key={`${summarySec}-${L.summary.ended}`} title={L.summary.ended || summaryLastSec ? t('listen.allDone') : t('listen.sectionDone', { n: summarySec + 1 })}
           missed={sumMissed} saved={sumSaved} words={words.map(w => ({ word: w.word, key: w.key, kept: w.kept, can: !!w.fields }))}
-          onward={!L.summary.ended && !L.lastSec}
+          onward={!L.summary.ended && !summaryLastSec}
+          playingLineId={L.summaryLineId} canPlay={L.ready && !failed} onPlayLine={L.toggleSummaryLine}
+          onSpeakOutput={speakOn ? () => setSpeakOpen(true) : undefined}
           onRemoveMissed={onRemoveMissed} onUndoMissed={onUndoMissed}
-          onKeep={keepWord} onAgain={() => L.goSection(sec)} onNext={() => L.goSection(sec + 1)} onHome={handleBack} onClose={() => L.setSummary(null)} />
+          onKeep={keepWord} onAgain={() => { if (summarySec === 0) setRelistenRun(n => n + 1); L.goSection(summarySec); }} onNext={() => L.goSection(summarySec + 1)} onHome={handleBack} onClose={L.closeSummary} />
       )}
-      {def && <WordSheet key={`${def.word}|${def.line.id}`} def={def} onClose={closeDef} onExplain={explain} onKeep={k => keep(k, ref)} onPlayLine={L.playLine} />}
+      {speakOn && speakOpen && (
+        <SpeakOutputSheet
+          title={L.summary?.ended || summaryLastSec ? t('listen.allDone') : t('listen.sectionDone', { n: summarySec + 1 })}
+          record={record}
+          lang={lang}
+          looked={words.map(w => ({ word: w.word, line: w.line }))}
+          lines={[...sumMissed.map(m => m.line), ...sumSaved]}
+          onClose={() => setSpeakOpen(false)}
+        />
+      )}
+      {def && <WordSheet key={`${def.word}|${def.line.id}`} def={def} videoId={record.id} onClose={closeDef} onExplain={explain} onKeep={k => keep(k, ref)} onPlayLine={L.playLine} />}
     </div>
   );
 };

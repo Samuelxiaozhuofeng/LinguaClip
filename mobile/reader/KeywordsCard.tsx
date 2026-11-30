@@ -15,8 +15,10 @@ import {
   type Keyword,
   type Keywords,
 } from '../../utils/keywordPrep';
-import { addWordIfNew, getAllCards, wordCardId } from '../../utils/review';
+import { getAllCards, wordCardId } from '../../utils/review';
+import { formatTimeCode } from '../../utils/storage';
 import { CAN_SPEAK_WORD, speakWordAux } from '../platform/wordPlatform';
+import { saveWordCard } from '../useWordLookup';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
@@ -37,9 +39,12 @@ export const KeywordsCard: React.FC<{
   const t = useT();
   const [data, setData] = useState<Keywords | 'wait' | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [openAns, setOpenAns] = useState<Set<number>>(new Set());
   const [picked, setPicked] = useState<number | null>(null);
   const [kept, setKept] = useState<Set<string> | 'error' | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [alreadyHint, setAlreadyHint] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const aliveRef = useRef(true);
 
@@ -81,10 +86,12 @@ export const KeywordsCard: React.FC<{
   if (!data) return null;
 
   const idOf = (k: Keyword) => wordCardId(record.id, k.start, k.word);
-  const subOf = (k: Keyword): Subtitle | null => {
-    const raw = parsedLines[k.line];
+  const subAt = (lineIdx: number): Subtitle | null => {
+    const raw = parsedLines[lineIdx];
     return raw ? (lineById.get(raw.id) ?? raw) : null;
   };
+  const subOf = (k: Keyword): Subtitle | null => subAt(k.line);
+  const toggleAns = (i: number) => setOpenAns(s => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; });
 
   const speakKeyword = async (k: Keyword) => {
     const id = idOf(k);
@@ -104,13 +111,20 @@ export const KeywordsCard: React.FC<{
     const sub = subOf(k);
     if (!(kept instanceof Set) || kept.has(id) || busyId === id || !sub) return;
     setBusyId(id);
+    setAlreadyHint(false);
     const definition = `<b>${esc(k.word)}</b><br/>${esc(k.meaning)}${k.note ? `<br/>${esc(k.note)}` : ''}`;
-    addWordIfNew(
+    saveWordCard(
       { videoId: record.id, videoName: record.videoFileName, text: sub.text, start: sub.startTime, end: sub.endTime },
       k.word,
-      definition,
+      { definition, example: '', ai: '' },
+      undefined,
+      { generated: record.generated, lang, ifNewOnly: true },
     )
-      .then(() => { if (aliveRef.current) setKept(s => (s instanceof Set ? new Set(s).add(id) : s)); })
+      .then(res => {
+        if (!aliveRef.current) return;
+        if (res === 'already_exists') setAlreadyHint(true);
+        setKept(s => (s instanceof Set ? new Set(s).add(id) : s));
+      })
       .catch(console.error)
       .finally(() => { if (aliveRef.current) setBusyId(cur => (cur === id ? null : cur)); });
   };
@@ -189,6 +203,7 @@ export const KeywordsCard: React.FC<{
               );
             })}
           </div>
+          {alreadyHint && <p role="status" className="text-xs text-mute">{t('story.alreadyInDeck')}</p>}
 
           {activeWord && activeSub && (
             <div className="rounded-xl bg-shade px-3.5 py-3 flex flex-col gap-2">
@@ -218,6 +233,81 @@ export const KeywordsCard: React.FC<{
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {((data.chapters?.length ?? 0) > 0 || (data.questions?.length ?? 0) > 0) && (
+            <div className="rounded-xl border border-line bg-paper overflow-hidden" data-testid="reader-episode-guide">
+              <button
+                type="button"
+                aria-expanded={guideOpen}
+                onClick={() => setGuideOpen(v => !v)}
+                className="w-full min-h-[44px] px-3.5 py-2 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <span>{t('guide.title')}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-shade text-[11px] text-mute">{t('guide.spoilerFree')}</span>
+                </span>
+                <span aria-hidden className="text-xs text-mute shrink-0">{guideOpen ? '▴' : '▾'}</span>
+              </button>
+              {guideOpen && (
+                <div className="px-3.5 pb-3 pt-2 border-t border-shade flex flex-col gap-3">
+                  {data.chapters && data.chapters.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[11px] text-mute">{t('guide.chapters')}</span>
+                      {data.chapters.map(c => {
+                        const sub = subAt(c.line);
+                        return (
+                          <button
+                            key={c.line}
+                            type="button"
+                            disabled={!sub}
+                            onClick={() => { if (sub) onJumpLine(sub); }}
+                            className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg bg-page text-left flex items-baseline gap-2 text-[13px]"
+                          >
+                            <span className="tabular-nums text-xs text-mute shrink-0">{formatTimeCode(c.start)}</span>
+                            <span className="text-ink leading-snug">{c.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {data.questions && data.questions.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <span className="text-[11px] text-mute">{t('guide.questions')}</span>
+                      {data.questions.map((q, qi) => {
+                        const shown = openAns.has(qi);
+                        const sub = subAt(q.line);
+                        return (
+                          <div key={qi} className="rounded-lg bg-shade px-3 py-2.5 flex flex-col gap-1.5 text-[13px]">
+                            <p className="text-ink leading-snug">{q.q}</p>
+                            <div className="flex items-center gap-3 flex-wrap">
+                              <button
+                                type="button"
+                                aria-expanded={shown}
+                                onClick={() => toggleAns(qi)}
+                                className="min-h-[36px] text-xs font-medium text-accent"
+                              >
+                                {t(shown ? 'guide.hideAnswer' : 'guide.revealAnswer')}
+                              </button>
+                              {sub && (
+                                <button
+                                  type="button"
+                                  onClick={() => onJumpLine(sub)}
+                                  className="min-h-[36px] text-xs text-mute"
+                                >
+                                  {t('guide.jump')}
+                                </button>
+                              )}
+                            </div>
+                            {shown && <p className="text-xs text-mute leading-relaxed">{q.a}</p>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

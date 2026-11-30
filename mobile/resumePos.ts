@@ -2,6 +2,7 @@
 // position = the phone's own watch_pos, else the desktop's section/line progress; way = the phone's last way,
 // else the desktop's last way mapped to a phone way. Used by Study (where to start) and Home / Today (what to show).
 import type { Subtitle, VideoRecord } from '../types';
+import { isTextOnly } from '../utils/mediaKind';
 import { buildSections, sectionLengthOf } from '../utils/sections';
 import { getLastWay } from '../utils/storage';
 import { isWayOn, readPhoneLastWay } from './phoneWays';
@@ -59,6 +60,7 @@ export const resumeSecOf = (record: VideoRecord, lines: Subtitle[]): number => {
 
 /** The way to open with: phone's own last way if recorded, else mapped from desktop's linguaclip_last_way. */
 export const resumeWayOf = (record: VideoRecord): PhoneWay => {
+  if (isTextOnly(record)) return 'read';
   const phoneWay = readPhoneLastWay(record.id);
   if (phoneWay) return isWayOn(phoneWay) ? phoneWay : 'listen';
 

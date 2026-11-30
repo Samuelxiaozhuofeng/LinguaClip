@@ -1,6 +1,7 @@
 import { LearningMode, VideoRecord } from '../types';
 import { isAudioRecord } from './desktop';
 import type { DictKey } from './i18n';
+import { isTextOnly } from './mediaKind';
 import { getReadPos } from './readLooked';
 import { formatTimeCode, getCustomPos, getWatchPos, getWatchPrefs, LastWay } from './storage';
 
@@ -13,17 +14,22 @@ export const lastWaySec = (videoId: string, way: LastWay | null): number | undef
 
 // The i18n key naming what a click starts; matches defaultChoiceForNew when `way` is null.
 export const lastWayName = (v: VideoRecord, way: LastWay | null, hasListen = true): DictKey => {
+  if (isTextOnly(v)) return 'home.readMode';
   const eff = way ?? (isAudioRecord(v) || getWatchPrefs().chosen ? 'watch' : 'all');
   return eff === 'watch' ? (hasListen && isAudioRecord(v) ? 'custom.listen' : 'custom.watch') : eff === 'read' ? 'home.readMode'
     : v.learningMode === LearningMode.BLUR ? 'home.blur' : 'home.dictate';
 };
 
 // Where a record sits, worked out on Home from its subtitles and getLastWay.
-export type ShelfPos = { part: number; parts: number; line: number; lines: number; customSec?: number; customPct?: number; listen?: boolean; watch?: boolean; read?: boolean };
+export type ShelfPos = { part: number; parts: number; line: number; lines: number; customSec?: number; customPct?: number; listen?: boolean; watch?: boolean; read?: boolean; readLine?: number };
 
 // "Part 2 of 5" and how far into that part, or lines when there is only one part. The cards'
 // text and bar and the "Today" bar's continue cell (docs/stats.md) all come from here.
 export const cardWhere = (v: VideoRecord, pos: ShelfPos | undefined, t: (key: DictKey, vars?: Record<string, string | number>) => string) => {
+  if (isTextOnly(v)) {
+    if (!pos?.readLine) return { text: '', pct: 0 };
+    return { text: t('home.readLineAt', { n: pos.readLine }), pct: pos.customPct ?? 0 };
+  }
   if (!pos) return { text: `${v.completionRate}%`, pct: v.completionRate };
   if (pos.listen) return { text: t('home.listenAt', { current: pos.part + 1, total: pos.parts }), pct: (pos.part / pos.parts) * 100 };
   if (pos.read && !pos.customSec) return { text: '', pct: 0 }; // nothing read yet: the card just says "continue reading"

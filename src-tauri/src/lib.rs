@@ -1,3 +1,4 @@
+mod ai_stream;
 mod android_asr_cmds;
 mod android_cmds;
 mod android_podcast_cmds;
@@ -15,7 +16,9 @@ mod decode;
 mod device;
 mod dicts;
 mod dicts_import;
+mod dicts_meta;
 mod dtw;
+mod epub;
 mod groq;
 mod import;
 mod import_queue;
@@ -23,12 +26,19 @@ mod ja_dict;
 mod paths;
 mod podcast;
 mod repeat_fix;
+mod shadow;
 mod sync_audio;
 mod sync_packs;
+mod sync_packs_clips;
 mod sync_webdav;
+mod sync_webdav_io;
+mod sync_webdav_xml;
 mod tts;
+mod tts_article;
 mod tts_gec;
 mod gpus;
+mod web_fetch;
+mod whisper_daemon;
 mod whisper_setup;
 mod word_order;
 mod yt_cookies;
@@ -64,6 +74,7 @@ pub fn run() {
         paths::init_data_dir(dir);
       }
       dicts::sweep();
+      whisper_daemon::cleanup_stale_on_startup();
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()
@@ -78,12 +89,21 @@ pub fn run() {
       import::cancel_import,
       import::open_youtube_login,
       import::probe_import_sizes,
+      ai_stream::ai_chat_stream,
+      ai_stream::ai_chat_abort,
       anki::anki_request,
       cache::write_cache,
+      shadow::shadow_transcribe,
       tts::tts,
+      tts_article::tts_article,
+      epub::parse_epub,
+      web_fetch::fetch_article_html,
       whisper_setup::import_tools,
       gpus::list_gpus,
       whisper_setup::transcribe_location,
+      whisper_daemon::whisper_daemon_status,
+      whisper_daemon::whisper_daemon_start,
+      whisper_daemon::whisper_daemon_stop,
       ja_dict::ja_dict_status,
       ja_dict::install_ja_dict,
       ja_dict::remove_ja_dict,
@@ -109,6 +129,7 @@ pub fn run() {
       dicts::dict_move,
       dicts::dict_remove,
       dicts::dict_lookup,
+      dicts::dict_freq_batch,
       android_cmds::android_paths,
       android_cmds::plan_wav_cuts,
       android_cmds::transcribe_prepared_pieces,
@@ -146,10 +167,16 @@ pub fn run() {
       // The YouTube window hands its picks to the main one, so it closes with it.
       if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
         youtube_window::close_with_main(tauri::Manager::app_handle(window));
+        whisper_daemon::shutdown_on_exit();
       }
     })
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|_app, event| {
+      if matches!(event, tauri::RunEvent::Exit) {
+        whisper_daemon::shutdown_on_exit();
+      }
+    });
 }
 
 // Move a file to the Trash / Recycle Bin (recoverable), with the system's own tool.

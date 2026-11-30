@@ -24,8 +24,11 @@ const keys = [
   'import_lang', 'import_trash_original',
   'linguaclip_pro_license', 'linguaclip_anki_tpl', 'linguaclip_today', 'linguaclip_days', 'linguaclip_restore_pending',
   'linguaclip_sync_device', 'linguaclip_sync_state', 'linguaclip_days_dev', 'linguaclip_auto_add_default',
+  'linguaclip_ai_usage', 'linguaclip_remap_pending',
   'other_app_key', 'lang',
 ];
+assert.equal(B.inBackup('linguaclip_ai_usage'), false, 'linguaclip_ai_usage is LOCAL_ONLY and never enters backups');
+assert.equal(B.inBackup('linguaclip_remap_pending'), false, 'linguaclip_remap_pending is LOCAL_ONLY and never enters backups');
 assert.deepEqual(B.backupKeys(keys), [
   'linguaclip_practice_config', 'linguaclip_ai_config', 'linguaclip_transcribe_config', 'linguaclip_sync_auth', 'linguaclip_some_future_key',
   'import_lang', 'import_trash_original',
@@ -136,21 +139,24 @@ assert.equal(B.compareVersions('0.1.9', '0.2.0'), -1);
   const current = {
     linguaclip_ai_config: 'mine', linguaclip_sync_auth: 'my-dav', linguaclip_lang: 'en', linguaclip_old: 'x',
     linguaclip_pro_license: 'L', linguaclip_today: 'T', linguaclip_days: 'D',
-    linguaclip_sync_device: 'dev-1', linguaclip_sync_state: '{"dirty":true}', linguaclip_days_dev: '{}', other: 'o',
+    linguaclip_sync_device: 'dev-1', linguaclip_sync_state: '{"dirty":true}', linguaclip_days_dev: '{}',
+    linguaclip_ai_usage: '{"2026-11-29":{"lookup":{"input":10,"output":5,"calls":1}}}', other: 'o',
   };
   const backup = {
     linguaclip_ai_config: 'theirs', linguaclip_transcribe_config: 'theirs-t', linguaclip_sync_auth: 'their-dav',
     linguaclip_lang: 'zh', linguaclip_pro_license: 'evil',
     linguaclip_sync_device: 'dev-2', linguaclip_sync_state: '{"dirty":false}', linguaclip_days_dev: '{"2026-01-01":{}}',
+    linguaclip_ai_usage: '{"2026-01-01":{"lookup":{"input":99,"output":1,"calls":1}}}',
   };
   const plan = B.planLocalStorage(current, backup);
   assert.deepEqual(Object.fromEntries(plan.set), { linguaclip_transcribe_config: 'theirs-t', linguaclip_lang: 'zh' },
-    'local AI / sync auth settings kept, missing transcription settings taken, license and sync local state never written');
-  assert.deepEqual(plan.remove, ['linguaclip_old'], 'only in-range keys missing from the backup go; secrets / license / today / sync local state stay');
-  // A computer with no secret keys takes all three.
+    'local AI / sync auth settings kept, missing transcription settings taken, license, ai usage and sync local state never written');
+  assert.deepEqual(plan.remove, ['linguaclip_old'], 'only in-range keys missing from the backup go; secrets / license / today / ai usage / sync local state stay');
+  // A computer with no secret keys takes all three (and still skips LOCAL_ONLY linguaclip_ai_usage).
   assert.deepEqual(B.planLocalStorage({}, backup).set.map(([k]) => k).sort(), ['linguaclip_ai_config', 'linguaclip_lang', 'linguaclip_sync_auth', 'linguaclip_transcribe_config']);
-  // Local sync_auth stays untouched even when backup omits it.
-  assert.deepEqual(B.planLocalStorage({ linguaclip_sync_auth: 'my-dav' }, { linguaclip_lang: 'zh' }).remove, []);
+  // Local sync_auth, ai_usage, and remap_pending stay untouched even when backup omits or includes them.
+  assert.deepEqual(B.planLocalStorage({ linguaclip_sync_auth: 'my-dav', linguaclip_ai_usage: '{}', linguaclip_remap_pending: '{"remapId":"r1"}' }, { linguaclip_lang: 'zh', linguaclip_remap_pending: '{"remapId":"evil"}' }).remove, []);
+  assert.equal('linguaclip_remap_pending' in Object.fromEntries(B.planLocalStorage({}, { linguaclip_lang: 'zh', linguaclip_remap_pending: '{"remapId":"evil"}' }).set), false);
 }
 
 // --- empty / daily trigger ---

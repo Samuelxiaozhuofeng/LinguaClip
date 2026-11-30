@@ -2,12 +2,14 @@
 // Shared by Study.tsx (read-only fallback when audio is absent) and Home.tsx (missing-audio badge & repick).
 import { useEffect, useState } from 'react';
 import type { VideoRecord } from '../types';
+import { mediaKindOf } from '../utils/mediaKind';
 import { blobId } from './backup';
 import { callAndroid, isAndroidNative } from './platform/androidBridge';
 import { HOME_PLATFORM } from './platform/homePlatform';
 import { getAudio } from './store';
 
-export type AudioRecordLike = Pick<VideoRecord, 'id' | 'videoPath' | 'importJob'>;
+export type AudioRecordLike = Pick<VideoRecord, 'id' | 'videoPath' | 'importJob'> &
+  Partial<Pick<VideoRecord, 'mediaKind' | 'podcast' | 'videoFileName'>>;
 
 const isAndroidEnv = (override?: boolean): boolean =>
   override ?? (HOME_PLATFORM === 'android' || isAndroidNative());
@@ -67,6 +69,13 @@ export function hasPlayableAudio(
 ): boolean {
   const res = syncAudioAvail(record, opts);
   return res !== false;
+}
+
+export function isAudioMissing(
+  record: AudioRecordLike,
+  opts?: { android?: boolean; haveBlobs?: Set<string> | null; missingAndroid?: Set<string> },
+): boolean {
+  return mediaKindOf(record) !== 'article' && syncAudioAvail(record, opts) === false;
 }
 
 /** Async ground-truth check for a single record (queries IndexedDB on web, media.fileInfo on Android). */

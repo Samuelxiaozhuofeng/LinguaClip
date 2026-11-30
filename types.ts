@@ -72,6 +72,14 @@ export interface PracticeConfig {
   looseJudge?: boolean; // dictation ignores edge punctuation and case, marks near misses (docs/dictation-judge.md); default on
   subtitleMask?: boolean; // the hard-subtitle mask's menu items, key and block (docs/subtitle-mask.md); default on
   slowReplay?: boolean; // 2nd+ replay of the same line temporarily plays at 0.75x (docs/watch.md); default on
+  vocabPct?: boolean; // home shelf shows known-word percentage when vocab brain is ready; default on
+  vocabMarks?: boolean; // reader / watch word-state underlines for learning & listen-missed words; default off
+  crossAppear?: boolean; // show "seen in older materials" row in word lookup & word review; default on
+  shadowing?: boolean; // 3-step progressive shadowing (gap / record / word diagnosis); default off
+  relistenOn?: boolean; // spaced whole-episode relisten reminder in Today bar; default on
+  speakOutput?: boolean; // 3-min post-study output loop on summary screen; default off
+  storyStudio?: boolean; // AI Story Studio entries (+ Add menu & Review hub); default on
+  condensedPlay?: boolean; // skip >2s silent gaps between subtitles during playback; default off
   custom?: import('./utils/customPick').CustomConfig; // the start-of-practice panel's last choice
 }
 
@@ -100,12 +108,15 @@ export interface AnkiConfig {
 // AI Configuration
 // One provider's own settings, kept so switching providers back and forth on the
 // phone does not lose a key or the model picks (mobile/settings/AiSection.tsx).
+export type AiTiers = { fast?: string; tutor?: string; batch?: string };
+
 export interface AIProfile {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
   segmentModel?: string;
   featureModels?: AIConfig['featureModels'];
+  tiers?: AiTiers;
   models?: string[]; // last fetched model list
 }
 
@@ -118,6 +129,7 @@ export interface AIConfig {
   segmentModel?: string; // model used to re-cut transcript lines on import
   provider?: 'openai' | 'claude' | 'gemini' | 'custom'; // phone AI tab preset (utils/aiConfig.ts AI_PRESETS)
   featureModels?: Partial<Record<'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords', string>>; // per-job model; empty = fallback (aiConfig.modelFor)
+  tiers?: AiTiers;      // three-tier model routing: fast / tutor / batch (utils/aiConfig.ts)
   profiles?: Partial<Record<'openai' | 'claude' | 'gemini' | 'custom', AIProfile>>; // what each provider had when the phone switched away from it
   autoBreakdown?: boolean; // prepare breakdowns as soon as an import finishes
   breakdownSounds?: boolean; // breakdowns also point out what makes the line hard to hear (docs/breakdown.md); default on
@@ -126,6 +138,7 @@ export interface AIConfig {
   autoPhrases?: boolean; // the reader finds this episode's phrases (utils/phrasePrep.ts)
   jaSegmentAi?: boolean;   // have the AI check Japanese phrase splits (utils/jaSegments.ts)
   limits?: { segment?: number; breakdown?: number; cloze?: number }; // AI calls in flight per job kind (utils/aiLimit.ts)
+  dailyTokenCap?: number; // optional soft daily token cap (utils/aiUsage.ts)
 }
 
 // Audio Padding Configuration
@@ -147,6 +160,31 @@ export const APP_DATA_FIELDS = [
 ] as const;
 
 // Video History and Progress Types
+export type MediaKind = 'video' | 'audio' | 'article';
+
+// Lightweight EPUB chapter grouping metadata (strictly no base64 covers or local paths;
+// covers are resolved on demand from <ownDir>/covers/<id>.*).
+export interface BookMeta {
+  id: string;
+  title: string;
+  author?: string;
+  index: number;
+  total: number;
+}
+
+export interface SeriesMeta {
+  id: string;
+  title: string;
+  index: number;
+  total: number;
+}
+
+export interface RelistenState {
+  round: number;
+  dueAt: number;
+  lastMissed: number;
+  prevMissed?: number;
+}
 export interface VideoRecord {
   id: string;                           // UUID
   displayName: string;                  // Display name (from file name)
@@ -174,6 +212,14 @@ export interface VideoRecord {
   // An episode imported from a podcast feed (docs/private/podcast.md): listed on the podcast
   // page, not with the videos. `name` = the downloaded file's name stem, sent again on a retry.
   podcast?: { show: string; feed: string; guid: string; image?: string; name: string; audio?: string };
+  mediaKind?: MediaKind;                // explicit media kind; unset falls back to podcast/ext inference (utils/mediaKind.ts)
+  sourceUrl?: string;                   // original web page URL for clipped articles
+  subsAt?: number;                      // logical timestamp of subtitle text edits (TTS upgrade / line edit sync tie-break)
+  subsBy?: string;                      // writer device id for deterministic tie-breaking on subsAt
+  generated?: true;                     // AI-generated practice material (excluded from FSRS auto-add)
+  book?: BookMeta;                      // EPUB book chapter grouping (B2.1)
+  relisten?: RelistenState;             // spaced whole-episode relisten state (strictly 4 bounded scalar keys)
+  series?: SeriesMeta;                  // lightweight series/playlist grouping (utils/seriesGroup.ts; zero base64)
 
   // Present while a YouTube/local import is generating subtitles (or failed).
   // Cleared once videoPath / subtitleText / totalSubtitles are filled in.

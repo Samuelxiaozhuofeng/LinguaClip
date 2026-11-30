@@ -10,6 +10,9 @@ const STORE_VIDEOS = 'videos';
 const STORE_FILE_HANDLES = 'fileHandles';
 
 let dbInstance: IDBDatabase | null = null;
+const videoListeners = new Set<() => void>();
+export const subscribeVideos = (fn: () => void): (() => void) => { videoListeners.add(fn); return () => { videoListeners.delete(fn); }; };
+export const notifyVideosChanged = (): void => { videoListeners.forEach(fn => { try { fn(); } catch { /* isolate */ } }); };
 
 /**
  * Initialize IndexedDB
@@ -64,6 +67,19 @@ export const saveVideoToDB = async (videoRecord: any): Promise<void> => {
   const tx = db.transaction([STORE_VIDEOS], 'readwrite');
   tx.objectStore(STORE_VIDEOS).put(videoRecord);
   await commit(tx, 'save video record');
+  notifyVideosChanged();
+  notifySyncDirty();
+};
+
+/** Save multiple video records atomically in one readwrite transaction (e.g. EPUB chapters). */
+export const saveVideosToDB = async (records: any[]): Promise<void> => {
+  if (records.length === 0) return;
+  const db = await initDB();
+  const tx = db.transaction([STORE_VIDEOS], 'readwrite');
+  const store = tx.objectStore(STORE_VIDEOS);
+  for (const r of records) store.put(r);
+  await commit(tx, 'save video records');
+  notifyVideosChanged();
   notifySyncDirty();
 };
 
@@ -93,7 +109,7 @@ export const updateVideoInDB = async (id: string, change: (record: any) => any |
   };
   const done = commit(tx, 'update video record');
   await done.catch(err => { throw failure ?? err; });
-  if (written) notifySyncDirty();
+  if (written) { notifyVideosChanged(); notifySyncDirty(); }
   return written;
 };
 
@@ -136,7 +152,8 @@ export const replaceAllVideos = async (records: any[]): Promise<void> => {
   const store = tx.objectStore(STORE_VIDEOS);
   store.clear();
   records.forEach(r => store.put(r));
-  return commit(tx, 'replace video records');
+  await commit(tx, 'replace video records');
+  notifyVideosChanged();
 };
 
 /**
@@ -147,6 +164,7 @@ export const deleteVideoFromDB = async (id: string): Promise<void> => {
   const tx = db.transaction([STORE_VIDEOS], 'readwrite');
   tx.objectStore(STORE_VIDEOS).delete(id);
   await commit(tx, 'delete video record');
+  notifyVideosChanged();
   notifySyncDirty();
 };
 

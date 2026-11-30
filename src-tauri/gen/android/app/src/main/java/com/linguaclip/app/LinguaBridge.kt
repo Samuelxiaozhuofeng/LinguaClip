@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * JS <-> Android native bridge registered on Tauri's WebView as `window.LinguaAndroid`.
@@ -35,6 +36,9 @@ class LinguaBridge(
 
   @Volatile
   private var pendingShare: JSONObject? = null
+  @Volatile
+  private var pendingLaunch: JSONObject? = null
+  private val launchSeq = AtomicLong(0)
 
   private val connection = object : ServiceConnection {
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -75,6 +79,22 @@ class LinguaBridge(
     val item = pendingShare
     pendingShare = null
     return item
+  }
+
+  fun setPendingLaunch(go: String) {
+    val payload = JSONObject()
+      .put("go", go)
+      .put("seq", launchSeq.incrementAndGet())
+    synchronized(this) { pendingLaunch = payload }
+    emit("launchIntent", payload)
+  }
+
+  internal fun takePendingLaunch(): JSONObject? {
+    synchronized(this) {
+      val item = pendingLaunch
+      pendingLaunch = null
+      return item
+    }
   }
 
   private fun ensureServiceStartedAsync() {

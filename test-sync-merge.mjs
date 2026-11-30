@@ -282,6 +282,46 @@ const reviewLocal = (card, meta, revId, grade, at) => {
   assert.equal(cm.card.definition, 'new def');
   assert.equal(cm.card.example, 'new ex');
   assert.equal(cm.card.ai, 'AI cultural note', 'preserves loser.ai when winner lacks ai');
+
+  // textAt LWW: edited card text ('the cat') beats legacy/unedited peer ('teh cat') in BOTH merge orders
+  const editedCard = { ...card, text: 'the cat' };
+  const editedMeta = { ...meta, textAt: 1000, textBy: 'dev-a' };
+  const oldPeerCard = { ...card, text: 'teh cat' };
+  const oldPeerMeta = { ...meta }; // legacy peer without textAt
+  const tAB = S.mergeCard(editedCard, editedMeta, 'dev-a', oldPeerCard, oldPeerMeta, 'dev-b');
+  const tBA = S.mergeCard(oldPeerCard, oldPeerMeta, 'dev-b', editedCard, editedMeta, 'dev-a');
+  assert.equal(tAB.card.text, 'the cat', 'edited text wins over legacy peer (A, B)');
+  assert.equal(tBA.card.text, 'the cat', 'edited text wins over legacy peer (B, A)');
+  assert.equal(tAB.meta.textAt, 1000);
+  assert.equal(tBA.meta.textAt, 1000);
+  assert.equal(tAB.meta.textBy, 'dev-a');
+  assert.equal(tBA.meta.textBy, 'dev-a');
+
+  // Newer textAt beats older textAt in both merge orders; merged meta keeps larger textAt
+  const newerTextCard = { ...card, text: 'the zebra' };
+  const newerTextMeta = { ...meta, textAt: 2000, textBy: 'dev-b' };
+  const tNew1 = S.mergeCard(editedCard, editedMeta, 'dev-a', newerTextCard, newerTextMeta, 'dev-b');
+  const tNew2 = S.mergeCard(newerTextCard, newerTextMeta, 'dev-b', editedCard, editedMeta, 'dev-a');
+  assert.equal(tNew1.card.text, 'the zebra');
+  assert.equal(tNew2.card.text, 'the zebra');
+  assert.equal(tNew1.meta.textAt, 2000);
+  assert.equal(tNew2.meta.textAt, 2000);
+  assert.equal(tNew1.meta.textBy, 'dev-b');
+  assert.equal(tNew2.meta.textBy, 'dev-b');
+
+  // Equal textAt tie-break by textBy is commutative
+  const tieT1 = S.mergeCard(editedCard, { ...meta, textAt: 3000, textBy: 'dev-a' }, 'dev-a', newerTextCard, { ...meta, textAt: 3000, textBy: 'dev-b' }, 'dev-b');
+  const tieT2 = S.mergeCard(newerTextCard, { ...meta, textAt: 3000, textBy: 'dev-b' }, 'dev-b', editedCard, { ...meta, textAt: 3000, textBy: 'dev-a' }, 'dev-a');
+  assert.equal(tieT1.card.text, tieT2.card.text, 'equal textAt tie-break is commutative');
+  assert.equal(tieT1.meta.textAt, 3000);
+  assert.equal(tieT1.meta.textBy, tieT2.meta.textBy);
+
+  // Neither side has textAt -> falls back to pickStr (legacy behavior preserved)
+  const leg1 = S.mergeCard({ ...card, text: 'the cat' }, { ...meta }, 'dev-a', { ...card, text: 'teh cat' }, { ...meta }, 'dev-b');
+  const leg2 = S.mergeCard({ ...card, text: 'teh cat' }, { ...meta }, 'dev-b', { ...card, text: 'the cat' }, { ...meta }, 'dev-a');
+  assert.equal(leg1.card.text, 'teh cat', 'without textAt falls back to lexicographic pickStr');
+  assert.equal(leg2.card.text, 'teh cat');
+  assert.equal(leg1.meta.textAt, undefined, 'no textAt emitted when neither side has textAt');
 }
 
 // =========================================================================

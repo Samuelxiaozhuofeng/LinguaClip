@@ -2310,6 +2310,7 @@ name = "linguaclip"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "encoding_rs",
  "flate2",
  "futures-util",
  "libloading",

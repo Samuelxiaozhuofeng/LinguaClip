@@ -79,8 +79,13 @@ const SettingsLocalDict: React.FC = () => {
             <div key={lang} className="flex items-center gap-3 flex-wrap">
               <span className="w-20 text-mute">{t(`dict.${lang}`)}</span>
               {recommendedFor(ui, lang).map(r => {
-                const gloss = t(r.gloss === 'zh' ? 'localDict.glossZh' : 'localDict.glossEn');
-                const label = `${r.title} · ${gloss}${r.gloss === 'zh' ? `（${t('localDict.fewer')}）` : ''} · ${r.mb} MB`;
+                const gloss = r.kind === 'freq'
+                  ? t('localDict.kindFreq')
+                  : r.kind === 'pitch'
+                    ? t('localDict.kindPitch')
+                    : t(r.gloss === 'zh' ? 'localDict.glossZh' : 'localDict.glossEn');
+                const note = !r.kind || r.kind === 'def' ? (r.gloss === 'zh' ? `（${t('localDict.fewer')}）` : '') : '';
+                const label = `${r.title} · ${gloss}${note} · ${r.mb} MB`;
                 return isInstalled(r, list) ? (
                   <span key={r.title} className="text-mute">{r.title} · {t('localDict.installed')}</span>
                 ) : (

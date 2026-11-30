@@ -13,6 +13,7 @@ import { settleSplits } from '../../utils/jaSegments';
 import { addLine, clearMastered } from '../../utils/review';
 import { TokenType, tokenizeText } from '../../utils/textTokenizer';
 import { countLine } from '../../utils/today';
+import { recordVocabListenMissed } from '../../utils/vocabBrain';
 import { autoAddOn } from '../autoAdd';
 import { errText } from '../ui';
 import { useWordLookup } from '../useWordLookup';
@@ -44,11 +45,12 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
   }, [ja, record.id, lines]);
 
   const trans = useCachedTrans(record.id, lines);
-  const player = useLinePlayer(record, lines);
+  const player = useLinePlayer(record, lines, SPEEDS);
   const { savedIds, toggleSave } = useSavedLines({
     videoId: record.id,
     fullSubtitles: lines,
     videoFileName: record.videoFileName,
+    generated: record.generated,
   });
   const { def, lookup, explain, close: closeDef, keep } = useWordLookup(lang, ja);
 
@@ -104,6 +106,7 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
     countOnce();
     setMissedHere(true);
     setMissedCount(c => c + 1);
+    if (record.generated) return;
     clearMastered(record.id, line.startTime).catch(() => {});
     if (autoAddOn()) {
       addLine(
@@ -118,12 +121,14 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
         'blur',
       ).catch(console.error);
     }
-  }, [countOnce, line, record.id, record.videoFileName, record.videoPath]);
+  }, [countOnce, line, record.generated, record.id, record.videoFileName, record.videoPath]);
 
   const handleWordClick = (wordIdx: number, raw: string) => {
     if (!line) return;
     if (!revealed.has(wordIdx)) {
       countRevealOnce();
+      const w = stripLookupPunct(raw);
+      if (lang && w) void recordVocabListenMissed(lang, [w]).catch(console.error);
       setRevealed(prev => new Set(prev).add(wordIdx));
       setPicked(wordIdx);
       return;
@@ -141,6 +146,7 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
     setPicked(null);
     if (!allShown) {
       countRevealOnce();
+      if (lang && line) void recordVocabListenMissed(lang, line.text).catch(console.error);
       setRevealed(new Set(Array.from({ length: wordCount }, (_, k) => k)));
     } else {
       setRevealed(new Set());
@@ -163,8 +169,8 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
   };
 
   const wordRef = useMemo(
-    () => ({ videoId: record.id, videoName: record.videoFileName }),
-    [record.id, record.videoFileName],
+    () => ({ videoId: record.id, videoName: record.videoFileName, generated: record.generated, lang }),
+    [record.id, record.videoFileName, record.generated, lang],
   );
 
   if (lines.length === 0) {
@@ -352,6 +358,7 @@ export const BlurWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, o
         <WordSheet
           key={`${def.word}|${def.line.id}`}
           def={def}
+          videoId={record.id}
           onClose={closeDef}
           onExplain={explain}
           onKeep={k => keep(k, wordRef)}

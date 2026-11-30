@@ -11,6 +11,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import RestoreFailed from './components/RestoreFailed';
 import { afterStart, bootRestore } from './utils/restore';
+import { resumePendingRemap } from './utils/reviewRemap';
 import { initTheme } from './utils/theme';
 
 initTheme();
@@ -35,6 +36,7 @@ const boot = async () => {
     root.render(<RestoreFailed pending={r.pending} error={r.error} />);
     return;
   }
+  await resumePendingRemap().catch(console.error);
   render();
   afterStart();
 };

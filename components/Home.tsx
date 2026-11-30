@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { MoreHorizontal, Loader2, Play } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
-import { forgetCustomPos, forgetWatchPos, getLastWay, getLibraryFilter, getPracticeConfig, getWatchPos, saveLibraryFilter, setLastWay, type LibraryFilter } from '../utils/storage';
-import { ShelfPos, cardFinished, cardWhere, lastWayName, lastWaySec } from '../utils/lastWayCard';
-import { parseSRT } from '../utils/srtParser';
-import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { fileNameFromPath, isAudioRecord, isVideoFile, listenDragDrop, trashFile, relatedFilePaths, cacheFilePaths } from '../utils/desktop';
+import { forgetCustomPos, forgetWatchPos, getLastWay, getLibraryFilter, getPracticeConfig, saveLibraryFilter, setLastWay, type LibraryFilter } from '../utils/storage';
+import { cardFinished, cardWhere, lastWayName } from '../utils/lastWayCard';
+import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import { epubSupported, fileNameFromPath, isAudioRecord, isVideoFile, listenDragDrop, trashFile, relatedFilePaths, cacheFilePaths } from '../utils/desktop';
+import { groupBookshelf } from '../utils/bookChapters';
 import { cancelImport, canConvertRetry, canYouTubeLogin, formatImportError, openYouTubeLogin, retryImport, subscribeImportJobs } from '../utils/importJob';
 import { Btn, Menu, MenuItem, Seg, inputCls } from './ui';
 import { DECK_LANGS, langName, videoLang } from '../utils/deckLang';
@@ -15,6 +15,7 @@ import VideoCover from './VideoCover';
 import { dialog } from './Dialog';
 import { useT, useLang, type DictKey } from '../utils/i18n';
 import AddVideo from './AddVideo';
+import AddArticle from './AddArticle';
 import { canCloze } from '../utils/aiDrills';
 import { cancelPrep, getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } from '../utils/breakdownPrep';
 import { cancelLevels } from '../utils/levelPrep';
@@ -30,32 +31,29 @@ import { clipVideoNow } from '../utils/clips';
 import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { audioSyncBadgeText, audioSyncMenuItem } from './SyncAudioMenu';
+import { STAGE_KEYS, buildShelfPositions, composeShelf, deleteTitleKeyFor, filterCounts, matchesLibraryFilter, onlyOneKeyFor, shelfHeadingKey, splitShelfLead } from './HomeShelfHelpers';
 import WeekStats from './WeekStats';
 import TodayBar from './TodayBar';
+import GrowthArchiveModal from './GrowthArchiveModal';
 import HomeEmpty from './HomeEmpty';
+import BookCard, { useHomeBooks } from './BookCard';
+import BookTocModal from './BookTocModal';
+import SeriesShelfCard from './SeriesShelfCard';
+import { useRecordsVocabPct } from '../utils/vocabBrain';
 
-// Unified Learn shelf: videos, audio files, and podcast episodes in one place with an
-// All / Videos / Podcasts filter. The most recent item leads as a big frame with its play
-// strip; the rest are covers. Everything else (mode switch, AI prep, delete) waits in "…".
-
+// Unified Learn shelf: videos, audio files, podcast episodes, articles, and collapsed EPUB books.
 interface HomeProps {
   onResume: (record: VideoRecord, mode: LearningMode, practiceOnly?: boolean) => void | Promise<void>;
   onOtherWay: (record: VideoRecord) => void; // "…" → another way: the start panel
   onEmptyChange?: (empty: boolean) => void;
-  addAsked?: boolean; // top bar "+ Add → Video / audio file"
-  onAddHandled?: () => void;
-  podcastAsked?: boolean; // top bar "+ Add → Find podcasts"
-  onPodcastHandled?: () => void;
+  addAsked?: boolean; onAddHandled?: () => void;
+  podcastAsked?: boolean; onPodcastHandled?: () => void;
+  articleAsked?: boolean; onArticleHandled?: () => void;
+  epubAsked?: boolean; onEpubHandled?: () => void;
 }
 
 type PrepInfo = { eligible: number; missing: number };
 const SRT_EXT = /\.srt$/i;
-const STAGE_KEYS: Record<NonNullable<VideoRecord['importJob']>['stage'], DictKey> = {
-  queued: 'import.stageQueued', setup: 'import.stageSetup', ytSetup: 'import.stageYtSetup',
-  convertSetup: 'import.stageConvertSetup', convert: 'import.stageConvert', download: 'import.stageDownload',
-  transcribe: 'import.stageTranscribe', cloud: 'import.stageCloud', retranscribe: 'import.stageRetranscribe',
-  segment: 'import.stageSegment', extract: 'import.stageExtract',
-};
 
 const Line: React.FC<{ pct: number; className?: string }> = ({ pct, className = '' }) => (
   <div className={`h-[2px] bg-line ${className}`}>
@@ -63,7 +61,7 @@ const Line: React.FC<{ pct: number; className?: string }> = ({ pct, className = 
   </div>
 );
 
-const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsked, onAddHandled, podcastAsked, onPodcastHandled }) => {
+const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled }) => {
   const t = useT();
   const lang = useLang();
   const audioSnap = useSyncExternalStore(subscribeSyncAudio, getSyncAudioSnapshot);
@@ -73,7 +71,9 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ path: string | null; srt?: string | null } | null>(null);
+  const [addingArticle, setAddingArticle] = useState(false);
   const [pickingPodcast, setPickingPodcast] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [prep, setPrep] = useState<Map<string, PrepInfo>>(new Map());
   const [cloze, setCloze] = useState<Map<string, PrepInfo>>(new Map());
@@ -89,7 +89,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     const ids = new Set(videos.map(v => v.id));
     if (knownIds.current) {
       const added = videos.filter(v => !knownIds.current!.has(v.id));
-      if (added.length && ((filter === 'podcast' && added.some(v => !v.podcast)) || (filter === 'video' && added.some(v => !!v.podcast)))) {
+      if (added.length && filter !== 'all' && added.some(v => !matchesLibraryFilter(v, filter))) {
         setFilter('all');
       }
     }
@@ -98,47 +98,37 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   }, [videos, filter, setFilter]);
   useEffect(() => {
     if (!addAsked) return;
-    setPickingPodcast(false); setAdding(prev => prev ?? { path: null }); onAddHandled?.();
+    setPickingPodcast(false); setAddingArticle(false); setAdding(prev => prev ?? { path: null }); onAddHandled?.();
   }, [addAsked, onAddHandled]);
   useEffect(() => {
     if (!podcastAsked) return;
-    if (PodcastPicker) { setAdding(null); setPickingPodcast(true); }
+    if (PodcastPicker) { setAdding(null); setAddingArticle(false); setPickingPodcast(true); }
     onPodcastHandled?.();
   }, [podcastAsked, onPodcastHandled]);
+  useEffect(() => {
+    if (!articleAsked) return;
+    setAdding(null); setPickingPodcast(false); setAddingArticle(true); onArticleHandled?.();
+  }, [articleAsked, onArticleHandled]);
 
   const hasAi = canCloze();
   const sectionLength = getPracticeConfig().sectionLength;
-
-  const shelfPosition = useMemo(() => {
-    const byId = new Map<string, ShelfPos>();
-    for (const v of videos ?? []) {
-      if (v.importJob || !v.subtitleText) continue;
-      try {
-        const subs = parseSRT(v.subtitleText);
-        const way = getLastWay(v.id);
-        const customSec = lastWaySec(v.id, way);
-        const end = subs[subs.length - 1]?.endTime ?? 0;
-        const sections = buildSections(subs, sectionLengthOf(v));
-        if (sections.length === 0) continue;
-        if (v.podcast && Listen) {
-          byId.set(v.id, { part: sectionAt(sections, getWatchPos(v.id)), parts: sections.length, line: 0, lines: 0, listen: true });
-          continue;
-        }
-        const part = Math.min(Math.max(v.currentSectionIndex, 0), sections.length - 1);
-        const lines = sections[part].subtitles.length;
-        byId.set(v.id, {
-          part, parts: sections.length, line: Math.min(Math.max(v.currentSubtitleIndex, 0), lines), lines,
-          ...(customSec !== undefined ? { customSec, customPct: end ? Math.min(100, customSec / end * 100) : 0, watch: way === 'watch', read: way === 'read' } : {}),
-        });
-      } catch { /* a record we cannot parse just falls back to percent */ }
-    }
-    return byId;
-  }, [videos, sectionLength]);
+  const vocabPcts = useRecordsVocabPct(videos);
+  const shelfPosition = useMemo(() => buildShelfPositions(videos, !!Listen), [videos, sectionLength]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadVideos = useCallback(() => {
     setLoadFailed(false);
     VideoStorage.getAllVideoRecords().then(setVideos).catch(err => { console.error(err); setLoadFailed(true); });
   }, []);
+  const allRecords = videos ?? [];
+  const counts = useMemo(() => filterCounts(allRecords), [allRecords]);
+  const showFilter = allRecords.length > 0;
+  const activeFilter: LibraryFilter = showFilter ? filter : 'all';
+  const shown = useMemo(() => allRecords.filter(v => matchesLibraryFilter(v, activeFilter)), [allRecords, activeFilter]);
+  const bookEntries = useMemo(() => groupBookshelf(shown, vocabPcts), [shown, vocabPcts]);
+  const entries = useMemo(() => composeShelf(bookEntries), [bookEntries]);
+  const { tocBook, openToc, closeToc, openChapter, handleImportEpub, handleDeleteBook } = useHomeBooks({
+    allRecords, entries: bookEntries, filter, setFilter, loadVideos, setVideos, setDeletingId, onResume, epubAsked, onEpubHandled,
+  });
   useEffect(() => {
     loadVideos();
     const offImport = subscribeImportJobs(loadVideos), offSync = subscribeSyncApplied(loadVideos);
@@ -154,6 +144,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       onLeave: () => setDragOver(false),
       onDrop: (paths) => {
         setDragOver(false);
+        const epub = epubSupported() ? paths.find(p => /\.epub$/i.test(fileNameFromPath(p))) : undefined;
+        if (epub) { handleImportEpub(epub).catch(console.error); return; }
         const video = paths.find(isVideoFile);
         const srt = paths.find(p => SRT_EXT.test(fileNameFromPath(p)));
         if (video || srt) {
@@ -163,7 +155,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       },
     }).then(fn => { if (cancelled) fn(); else unlisten = fn; });
     return () => { cancelled = true; unlisten?.(); };
-  }, []);
+  }, [handleImportEpub]);
 
   const [remembered, setRemembered] = useState(0);
   useEffect(() => {
@@ -194,6 +186,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   }, [videos, lang, hasAi, prepTick]);
 
   const closeAdd = useCallback(() => { setAdding(null); loadVideos(); }, [loadVideos]);
+  const closeArticle = useCallback(() => { setAddingArticle(false); loadVideos(); }, [loadVideos]);
   const closePodcast = useCallback(() => { setPickingPodcast(false); loadVideos(); }, [loadVideos]);
 
   const handleYouTubeLogin = async () => {
@@ -213,16 +206,24 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   };
 
   const handleDelete = async (v: VideoRecord) => {
+    const textOnly = isTextOnly(v);
     setDeletingId(v.id);
-    const clipped = await clipVideoNow(v.id).catch(() => 0);
+    const clipped = textOnly ? 0 : await clipVideoNow(v.id).catch(() => 0);
     setDeletingId(null);
     const mine = await getAllCards().then(cs => cs.filter(c => c.videoId === v.id)).catch(() => null);
     const n = mine ? mine.length : -1;
-    const cardsNote = clipped ? '' : n > 0 ? ' ' + t('home.deleteHasCards', { n }) : n < 0 ? ' ' + t('home.deleteCardsUnknown') : '';
+    const canKeep = clipped > 0 || (textOnly && n > 0);
+    const cardsNote = canKeep ? '' : n > 0 ? ' ' + t('home.deleteHasCards', { n }) : n < 0 ? ' ' + t('home.deleteCardsUnknown') : '';
     const audio = isAudioRecord(v);
-    const ok = await dialog.confirm(t(v.podcast ? 'home.deleteEpTitle' : audio ? 'home.deleteAudioTitle' : 'home.deleteTitle'), t('home.deleteBody', { name: v.displayName }) + cardsNote, { ok: t('home.deleteOk'), danger: true });
+    const ok = await dialog.confirm(t(deleteTitleKeyFor(v, audio)), t('home.deleteBody', { name: v.displayName }) + cardsNote, { ok: t('home.deleteOk'), danger: true });
     if (!ok) return;
-    const keepCards = clipped > 0 && await dialog.confirm(t('home.keepCardsTitle'), t(clipped === n ? 'home.keepCardsBodyAll' : 'home.keepCardsBody', { n, rest: n - clipped }), { ok: t('home.keepCardsOk'), cancel: t('home.keepCardsNo') });
+    const keepCards = canKeep && await dialog.confirm(
+      t('home.keepCardsTitle'),
+      textOnly
+        ? t('home.keepCardsBodyArticle', { n })
+        : t(clipped === n ? 'home.keepCardsBodyAll' : 'home.keepCardsBody', { n, rest: n - clipped }),
+      { ok: t('home.keepCardsOk'), cancel: t('home.keepCardsNo') },
+    );
     if (keepCards === null) return;
     const trash = !!v.videoPath && await dialog.confirm(t(audio ? 'home.deleteFileAudioTitle' : 'home.deleteFileTitle'), t('home.deleteFileBody', { file: fileNameFromPath(v.videoPath) }), { ok: t('home.deleteFileOk'), cancel: t('home.deleteFileKeep'), danger: true });
     if (trash === null) return;
@@ -289,14 +290,18 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     }
     const audioNote = audioSyncBadgeText(v, audioSnap, t);
     if (audioNote) parts.push(audioNote);
+    const knownPct = vocabPcts.get(v.id);
+    if (knownPct !== undefined) parts.push(t('vocab.knownPct', { n: knownPct }));
     return parts.length ? <span> · {parts.join(' · ')}</span> : null;
   };
 
   const menuFor = (v: VideoRecord): MenuItem[] => {
     const items: MenuItem[] = [];
     if (!v.importJob) {
-      items.push({ label: t('home.otherWay'), onClick: () => onOtherWay(v) });
-      if (!v.podcast) items.push({ label: t('home.practiceAs', { mode: modeName(otherMode(v)) }), onClick: () => onResume(v, otherMode(v), true) });
+      if (!isTextOnly(v)) {
+        items.push({ label: t('home.otherWay'), onClick: () => onOtherWay(v) });
+        if (!v.podcast) items.push({ label: t('home.practiceAs', { mode: modeName(otherMode(v)) }), onClick: () => onResume(v, otherMode(v), true) });
+      }
       if (hasAi) {
         const b = prepItem(getPrepJob(v.id), prep.get(v.id), 'Breakdown', () => prepareBreakdowns(v.id, v.subtitleText, lang));
         const c = prepItem(getClozeJob(v.id), cloze.get(v.id), 'Cloze', () => prepareCloze(v.id, linesOf(v.subtitleText)));
@@ -305,7 +310,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       }
       const a = audioSyncMenuItem(v, audioSnap, t);
       if (a) items.push(a);
-      items.push('divider');
+      if (items.length > 0) items.push('divider');
     }
     items.push({ label: t('home.deleteRecordTitle'), onClick: () => handleDelete(v), disabled: deletingId === v.id });
     return items;
@@ -346,21 +351,15 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     );
   };
 
-  const allRecords = videos ?? [];
-  const podcastCount = useMemo(() => allRecords.filter(v => !!v.podcast).length, [allRecords]);
-  const videoCount = allRecords.length - podcastCount;
-  const showFilter = allRecords.length > 0 && (!!PodcastPicker || podcastCount > 0);
-  const activeFilter: LibraryFilter = showFilter ? filter : 'all';
-  const shown = useMemo(
-    () => activeFilter === 'video' ? allRecords.filter(v => !v.podcast) : activeFilter === 'podcast' ? allRecords.filter(v => !!v.podcast) : allRecords,
-    [allRecords, activeFilter],
-  );
-
-  const lead = shown.find(v => !v.importJob);
-  const rest = shown.filter(v => v !== lead);
-  const shelfHeading: DictKey = activeFilter === 'podcast' ? (lead ? 'home.otherPodcasts' : 'nav.podcasts') : activeFilter === 'video' ? (lead ? 'home.others' : 'nav.videos') : (lead ? 'home.otherAll' : 'nav.learn');
-  const onlyOneKey: DictKey = activeFilter === 'podcast' ? 'home.onlyOnePodcast' : activeFilter === 'video' ? 'home.onlyOne' : 'home.onlyOneAll';
-  const filterTabs: [LibraryFilter, DictKey, number][] = [['all', 'home.filterAll', allRecords.length], ['video', 'home.filterVideo', videoCount], ['podcast', 'home.filterPodcast', podcastCount]];
+  const { leadEntry, restEntries: shelfEntries } = useMemo(() => splitShelfLead(entries), [entries]);
+  const shelfHeading = shelfHeadingKey(activeFilter, !!leadEntry);
+  const onlyOneKey = onlyOneKeyFor(activeFilter);
+  const filterTabs: [LibraryFilter, DictKey, number][] = [
+    ['all', 'home.filterAll', counts.all],
+    ['video', 'home.filterVideo', counts.video],
+    ...(PodcastPicker || counts.podcast > 0 ? [['podcast', 'home.filterPodcast', counts.podcast] as [LibraryFilter, DictKey, number]] : []),
+    ['article', 'home.filterArticle', counts.article],
+  ];
   const filterSeg = showFilter ? (
     <Seg<LibraryFilter> size="sm" value={activeFilter} onChange={setFilter} options={filterTabs.map(([value, key, n]) => ({
       value, label: <span className="inline-flex items-center gap-1.5">{t(key)}<span className="text-mute tabular-nums">{n}</span></span>,
@@ -386,8 +385,9 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
           <p className="text-3xl font-semibold text-ink">{t('home.dropRelease')}</p>
         </div>
       )}
-      {adding && <AddVideo initialPath={adding.path} initialSrt={adding.srt ?? null} onClose={closeAdd} onPractice={rec => { if (filter === 'podcast') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
-      {pickingPodcast && PodcastPicker && <PodcastPicker onClose={closePodcast} onOpen={r => { setPickingPodcast(false); if (filter === 'video') setFilter('all'); onResume(r, lastMode(r)); }} />}
+      {adding && <AddVideo initialPath={adding.path} initialSrt={adding.srt ?? null} onClose={closeAdd} onPractice={rec => { if (filter === 'podcast' || filter === 'article') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
+      {addingArticle && <AddArticle onClose={closeArticle} onCreated={rec => { setAddingArticle(false); loadVideos(); if (filter !== 'all' && filter !== 'article') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
+      {pickingPodcast && PodcastPicker && <PodcastPicker onClose={closePodcast} onOpen={r => { setPickingPodcast(false); if (filter === 'video' || filter === 'article') setFilter('all'); onResume(r, lastMode(r)); }} />}
 
       {videos === null && loadFailed ? (
         <div className="pt-28 flex flex-col items-center text-center">
@@ -398,21 +398,27 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       ) : videos === null ? (
         <div className="pt-24 flex justify-center text-mute"><Loader2 className="animate-spin" size={20} /></div>
       ) : allEmpty ? (
-        <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
+        <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
       ) : (
         <>
-          <TodayBar lead={allRecords.find(v => !v.importJob && !finished(v))} mode={cardMode} onResume={v => onResume(v, lastMode(v))} right={filterSeg} />
-          {shown.length === 0 ? (
-            <HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : 'video'} onAddLocal={() => setAdding({ path: null })}
+          <TodayBar lead={allRecords.find(v => !v.importJob && !finished(v))} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={filterSeg} />
+          {entries.length === 0 ? (
+            <HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : 'video'}
+              onAddLocal={() => setAdding({ path: null })} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
               podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />
           ) : (
             <>
-              {lead && (() => {
-                const w = where(lead);
+              {leadEntry?.kind === 'book' ? (
+                <BookCard variant="lead" group={leadEntry} deleting={deletingId === leadEntry.bookId}
+                  onOpenChapter={openChapter} onOpenToc={openToc} onDeleteBook={handleDeleteBook} />
+              ) : leadEntry?.kind === 'series' ? (
+                <SeriesShelfCard variant="lead" group={leadEntry} whereOf={where} modeOf={cardMode} moreOf={more} onResume={ep => onResume(ep, lastMode(ep))} />
+              ) : leadEntry && (() => {
+                const lead = leadEntry.record, w = where(lead);
                 return (
                   <section className="relative">
                     <button type="button" onClick={() => onResume(lead, lastMode(lead))} className="block w-full" aria-label={t('home.continueMode', { mode: cardMode(lead) })}>
-                      <VideoCover path={lead.videoPath} audio={isAudioRecord(lead)} image={lead.podcast?.image} className="h-[min(52vh,440px)] rounded-[20px]" />
+                      <VideoCover path={lead.videoPath} audio={isAudioRecord(lead)} article={mediaKindOf(lead) === 'article'} image={lead.podcast?.image} className="h-[min(52vh,440px)] rounded-[20px]" />
                     </button>
                     <div className="absolute left-6 right-6 bottom-6 flex items-center gap-5 p-4 pl-5 bg-page rounded-2xl shadow-card">
                       <button type="button" onClick={() => onResume(lead, lastMode(lead))} title={t('home.continueMode', { mode: cardMode(lead) })} aria-label={t('home.continueMode', { mode: cardMode(lead) })}
@@ -434,18 +440,25 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
               })()}
               <div className="mt-7 mb-3.5 flex items-baseline justify-between gap-4 text-[13px] text-mute">
                 <span className="font-medium text-ink">{t(shelfHeading)}</span>
-                <WeekStats remembered={remembered} />
+                <WeekStats remembered={remembered} onOpenArchive={() => setArchiveOpen(true)} />
               </div>
-              {rest.length === 0 ? (
+              {shelfEntries.length === 0 ? (
                 <p className="py-2 text-sm text-mute">{t(onlyOneKey)}</p>
               ) : (
                 <ul className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-7">
-                  {rest.map(v => {
-                    const w = v.importJob ? null : where(v);
+                  {shelfEntries.map(entry => {
+                    if (entry.kind === 'book') {
+                      return <BookCard key={entry.bookId} variant="grid" group={entry} deleting={deletingId === entry.bookId}
+                        onOpenChapter={openChapter} onOpenToc={openToc} onDeleteBook={handleDeleteBook} />;
+                    }
+                    if (entry.kind === 'series') {
+                      return <SeriesShelfCard key={`series:${entry.id}`} group={entry} whereOf={where} modeOf={cardMode} moreOf={ep => more(ep)} onResume={ep => onResume(ep, lastMode(ep))} />;
+                    }
+                    const v = entry.record, w = v.importJob ? null : where(v);
                     return (
                       <li key={v.id} className="group relative min-w-0 focus-within:z-10 hover:z-10">
                         <button type="button" disabled={!!v.importJob} onClick={() => onResume(v, lastMode(v))} className="block w-full text-left disabled:cursor-default">
-                          <VideoCover path={v.videoPath} audio={isAudioRecord(v)} image={v.podcast?.image}>
+                          <VideoCover path={v.videoPath} audio={isAudioRecord(v)} article={mediaKindOf(v) === 'article'} image={v.podcast?.image}>
                             {v.importJob && !v.importJob.error && <span className="absolute inset-x-0 bottom-0 px-3 py-2 text-xs text-white bg-black/60">{jobLabel(v.importJob)}</span>}
                             {w && <span className="absolute left-2.5 right-2.5 bottom-2 h-[3px] rounded-full bg-white/50"><span className="block h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, w.pct))}%` }} /></span>}
                           </VideoCover>
@@ -463,6 +476,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
           )}
         </>
       )}
+      {tocBook && <BookTocModal group={tocBook} vocabPcts={vocabPcts} deleting={deletingId === tocBook.bookId} onSelect={openChapter} onDeleteBook={handleDeleteBook} onClose={closeToc} />}
+      {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
     </div>
   );
 };

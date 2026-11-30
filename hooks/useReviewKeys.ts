@@ -1,0 +1,70 @@
+// 复习浮层快捷键监听：独占当前轮按键，避免透传到底层页面。
+import { useEffect, useRef, type RefObject } from 'react';
+import type { Grade } from 'ts-fsrs';
+import { IS_WINDOWS } from '../utils/platform';
+import { getCombo, isDefault, loose, matches } from '../utils/shortcuts';
+import { maskShowing, togglePeek } from '../utils/subtitleMask';
+
+export interface ReviewKeyBindings {
+  rootRef: RefObject<HTMLDivElement | null>;
+  blankEmptyRef: RefObject<boolean>;
+  quit: () => void;
+  done: boolean;
+  defOpen: boolean;
+  closeDef: () => void;
+  front0: boolean;
+  grading: boolean;
+  suggest?: Grade;
+  grade: (g: Grade) => void;
+  turn: () => void;
+  playCard: () => void;
+  toggleLoop: () => void;
+  master: () => void;
+  canMaster: boolean;
+  fastPass: () => void;
+  remove: () => void;
+  canRemove: boolean;
+  isWord: boolean;
+  playWord: () => void;
+  maskId: string | null | undefined;
+}
+
+// Own keys only: Esc closes the definition, else quits; Space turns a word card; 1–4 grade,
+// Enter takes the suggested grade; nothing reaches the page underneath.
+export function useReviewKeys(bindings: ReviewKeyBindings) {
+  const keys = useRef(bindings);
+  keys.current = bindings;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return; // Esc / Enter inside a Japanese input method
+      const k = keys.current;
+      const inside = k.rootRef.current?.contains(e.target as Node);
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      // While typing in a sentence card's blank only ⌘ keys and Esc count here.
+      const on = (id: string) => matches(e, id) && !(typing && !getCombo(id).mod && e.code !== 'Escape');
+      if (on('review.close') || (loose(e, 'review.close', typing ? 'reviewBlank' : 'reviewOut') && e.code === 'Escape')) {
+        e.preventDefault(); e.stopPropagation();
+        if (k.defOpen) k.closeDef(); else k.quit();
+        return;
+      }
+      if (!k.done && !k.defOpen && on('review.loop')) { e.preventDefault(); e.stopPropagation(); k.toggleLoop(); return; }
+      if (!k.done && !k.defOpen && maskShowing(k.maskId) && on('review.mask')) { e.preventDefault(); e.stopPropagation(); togglePeek(); return; }
+      if (!typing && !k.done && !k.defOpen) {
+        const hit = (run: () => void) => { e.preventDefault(); e.stopPropagation(); run(); };
+        if (k.front0 && on('review.flip')) return hit(k.turn);
+        if (!k.isWord && !k.grading && k.canMaster && k.blankEmptyRef.current && !e.repeat && on('blank.reveal')) return hit(k.fastPass);
+        // ⌘⌫ (Ctrl+Backspace on Windows) by default; inside a blank it stays an editing key.
+        if (k.canRemove && on('review.remove') && (!isDefault('review.remove') || (IS_WINDOWS ? e.ctrlKey : e.metaKey))) return hit(k.remove);
+        const g = ([1, 2, 3, 4] as Grade[]).find(n => on(`review.g${n}`));
+        if (k.grading && g) return hit(() => k.grade(g));
+        if (k.grading && on('review.master') && k.canMaster) return hit(k.master);
+        if (k.grading && on('review.suggest') && k.suggest) return hit(() => k.grade(k.suggest!));
+        if (k.grading && on('review.replay')) return hit(() => k.playCard());
+        if (k.grading && k.isWord && on('review.playWord')) return hit(k.playWord); // a sentence card's ⌘K stays the blank's
+      }
+      if (!inside) e.stopPropagation();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+}

@@ -4,7 +4,9 @@ import type { Subtitle, VideoRecord } from '../types';
 import type { Mark } from './ReaderLine';
 import { useT } from '../utils/i18n';
 import { canCloze } from '../utils/aiDrills';
-import { addWordIfNew, getAllCards, wordCardId } from '../utils/review';
+import { getAllCards, wordCardId } from '../utils/review';
+import { saveWordGuarded } from '../utils/storyStudio';
+import { inferVideoLang } from '../utils/vocabBrain';
 import { keywordLines } from '../utils/keywordPrep';
 import { phrasesOn, preparePhrases, readPhrases, type Phrase } from '../utils/phrasePrep';
 import { getWatchPrefs, saveWatchPrefs } from '../utils/storage';
@@ -82,6 +84,7 @@ export const PhraseCard: React.FC<{
   const [kept, setKept] = useState<Set<string> | 'error' | null>(null); // word card ids already there; unreadable ≠ none
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [alreadyHint, setAlreadyHint] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -119,6 +122,7 @@ export const PhraseCard: React.FC<{
     const p = open === g ? g.places[(nth + 1) % g.places.length] : g.places[0];
     setActive(p);
     setFailed(false);
+    setAlreadyHint(false);
     onJump(p.sub);
   };
   const idOf = (p: Place) => wordCardId(record.id, p.sub.startTime, p.text);
@@ -128,9 +132,16 @@ export const PhraseCard: React.FC<{
     const p = active, id = idOf(p);
     setBusy(true);
     setFailed(false);
+    setAlreadyHint(false);
     const definition = `<b>${esc(p.base)}</b><br/>${esc(p.meaning)}${p.note ? `<br/>${esc(p.note)}` : ''}`;
-    addWordIfNew({ videoId: record.id, videoName: record.videoFileName, text: p.sub.text, start: p.sub.startTime, end: p.sub.endTime }, p.text, definition)
-      .then(() => setKept(s => (s instanceof Set ? new Set(s).add(id) : s)), () => setFailed(true))
+    saveWordGuarded({
+      ref: { videoId: record.id, videoName: record.videoFileName, text: p.sub.text, start: p.sub.startTime, end: p.sub.endTime },
+      word: p.text, definition, generated: record.generated, lang: inferVideoLang(record), ifNewOnly: true,
+    })
+      .then(res => {
+        if (res === 'already_exists') setAlreadyHint(true);
+        setKept(s => (s instanceof Set ? new Set(s).add(id) : s));
+      }, () => setFailed(true))
       .finally(() => setBusy(false));
   };
 
@@ -163,6 +174,7 @@ export const PhraseCard: React.FC<{
                         {active.note && <div className="text-mute">{active.note}</div>}
                         {open.places.length > 1 && <div className="mt-1 text-xs text-mute">{t('phrases.nth', { n: nth + 1, total: open.places.length })}</div>}
                         {failed && <div className="mt-1 text-xs text-mute">{t('keywords.addFail')}</div>}
+                        {alreadyHint && <div className="mt-1 text-xs text-mute" role="status">{t('story.alreadyInDeck')}</div>}
                         {kept === 'error' && <div className="mt-1 text-xs text-mute">{t('keywords.cardsUnreadable')}</div>}
                       </div>
                       <button type="button" onClick={e => { if (e.detail) e.currentTarget.blur(); keep(); }} disabled={kept === null || kept === 'error' || has || busy}

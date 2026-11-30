@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Check, PenLine, Plus, Star } from 'lucide-react';
-import { Subtitle } from '../types';
+import { Check, MessageSquare, PenLine, Plus, Star } from 'lucide-react';
+import type { Subtitle, VideoRecord } from '../types';
+import type { DictLang } from '../utils/dictionary';
 import { Btn, Card } from './ui';
 import { useT } from '../utils/i18n';
-import { formatTimeCode } from '../utils/storage';
+import { formatTimeCode, getSpeakOutput } from '../utils/storage';
+import SpeakOutputModal from './SpeakOutputModal';
 
 export type Looked = { word: string; line: Subtitle };
 
@@ -20,6 +22,8 @@ export interface KeepWords {
 // closes it — never counts as leaving, dictating or keeping.
 const WatchSummary: React.FC<{
   title: string;
+  record?: VideoRecord;
+  lang?: DictLang | null;
   savedEmpty: string;
   saved: Subtitle[];
   looked: Looked[];
@@ -36,8 +40,10 @@ const WatchSummary: React.FC<{
   onJump: (line: Subtitle) => void;
   onWord: (w: Looked) => void;
   onDrill: (lines: Subtitle[]) => void;
-}> = ({ title, savedEmpty, saved, looked, words, actions, top, savedHead, tick = 0, pickAll, missed = [], busy, onKeep, onClose, onJump, onWord, onDrill }) => {
+}> = ({ title, record, lang, savedEmpty, saved, looked, words, actions, top, savedHead, tick = 0, pickAll, missed = [], busy, onKeep, onClose, onJump, onWord, onDrill }) => {
   const t = useT();
+  const speakOn = getSpeakOutput();
+  const [speakOpen, setSpeakOpen] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(() => new Set([...missed.filter(m => m.on).map(m => m.line.id), ...saved.slice(0, pickAll ? saved.length : tick).map(s => s.id)]));
   const toggle = (id: number) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const all = [...missed.map(m => m.line), ...saved];
@@ -103,6 +109,11 @@ const WatchSummary: React.FC<{
           )}
         </div>
         <div className="px-6 pt-4 pb-6 flex flex-wrap items-center justify-end gap-2.5">
+          {speakOn && (
+            <Btn onClick={() => setSpeakOpen(true)}>
+              <MessageSquare size={15} /> {t('speak.btn')}
+            </Btn>
+          )}
           {actions}
           {onKeep && <Btn disabled={busy} onClick={() => onKeep(chosen)}>{t(chosen.length ? 'listen.keepEnd' : 'listen.end')}</Btn>}
           {!(pickAll && all.length === 0) && <Btn tone="accent" disabled={chosen.length === 0 || busy} onClick={() => onDrill(chosen)} autoFocus title={chosen.length ? undefined : t('watch.pickHint')}>
@@ -110,6 +121,16 @@ const WatchSummary: React.FC<{
           </Btn>}
         </div>
       </Card>
+      {speakOn && speakOpen && (
+        <SpeakOutputModal
+          title={title}
+          record={record}
+          lang={lang}
+          looked={looked}
+          lines={all}
+          onClose={() => setSpeakOpen(false)}
+        />
+      )}
     </div>
   );
 };

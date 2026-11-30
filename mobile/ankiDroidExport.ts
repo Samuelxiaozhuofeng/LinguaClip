@@ -16,8 +16,9 @@ import { cardLangs, type DeckLang, type LangSource } from '../utils/deckLang';
 import { clipPath, cutClip, pathExists } from '../utils/desktop';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { furigana, readingOf, type Ruby } from '../utils/japanese';
+import { cardHasAudio, type MediaRecordLike } from '../utils/mediaKind';
 import type { Word } from '../utils/resegment';
-import { getAllCards, getCard, hasAudio, markAnkiSent, type ReviewCard } from '../utils/review';
+import { getAllCards, getCard, markAnkiSent, type ReviewCard } from '../utils/review';
 import { formatTimeCode, getAudioPaddingConfig, getWordFront } from '../utils/storage';
 import { locateWord } from '../utils/wordAudio';
 import { loadWords } from '../utils/wordTimes';
@@ -217,7 +218,8 @@ export async function exportToAnkiDroid(
   };
 
   try {
-    const records: LangSource[] = await readVideos().catch(e => { console.error(e); return []; });
+    const records = (await readVideos().catch(e => { console.error(e); return []; })) as (LangSource & Partial<MediaRecordLike>)[];
+    const recById = new Map(records.map(r => [r.id, r]));
     const all = await readAllCards().catch(e => { console.error(e); return cards; });
     const langs = cardLangs(all, records);
 
@@ -241,7 +243,7 @@ export async function exportToAnkiDroid(
       }
 
       // 2. Otherwise cut a temporary anki_<batch>_<key> clip from the source audio.
-      if (!audioPath && hasAudio(c)) {
+      if (!audioPath && cardHasAudio(c, recById.get(c.videoId))) {
         const src = await locateSource(c).catch(() => null);
         if (src) {
           srcForWord = src;

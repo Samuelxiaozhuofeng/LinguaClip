@@ -1,16 +1,30 @@
 import { useSyncExternalStore } from 'react';
 import type { DictEntry, DictLang } from './dictionary';
-import { dictCheck, dictDownload, dictImport, dictList, dictLookup, dictMove, dictRemove, dictUpdate, onDictProgress, pickDictZip, type LocalDict } from './desktop';
+import {
+  dictCheck, dictDownload, dictImport, dictList, dictLookup, dictMove, dictRemove, dictUpdate,
+  onDictProgress, pickDictZip, type DictMetaItem, type LocalDict,
+} from './desktop';
+import {
+  attachMetaToEntries, collectDictMeta, dictLabel, isInstalled as isInstalledRec,
+  RECOMMENDED, recommendedFor, type AggregatedMetaBucket, type DictEntryMeta,
+  type DictEntryWithMeta, type Recommended,
+} from './dictRecommend';
 import { downloadJa, jaLemma, loadJa } from './japanese';
+import { cacheYomitanLemma } from './lemmatize';
 import { candidates, lemmasToFollow, toEntries, type Hits, type Row } from './yomitanContent';
 import { dialog } from '../components/Dialog';
 import { t } from './i18n';
 
 // Local dictionaries (docs/yomitan.md): the list the settings page shows and the
-// lookups use (one copy, here), import / download jobs, and the lookup itself.
+// lookups use (one copy, here), import / download jobs, and the lookup itself
+// (aggregating pure-meta freq/pitch dicts alongside definition dicts).
 // The files and their settings live on the Rust side (src-tauri/src/dicts.rs).
 
-export type { LocalDict };
+export type { LocalDict, Recommended, DictEntryMeta, DictEntryWithMeta };
+export { dictLabel, RECOMMENDED, recommendedFor };
+
+type HitsWithMeta = Hits & { meta?: DictMetaItem[] };
+
 export type LocalState = {
   list: LocalDict[];
   job: { stage: 'download' | 'import'; pct: number; title: string } | null;
@@ -36,33 +50,7 @@ export const localDictsReady = () => loaded ?? loadLocalDicts();
 
 export const usable = (d: LocalDict) => d.enabled && !d.broken && !d.needsReimport && !!d.lang;
 export const localDictsFor = (lang: DictLang) => state.list.filter(d => usable(d) && d.lang === lang);
-// "JMdict [2026-09-29]" → "JMdict", as the popup's source label (only a
-// release date goes, as in dicts_import.rs base_title).
-export const dictLabel = (title: string) => title.replace(/\s*\[\d{4}-\d{2}-\d{2}\]\s*$/, '');
-
-// --- Recommended dictionaries: one tap downloads and imports ---
-
-export interface Recommended { lang: DictLang; title: string; gloss: 'zh' | 'en'; mb: number; urls: string[] }
-// wty is on Hugging Face (blocked in mainland China → hf-mirror.com, same path).
-const wty = (src: DictLang, tgt: 'zh' | 'en', mb: number): Recommended => {
-  const path = `datasets/daxida/wty-release/resolve/main/latest/dict/${src}/${tgt}/wty-${src}-${tgt}.zip`;
-  return { lang: src, title: `wty-${src}-${tgt}`, gloss: tgt, mb, urls: [`https://huggingface.co/${path}`, `https://hf-mirror.com/${path}`] };
-};
-const RECOMMENDED: Recommended[] = [
-  { lang: 'ja', title: 'Jitendex.org', gloss: 'en', mb: 38, urls: ['https://github.com/stephenmk/stephenmk.github.io/releases/latest/download/jitendex-yomitan.zip'] },
-  wty('ja', 'zh', 7),
-  wty('es', 'zh', 3), wty('es', 'en', 22),
-  wty('fr', 'zh', 3), wty('fr', 'en', 11),
-  wty('de', 'zh', 6), wty('de', 'en', 17),
-  wty('en', 'zh', 5), wty('en', 'en', 108),
-];
-// An English interface lists English definitions only; a Chinese one lists both
-// (user's call, 2026-09-30), Chinese first.
-export const recommendedFor = (ui: 'zh' | 'en', lang: DictLang) =>
-  RECOMMENDED.filter(r => r.lang === lang && (ui === 'zh' || r.gloss === 'en')).sort((a, b) => (a.gloss === 'zh' ? -1 : 0) - (b.gloss === 'zh' ? -1 : 0));
-// Downloaded from here, or the same book imported by hand (its name, dated or not).
-export const isInstalled = (r: Recommended, list = state.list) =>
-  list.some(d => d.downloadUrl === r.urls[0] || (!d.broken && dictLabel(d.title) === r.title));
+export const isInstalled = (r: Recommended, list = state.list) => isInstalledRec(r, list);
 
 // --- Jobs (one at a time on the Rust side; a second one gets "busy") ---
 
@@ -126,45 +114,84 @@ export async function removeDict(d: LocalDict): Promise<void> {
 // --- Lookup ---
 
 // Entries for a clicked word from this language's local dictionaries, in their
-// order; null = none of them has it. A form (llegué) shows its lemma's entry
-// with how it is formed underneath.
+// order; null = none of them has definition rows. Pure-meta dicts (JPDB/BCCWJ/pitch)
+// are aggregated by headword onto matching definition entries.
 export async function lookupLocal(word: string, lang: DictLang): Promise<DictEntry[] | null> {
   await localDictsReady();
   const dicts = localDictsFor(lang);
   if (!dicts.length) return null;
   const ids = dicts.map(d => d.id);
+  const nameById = new Map(dicts.map(d => [d.id, dictLabel(d.title)]));
   const [first, second] = candidates(word, lang, lang === 'ja' ? jaLemma(word) : undefined);
   let keys = first;
-  let hits = await dictLookup<Hits>(ids, keys);
-  if (!hits.length && second.length) {
-    hits = await dictLookup<Hits>(ids, second);
-    // Japanese: only the longest shortening that is a word.
-    const best = lang === 'ja' ? second.find(c => hits.some(h => h.rows.some(r => r[0] === c || r[1] === c))) : undefined;
-    keys = best ? [best] : second;
-    if (best) hits = hits.map(h => ({ ...h, rows: h.rows.filter(r => r[0] === best || r[1] === best) })).filter(h => h.rows.length);
+  let hits = await dictLookup<HitsWithMeta>(ids, keys);
+  const hasDefRows = (list: HitsWithMeta[]) => list.some(h => Array.isArray(h.rows) && h.rows.length > 0);
+  if (!hasDefRows(hits) && second.length) {
+    const secondHits = await dictLookup<HitsWithMeta>(ids, second);
+    if (hasDefRows(secondHits)) {
+      hits = secondHits;
+      // Japanese: only the longest shortening that is a word.
+      const best = lang === 'ja' ? second.find(c => hits.some(h => h.rows.some(r => r[0] === c || r[1] === c))) : undefined;
+      keys = best ? [best] : second;
+      if (best) {
+        hits = hits
+          .map(h => ({ ...h, rows: h.rows.filter(r => r[0] === best || r[1] === best) }))
+          .filter(h => h.rows.length > 0 || (h.meta && h.meta.length > 0));
+      }
+    }
   }
-  if (!hits.length) return null;
+  if (!hasDefRows(hits)) return null;
 
   const lemmas = new Map<string, { lemma: string; note: string }[]>();
-  for (const h of hits) lemmas.set(h.id, lemmasToFollow(h.rows, word));
+  for (const h of hits) {
+    const list = lemmasToFollow(h.rows, word);
+    lemmas.set(h.id, list);
+    if (list[0]) cacheYomitanLemma(lang, word, list[0].lemma);
+  }
   const wanted = [...new Set([...lemmas.values()].flat().map(l => l.lemma))];
-  const lemmaHits = wanted.length ? await dictLookup<Hits>(ids, wanted) : [];
+  const lemmaHits = wanted.length ? await dictLookup<HitsWithMeta>(ids, wanted) : [];
+
+  const metaByKey = new Map<string, AggregatedMetaBucket>();
+  for (const h of [...hits, ...lemmaHits]) {
+    collectDictMeta(nameById.get(h.id) ?? h.id, h.meta, metaByKey);
+  }
 
   // Nearer candidates first (as clicked > lowercase > …), then the dictionary's
   // own score (JMdict ranks common words higher), then file order.
   const rank = (r: Row) => { const i = keys.findIndex(k => k === r[0] || k === r[1]); return i < 0 ? keys.length : i; };
   const out: DictEntry[] = [];
   for (const d of dicts) {
-    const name = dictLabel(d.title);
+    const name = nameById.get(d.id) ?? dictLabel(d.title);
     const own = hits.find(h => h.id === d.id);
-    if (own) {
+    if (own && own.rows.length > 0) {
       const rows = own.rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || (b.r[4] ?? 0) - (a.r[4] ?? 0) || a.i - b.i).map(x => x.r);
       out.push(...toEntries(rows, own.tags, name));
     }
     const lh = lemmaHits.find(h => h.id === d.id);
     for (const l of lemmas.get(d.id) ?? []) {
-      if (lh) out.push(...toEntries(lh.rows.filter(r => r[0] === l.lemma), lh.tags, name, l.note));
+      if (lh && lh.rows.length > 0) out.push(...toEntries(lh.rows.filter(r => r[0] === l.lemma), lh.tags, name, l.note));
     }
   }
-  return out.length ? out : null;
+  if (!out.length) return null;
+  return attachMetaToEntries(out, metaByKey);
+}
+
+/** Enrich online dictionary entries with freq/pitch badges from installed local pure-meta packs. */
+export async function attachLocalMeta(entries: DictEntry[], lang: DictLang): Promise<DictEntry[]> {
+  if (!entries.length) return entries;
+  try {
+    await localDictsReady();
+    const dicts = localDictsFor(lang);
+    if (!dicts.length) return entries;
+    const ids = dicts.map(d => d.id);
+    const nameById = new Map(dicts.map(d => [d.id, dictLabel(d.title)]));
+    const keys = [...new Set(entries.flatMap(e => [e.word, e.word.toLowerCase(), ...(e.reading ? [e.reading] : [])]).filter(Boolean))].slice(0, 50);
+    if (!keys.length) return entries;
+    const hits = await dictLookup<HitsWithMeta>(ids, keys);
+    const metaByKey = new Map<string, AggregatedMetaBucket>();
+    for (const h of hits) collectDictMeta(nameById.get(h.id) ?? h.id, h.meta, metaByKey);
+    return attachMetaToEntries(entries, metaByKey);
+  } catch {
+    return entries;
+  }
 }

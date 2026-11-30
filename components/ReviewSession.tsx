@@ -1,21 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PracticeMode } from '../types';
+import { PracticeMode, type VideoRecord } from '../types';
 import { clipOf, useClip } from '../hooks/useClip';
 import { Rating, type Grade } from 'ts-fsrs';
-import { Deck, ReviewCard, recordOutcome, repointVideo, getAllCards, dueQueue, addWord, gradeOf, previewDue, schedule, setMastered, removeCard, restoreCard, type Removed } from '../utils/review';
+import { Deck, ReviewCard, recordOutcome, repointVideo, getAllCards, dueQueue, gradeOf, previewDue, schedule, setMastered, removeCard, restoreCard, type Removed } from '../utils/review';
+import { saveWordGuarded } from '../utils/storyStudio';
+import { cardHasAudio } from '../utils/mediaKind';
 import { patchVideoRecord } from '../utils/videoStorage';
 import { deferCard } from '../utils/reviewDefer';
 import { getWordFront, getMasteredBtn, getWordVoice } from '../utils/storage';
 import { wordVoiceUrl } from '../utils/wordVoice';
 import { videoSrcFromPath, pickVideoPath } from '../utils/desktop';
 import { findSource, holdClips, fillClips, type Source } from '../utils/clips';
-import { Check, Play, Repeat, RotateCcw, Trash2, X } from 'lucide-react';
-import { Btn } from './ui';
-import { IS_WINDOWS } from '../utils/platform';
 import DictationLine from './DictationLine';
 import DefinitionPanel from './DefinitionPanel';
-import { WordFace, GradeBar } from './WordReview';
-import { isDefault, loose, matches, formatCombo, getCombo, keyLabel } from '../utils/shortcuts';
+import { WordFace } from './WordReview';
 import { useLoop, getLoop, setLoopOn, loopMore, holdPageLoop, LOOP_GAP_MS } from '../utils/loop';
 import { useLookup, aroundOf } from '../hooks/useLookup';
 import { getVideoFromDB } from '../utils/fileSystemAccess';
@@ -23,16 +21,18 @@ import { parseSRT } from '../utils/srtParser';
 import { detectLang } from '../utils/dictionary';
 import type { DeckLang } from '../utils/deckLang';
 import { useT } from '../utils/i18n';
-
-type Held = Removed & { release: () => void };
 import { countLine, usePracticeClock } from '../utils/today';
 import { hasKana, jaReady, useJaVersion } from '../utils/japanese';
 import { settleSplits } from '../utils/jaSegments';
 import { loadWords, playSpan, useTimedWords } from '../utils/wordTimes';
 import { locateWord, type WordSpot } from '../utils/wordAudio';
 import SubtitleMask from './SubtitleMask';
-import { maskShowing, setPeek, togglePeek } from '../utils/subtitleMask';
+import { setPeek } from '../utils/subtitleMask';
 import { registerSyncBusyScope } from './SyncHost';
+import { useReviewKeys } from '../hooks/useReviewKeys';
+import { ReviewDone, ReviewFooter, ReviewHeader, ReviewMissing, ReviewProgress, ReviewUndoToast, SilentLineFace } from './ReviewStates';
+
+type Held = Removed & { release: () => void };
 
 // A review round: one card at a time over the whole window (clip on top, a white
 // sheet below, like the practice page). A sentence card is dictated, a word card is
@@ -78,7 +78,6 @@ const ReviewSession: React.FC<{
   const shotRef = useRef<HTMLImageElement>(null);
   const blankEmptyRef = useRef(true);
 
-  usePracticeClock();
   useEffect(() => registerSyncBusyScope(), []);
   const card = queue[idx] as ReviewCard | undefined;
   const done = idx >= queue.length;
@@ -111,23 +110,41 @@ const ReviewSession: React.FC<{
     const l = card && langOf ? langOf(card) : undefined;
     return l ? (l === 'other' ? null : l) : detectLang(queue.map(c => c.text));
   }, [queue, card, langOf]);
-  // The lines around the card's line, for the AI's cultural meaning: from its video's subtitles (none once the video is deleted).
+  usePracticeClock('review', dictLang);
+  // The source record (for cardHasAudio silent recall detection) and surrounding lines for AI context.
   const [around, setAround] = useState('');
+  const [cardRec, setCardRec] = useState<{ id: string; rec: VideoRecord | null } | null>(null);
   useEffect(() => {
     let live = true;
     setAround('');
-    if (card?.videoId) getVideoFromDB(card.videoId).then(r => {
-      const lines = r ? [...parseSRT(r.subtitleText)].sort((a, b) => a.startTime - b.startTime) : [];
-      if (live) setAround(aroundOf(lines, lines.findIndex(l => Math.abs(l.startTime - card.start) < 0.01)));
-    }).catch(() => {});
+    if (!card) return;
+    if (!card.videoId) {
+      setCardRec({ id: card.id, rec: null });
+      return;
+    }
+    getVideoFromDB(card.videoId).then(r => {
+      if (!live) return;
+      const rec = (r as VideoRecord | null) ?? null;
+      setCardRec({ id: card.id, rec });
+      const lines = rec ? [...parseSRT(rec.subtitleText)].sort((a, b) => a.startTime - b.startTime) : [];
+      setAround(aroundOf(lines, lines.findIndex(l => Math.abs(l.startTime - card.start) < 0.01)));
+    }).catch(() => { if (live) setCardRec({ id: card.id, rec: null }); });
     return () => { live = false; };
   }, [card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const recReady = !!card && cardRec?.id === card.id;
+  const expectAudio = recReady ? cardHasAudio(card!, cardRec.rec) : undefined;
+  const silent = expectAudio === false;
   const { def, lookup, explain, closeDef } = useLookup(dictLang, card?.text ?? '', around);
   useEffect(closeDef, [card]); // eslint-disable-line react-hooks/exhaustive-deps
   const keepWord = (word: string, definition: string, example: string, ai: string) => {
     if (!card) return;
     const videoPath = relinked.current.get(card.videoId) ?? card.videoPath;
-    addWord({ videoId: card.videoId, videoName: card.videoName, videoPath, text: card.text, start: card.start, end: card.end }, word, definition, example, ai).catch(console.error);
+    return saveWordGuarded({
+      ref: { videoId: card.videoId, videoName: card.videoName, videoPath, text: card.text, start: card.start, end: card.end },
+      word, definition, example, ai,
+      generated: cardRec?.rec?.generated,
+      lang: dictLang,
+    }).catch(e => { console.error(e); return 'saved' as const; });
   };
 
   // Line loop (docs/loop.md): a sentence card being typed replays after each play, until
@@ -136,7 +153,7 @@ const ReviewSession: React.FC<{
   const plays = useRef(0);
   const loopTimer = useRef(0);
   const loopable = useRef(false);
-  loopable.current = !!card && !isWord && mode === PracticeMode.INPUT;
+  loopable.current = !!card && !isWord && !silent && mode === PracticeMode.INPUT;
   const clearLoop = () => { window.clearTimeout(loopTimer.current); loopTimer.current = 0; };
   useEffect(() => { plays.current = 0; clearLoop(); }, [card, mode]);
   useEffect(() => { const release = holdPageLoop(); return () => { release(); clearLoop(); }; }, []);
@@ -167,13 +184,6 @@ const ReviewSession: React.FC<{
     setLoopOn(on);
     if (on && loopable.current && clip.ref.current?.paused) playCard();
   };
-  const loopBtn = (
-    <Btn square flat onClick={toggleLoop} aria-pressed={loop.on} title={`${t(loop.on ? 'transport.loopOn' : 'transport.loopOff')} (${formatCombo(getCombo('review.loop'))})`}
-      className={`relative ${loop.on ? '!text-accent' : '!text-ink'}`}>
-      <Repeat size={18} />
-      {loop.on && loop.times > 0 && <span className="absolute right-0.5 bottom-0.5 text-[10px] font-semibold leading-none">{loop.times}</span>}
-    </Btn>
-  );
 
   const timedWords = useTimedWords(card?.videoId, card?.start ?? 0, card?.end ?? 0);
   // A word card's word alone (docs/word-audio.md): where it is, worked out per card.
@@ -210,16 +220,20 @@ const ReviewSession: React.FC<{
   useEffect(() => { window.clearTimeout(unmountTimer.current); return () => { unmountTimer.current = window.setTimeout(() => leaving.current()); }; }, []);
   const next = () => { clip.stop(); blankEmptyRef.current = true; setMode(PracticeMode.INPUT); setTurned(false); setSuggest(undefined); setAt(0); setIdx(i => i + 1); };
 
-  // Find this card's file, then play it once.
+  // Find this card's file when it expects audio; silent cards skip file lookup completely.
   useEffect(() => {
-    if (!card) return;
+    if (!card || expectAudio === undefined) return;
+    if (!expectAudio) {
+      setFound({ id: card.id, source: null });
+      return;
+    }
     let cancelled = false;
     const override = relinked.current.get(card.videoId);
     findSource(card, override).then(src => { if (!cancelled) setFound({ id: card.id, source: src }); }, () => { if (!cancelled) setFound({ id: card.id, source: null }); });
     return () => { cancelled = true; };
-  }, [card]);
+  }, [card, expectAudio]);
   // A word card stays silent until it is turned: the sound would give the answer away.
-  useEffect(() => { if (path && !isWord) playCard(); }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (path && !isWord && !silent) playCard(); }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Round over: anything still due in this deck? Waits for the grades to land first.
   useEffect(() => {
@@ -234,12 +248,15 @@ const ReviewSession: React.FC<{
     return () => { cancelled = true; };
   }, [done, queue, restored, deck]);
 
-  const grading = !!card && !!path && splitsReady && !done && (isWord ? turned : mode === PracticeMode.FEEDBACK);
+  const missing = !done && expectAudio === true && source === null;
+  const ready = !!card && splitsReady && !done && (silent || !!path);
+  const flipCard = isWord || silent;
+  const grading = ready && (flipCard ? turned : mode === PracticeMode.FEEDBACK);
   useEffect(() => { if (grading) setAt(Date.now()); }, [grading, card]);
   // A card the scheduler can't read still gets its buttons, just without the days.
   const due = useMemo(() => { try { return card && at ? previewDue(card, at) : null; } catch (e) { console.error(e); return null; } }, [card, at]);
 
-  const turn = () => { setTurned(true); playCard(); };
+  const turn = () => { setTurned(true); if (source) playCard(); };
   const complete = () => { if (mode === PracticeMode.INPUT) setMode(PracticeMode.FEEDBACK); };
   const replay = (_auto?: boolean, fromRatio?: number, toRatio?: number) => playCard(undefined, fromRatio, toRatio);
 
@@ -298,7 +315,7 @@ const ReviewSession: React.FC<{
   }, [undo]);
   const canMaster = masteredBtn && !isWord;
   const fastPass = () => {
-    if (!card || !path || !splitsReady || isWord || grading || !canMaster) return;
+    if (!card || silent || !path || !splitsReady || isWord || grading || !canMaster) return;
     clearLoop(); setMode(PracticeMode.FEEDBACK); setAt(Date.now()); setSuggest(Rating.Good);
   };
 
@@ -330,166 +347,94 @@ const ReviewSession: React.FC<{
   // Own keys only: Esc closes the definition, else quits; Space turns a word card; 1–4 grade,
   // Enter takes the suggested grade; nothing reaches the page underneath.
   const defOpen = def.word !== null;
-  const front0 = isWord && !turned && !!path && splitsReady && !done;
+  const front0 = flipCard && !turned && ready;
   const canRemove = !!card && !done;
-  const maskId = done || path === null || front0 ? null : card?.videoId; // the mask shows on this card's picture (docs/subtitle-mask.md)
+  const maskId = done || silent || missing || front0 ? null : card?.videoId; // the mask shows on this card's picture (docs/subtitle-mask.md)
   useEffect(() => setPeek(false), [card?.id, idx]); // lifted for one card only (idx: "Again" on the last card re-queues the same id)
-  const keys = useRef({ quit, done, defOpen, closeDef, front0, grading, suggest, grade, turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, playWord, maskId });
-  keys.current = { quit, done, defOpen, closeDef, front0, grading, suggest, grade, turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, playWord, maskId };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return; // Esc / Enter inside a Japanese input method
-      const inside = rootRef.current?.contains(e.target as Node);
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      const k = keys.current;
-      // While typing in a sentence card's blank only ⌘ keys and Esc count here.
-      const on = (id: string) => matches(e, id) && !(typing && !getCombo(id).mod && e.code !== 'Escape');
-      if (on('review.close') || (loose(e, 'review.close', typing ? 'reviewBlank' : 'reviewOut') && e.code === 'Escape')) { e.preventDefault(); e.stopPropagation(); if (k.defOpen) k.closeDef(); else k.quit(); return; }
-      if (!k.done && !k.defOpen && on('review.loop')) { e.preventDefault(); e.stopPropagation(); k.toggleLoop(); return; }
-      if (!k.done && !k.defOpen && maskShowing(k.maskId) && on('review.mask')) { e.preventDefault(); e.stopPropagation(); togglePeek(); return; }
-      if (!typing && !k.done && !k.defOpen) {
-        const hit = (run: () => void) => { e.preventDefault(); e.stopPropagation(); run(); };
-        if (k.front0 && on('review.flip')) return hit(k.turn);
-        if (!k.isWord && !k.grading && k.canMaster && blankEmptyRef.current && !e.repeat && on('blank.reveal')) return hit(k.fastPass);
-        // ⌘⌫ (Ctrl+Backspace on Windows) by default; inside a blank it stays an editing key.
-        if (k.canRemove && on('review.remove') && (!isDefault('review.remove') || (IS_WINDOWS ? e.ctrlKey : e.metaKey))) return hit(k.remove);
-        const g = ([1, 2, 3, 4] as Grade[]).find(n => on(`review.g${n}`));
-        if (k.grading && g) return hit(() => k.grade(g));
-        if (k.grading && on('review.master') && k.canMaster) return hit(k.master);
-        if (k.grading && on('review.suggest') && k.suggest) return hit(() => k.grade(k.suggest!));
-        if (k.grading && on('review.replay')) return hit(() => k.playCard());
-        if (k.grading && k.isWord && on('review.playWord')) return hit(k.playWord); // a sentence card's ⌘K stays the blank's
-      }
-      if (!inside) e.stopPropagation();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useReviewKeys({
+    rootRef, blankEmptyRef, quit, done, defOpen, closeDef, front0, grading, suggest, grade,
+    turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, playWord, maskId,
+  });
 
-  const hidden = done || path === null || front0;
+  const hidden = done || silent || missing || front0;
 
   return (
-    <div ref={rootRef} onKeyDown={e => e.stopPropagation()} className="fixed inset-0 z-50 bg-black flex flex-col fade-in">
-      {/* Same room as practice: the clip on top, a white sheet from below. */}
-      <div className="relative min-h-0 flex items-center justify-center" style={{ flex: isWord && turned ? '45 1 0' : '60 1 0' }}>
-        {clip.video(`block w-full h-full object-contain ${hidden ? 'invisible' : ''}`)}
-        {/* A sound-only clip: its still stands in for the picture. */}
-        {!hidden && source?.image && <img ref={shotRef} src={videoSrcFromPath(source.image)} alt="" className="absolute inset-0 w-full h-full object-contain" />}
-        {!hidden && card && <SubtitleMask videoId={card.videoId} media={source?.image ? shotRef : clip.ref} edit={false} />}
-        {front0 && <p className="absolute text-[13px] text-mute">{t('review.hidden')}</p>}
-        <header className={`absolute inset-x-0 top-0 h-16 ${IS_WINDOWS ? 'pl-4' : 'pl-24'} pr-4 lg:pr-6 flex items-center justify-between gap-3 text-[13px]`} data-tauri-drag-region="deep">
-          <button type="button" onClick={quit} className="press h-[42px] pl-3.5 pr-4 rounded-full bg-page border border-line text-ink flex items-center gap-1.5"><X size={15} /> {t('session.quit')}</button>
-          {!done && (
-            <div className="flex items-center gap-2">
-              {canRemove && (
-                <button type="button" onClick={e => { e.currentTarget.blur(); remove(); }} title={t('review.deleteTitle', { key: keyLabel('review.remove') })} aria-label={t('review.delete')}
-                  className="press h-[42px] px-3.5 rounded-full bg-page border border-line text-ink flex items-center gap-1.5"><Trash2 size={15} /> {t('review.delete')}</button>
-              )}
-              <span className="h-[42px] px-4 rounded-full bg-page border border-line text-ink flex items-center tabular-nums">{t('session.progress', { current: idx + 1, total: queue.length })}</span>
-            </div>
-          )}
-        </header>
-      </div>
+    <div ref={rootRef} onKeyDown={e => e.stopPropagation()} className={`fixed inset-0 z-50 ${silent ? 'bg-page' : 'bg-black'} flex flex-col fade-in`}>
+      {/* Same room as practice for audio/video cards; silent cards drop the black video box. */}
+      {silent ? (
+        <div className="relative h-16 shrink-0">
+          <ReviewHeader done={done} canRemove={canRemove} current={idx + 1} total={queue.length} onQuit={quit} onRemove={remove} />
+        </div>
+      ) : (
+        <div className="relative min-h-0 flex items-center justify-center" style={{ flex: isWord && turned ? '45 1 0' : '60 1 0' }}>
+          {clip.video(`block w-full h-full object-contain ${hidden ? 'invisible' : ''}`)}
+          {/* A sound-only clip: its still stands in for the picture. */}
+          {!hidden && source?.image && <img ref={shotRef} src={videoSrcFromPath(source.image)} alt="" className="absolute inset-0 w-full h-full object-contain" />}
+          {!hidden && card && <SubtitleMask videoId={card.videoId} media={source?.image ? shotRef : clip.ref} edit={false} />}
+          {front0 && <p className="absolute text-[13px] text-mute">{t('review.hidden')}</p>}
+          <ReviewHeader done={done} canRemove={canRemove} current={idx + 1} total={queue.length} onQuit={quit} onRemove={remove} />
+        </div>
+      )}
 
-      <section className="relative -mt-6 min-h-[340px] bg-page rounded-t-3xl flex flex-col" style={{ flex: isWord && turned ? '55 1 0' : '40 1 0' }}>
-        {!done && (
-          <div className="px-6 lg:px-24 pt-6">
-            {queue.length <= 60 ? (
-              <div className="flex gap-[5px]">
-                {queue.map((c, i) => <span key={i} className={`flex-1 h-1 rounded-full ${i < idx ? 'bg-ink' : i === idx ? 'bg-accent' : 'bg-line'}`} />)}
-              </div>
-            ) : (
-              <div className="h-1 rounded-full bg-line"><div className="h-full rounded-full bg-ink" style={{ width: `${(idx / queue.length) * 100}%` }} /></div>
-            )}
-            {card && <p className="mt-1.5 text-xs text-mute truncate">{card.videoName}</p>}
-          </div>
-        )}
+      <section className={`relative ${silent ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={silent ? undefined : { flex: isWord && turned ? '55 1 0' : '40 1 0' }}>
+        {!done && <ReviewProgress idx={idx} total={queue.length} videoName={card?.videoName} />}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-6 lg:px-24 py-5 flex flex-col">
           <div className="mt-[5vh] w-full max-w-4xl mx-auto flex flex-col items-center gap-6 text-center">
             {done ? (
-              <div className="flex flex-col items-center gap-3 fade-in">
-                <h2 className="text-[34px] font-semibold tracking-[-0.02em] leading-tight">{t('session.doneTitle')}</h2>
-                <p className="text-sm text-mute leading-relaxed max-w-md">{t('session.doneBody', { n: new Set(queue.map(c => c.id).filter(id => !removed.current.has(id))).size })}</p>
-                <div className="pt-4 flex flex-wrap justify-center gap-2.5">
-                  {!!more?.length && <Btn onClick={again}>{t('session.doneMore', { n: more.length })}</Btn>}
-                  {resume && !onFinish ? (
-                    <>
-                      <Btn tone="accent" onClick={resume.onClick} autoFocus>{t('home.todayResume', { mode: resume.label, name: resume.name })}</Btn>
-                      <Btn onClick={onClose}>{t('session.back')}</Btn>
-                    </>
-                  ) : (
-                    <Btn tone="accent" onClick={onFinish ?? onClose} autoFocus>{t('session.back')}</Btn>
-                  )}
-                </div>
-              </div>
-            ) : path === null ? (
-              <div className="max-w-md flex flex-col items-center gap-3">
-                <h2 className="text-2xl font-semibold leading-tight">{t('session.missingTitle')}</h2>
-                <p className="text-sm text-mute leading-relaxed">{t('session.missingBody', { name: card!.videoName })}</p>
-                <div className="pt-3 flex gap-2">
-                  <Btn tone="accent" onClick={() => { relink().catch(console.error); }}>{t('session.relink')}</Btn>
-                  <Btn onClick={skip}>{t('session.skip')}</Btn>
-                </div>
-              </div>
-            ) : path && card && splitsReady ? (
+              <ReviewDone
+                doneCount={new Set(queue.map(c => c.id).filter(id => !removed.current.has(id))).size}
+                moreCount={more?.length ?? 0}
+                resume={resume} onAgain={again} onFinish={onFinish} onClose={onClose}
+              />
+            ) : missing ? (
+              <ReviewMissing videoName={card!.videoName} onRelink={() => { relink().catch(console.error); }} onSkip={skip} />
+            ) : ready && card ? (
               isWord ? (
-                <WordFace key={`${round}-${idx}`} card={card} front={front} turned={turned} onLookup={lookup} onReplay={() => playCard()} onPlayWord={wordAt || getWordVoice() === 'tts' ? playWord : undefined} />
-              ) : (
-                <DictationLine
+                <WordFace
                   key={`${round}-${idx}`}
-                  targetText={card.text}
-                  mode={mode}
-                  splitVersion={splitVersion}
-                  hideNext inReview
-                  onComplete={complete} onReplay={replay}
-                  timedWords={timedWords}
+                  card={card}
+                  front={front}
+                  turned={turned}
                   onLookup={lookup}
-                  onResult={o => setSuggest(gradeOf(o))}
-                  onFastPass={canMaster ? fastPass : undefined}
-                  onEmptyChange={empty => { blankEmptyRef.current = empty; }}
+                  onReplay={source ? () => playCard() : null}
+                  onPlayWord={(source && wordAt) || getWordVoice() === 'tts' ? playWord : undefined}
                 />
+              ) : silent ? (
+                <SilentLineFace key={`${round}-${idx}`} card={card} turned={turned} onLookup={lookup} />
+              ) : (
+                <>
+                  <DictationLine
+                    key={`${round}-${idx}`}
+                    targetText={card.text}
+                    mode={mode}
+                    splitVersion={splitVersion}
+                    hideNext inReview
+                    onComplete={complete} onReplay={replay}
+                    timedWords={timedWords}
+                    onLookup={lookup}
+                    onResult={o => setSuggest(gradeOf(o))}
+                    onFastPass={canMaster ? fastPass : undefined}
+                    onEmptyChange={empty => { blankEmptyRef.current = empty; }}
+                  />
+                  {mode === PracticeMode.FEEDBACK && card.ai && (
+                    <p data-card-ai className="w-full max-w-3xl text-left text-[14px] leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-4 py-2.5 fade-in">
+                      AI：{card.ai}
+                    </p>
+                  )}
+                </>
               )
             ) : null}
           </div>
         </div>
 
-        {front0 ? (
-          <footer className="shrink-0 h-[96px] flex items-center justify-center gap-3">
-            <button type="button" onClick={e => { e.currentTarget.blur(); turn(); }}
-              className="press h-[52px] px-7 rounded-full bg-accent text-white text-[15px] font-semibold flex items-center gap-2.5">
-              {t('review.show')}<span className="text-xs font-medium px-2 py-0.5 rounded-md bg-white/20">{t('review.space')}</span>
-            </button>
-            <Btn size="sm" flat onClick={skip}>{t('session.skip')}</Btn>
-          </footer>
-        ) : grading && at ? (
-          <footer className="shrink-0 h-[96px] flex items-center justify-center gap-3 text-ink">
-            {!isWord && <Btn square flat onClick={() => playCard()} title={t('transport.replayLine')} aria-label={t('transport.replayLine')} className="!text-ink"><RotateCcw size={18} /></Btn>}
-            <GradeBar due={due} now={at} suggest={isWord ? undefined : suggest} onGrade={grade} />
-            {canMaster && (
-              <button type="button" onClick={e => { e.currentTarget.blur(); master(); }} title={t('review.masteredTitle')}
-                className="press w-[132px] h-[58px] rounded-2xl border border-line bg-page flex flex-col items-center justify-center gap-0.5">
-                <span className="flex items-center gap-1.5"><span className="text-[11px] text-mute">{keyLabel('review.master')}</span><span className="text-[15px] font-semibold">{t('review.mastered')}</span></span>
-                <Check size={14} className="text-mute" />
-              </button>
-            )}
-          </footer>
-        ) : !hidden && path && (
-          <footer className="shrink-0 h-[76px] flex items-center justify-center gap-2 text-ink">
-            <Btn square flat onClick={() => playCard()} title={t('transport.replayLine')} aria-label={t('transport.replayLine')} className="!text-ink"><RotateCcw size={18} /></Btn>
-            {!isWord && loopBtn}
-            <button type="button" onClick={e => { e.currentTarget.blur(); playCard(); }} aria-label={t('transport.playSpace')}
-              className="press w-12 h-12 rounded-full bg-accent text-white flex items-center justify-center"><Play size={19} fill="currentColor" className="ml-0.5" /></button>
-            <Btn size="sm" flat onClick={skip}>{t('session.skip')}</Btn>
-          </footer>
-        )}
+        <ReviewFooter
+          front0={front0} grading={grading} at={at} hidden={hidden} hasPath={!!path}
+          isWord={isWord} due={due} suggest={suggest} canMaster={canMaster} loop={loop}
+          onTurn={turn} onSkip={skip} onPlay={() => playCard()} onToggleLoop={toggleLoop} onGrade={grade} onMaster={master}
+        />
       </section>
-      {undo && (
-        <div key={undo.n} className="fixed left-1/2 -translate-x-1/2 top-3 z-[60] h-10 pl-4 pr-1.5 rounded-full bg-ink text-inverse text-sm flex items-center gap-2 shadow-card fade-in">
-          {t(undo.gone ? 'review.deletedToast' : 'review.masteredToast')}
-          <button type="button" onClick={e => { e.currentTarget.blur(); unmaster(); }} className="press h-7 px-3 rounded-full bg-inverse/15 font-medium">{t('review.undo')}</button>
-        </div>
-      )}
+      {undo && <ReviewUndoToast key={undo.n} deleted={!!undo.gone} onUndo={unmaster} />}
       {defOpen && <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={keepWord}
         say={card && source ? { videoId: card.videoId, text: card.text, start: card.start, end: card.end, source } : null} />}
     </div>

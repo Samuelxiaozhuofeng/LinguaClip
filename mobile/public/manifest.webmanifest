@@ -9,5 +9,25 @@
   "icons": [
     { "src": "/app/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ],
+  "shortcuts": [
+    {
+      "name": "继续听",
+      "short_name": "继续听",
+      "description": "继续练习上次的素材",
+      "url": "/app/?go=continue",
+      "icons": [
+        { "src": "/app/icon-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    },
+    {
+      "name": "复习",
+      "short_name": "复习",
+      "description": "复习到期的句子和单词",
+      "url": "/app/?go=review",
+      "icons": [
+        { "src": "/app/icon-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    }
   ]
 }

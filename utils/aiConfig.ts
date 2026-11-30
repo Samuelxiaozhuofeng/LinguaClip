@@ -90,16 +90,48 @@ export const aiHeaders = (baseUrl: string, apiKey: string, json = true): Record<
 });
 
 // Each AI job can use its own model (phone Settings → AI → per feature). A job the
-// phone has set to "use default" (key present, value '') takes the main model;
-// a job never touched falls back as before: look-up → main model, batch jobs →
-// the desktop "line-splitting model" if set, else the main model.
+// phone has set to "use default" (key present, value '') takes the tier or main model;
+// a job never touched falls back via tier, then legacy segmentModel (non-lookup), then model.
 export type AiFeature = 'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords';
 export const AI_FEATURES: AiFeature[] = ['lookup', 'breakdown', 'translate', 'segment', 'cloze', 'keywords'];
+export type AiTier = 'fast' | 'tutor' | 'batch';
+export type AiTierFeature = 'tutor' | 'rewrite' | 'story' | 'guide' | 'speak';
+export type AiAnyFeature = AiFeature | AiTierFeature;
 
-export const modelFor = (feature: AiFeature, config: AIConfig = getAIConfig()): string => {
-  const own = config.featureModels?.[feature];
+const isBaseFeature = (feature: AiAnyFeature): feature is AiFeature =>
+  (AI_FEATURES as readonly string[]).includes(feature);
+
+export const tierOf = (feature: AiAnyFeature): AiTier => {
+  if (feature === 'breakdown') return 'tutor';
+  if (feature === 'segment' || feature === 'cloze' || feature === 'keywords' || feature === 'translate') return 'batch';
+  return 'fast';
+};
+
+export const modelFor = (feature: AiAnyFeature, config: AIConfig = getAIConfig()): string => {
+  const own = isBaseFeature(feature) ? config.featureModels?.[feature] : undefined;
+  const ownTrim = own?.trim();
+  if (ownTrim) return ownTrim;
+  const tier = config.tiers?.[tierOf(feature)]?.trim();
+  if (tier) return tier;
   const legacy = own === undefined && feature !== 'lookup' ? config.segmentModel?.trim() : '';
-  return own?.trim() || legacy || config.model?.trim() || '';
+  return legacy || config.model?.trim() || '';
+};
+
+// Settings write tiers → retire the legacy segmentModel without moving any feature's model:
+// unset tutor/batch tiers inherit it, and a feature explicitly on "use default" ('' = the main
+// model before tiers existed) is pinned to that main model so the new tier doesn't take it over.
+export const migrateLegacySegmentModel = (cur: AIConfig): Pick<AIConfig, 'tiers' | 'featureModels'> => {
+  const legacy = cur.segmentModel?.trim();
+  if (!legacy) return { tiers: cur.tiers, featureModels: cur.featureModels };
+  const tiers = { ...cur.tiers };
+  const featureModels = { ...cur.featureModels };
+  const main = cur.model?.trim() ?? '';
+  for (const tier of ['tutor', 'batch'] as const) {
+    if (tiers[tier]?.trim()) continue;
+    tiers[tier] = legacy;
+    for (const f of AI_FEATURES) if (tierOf(f) === tier && featureModels[f] === '' && main) featureModels[f] = main;
+  }
+  return { tiers, featureModels };
 };
 
 // Extra chat body fields per provider. Claude's compatible endpoint wants a reply
@@ -114,7 +146,7 @@ export const sendsTemperature = (baseUrl: string, model = '') =>
 export type AiRouter = Endpoint & { model: string; headers: Record<string, string>; extra: Record<string, unknown> };
 
 // Everything one AI call needs, or null when the user has not set AI up.
-export const aiRouter = (feature: AiFeature): AiRouter | null => {
+export const aiRouter = (feature: AiAnyFeature): AiRouter | null => {
   const config = getAIConfig();
   const endpoint = getEndpoint();
   const model = modelFor(feature, config);
@@ -158,7 +190,8 @@ export const switchProvider = (config: AIConfig, next: AiProvider, models: strin
   const cur = providerOf(config);
   const parked: AIProfile = {
     baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model,
-    segmentModel: config.segmentModel, featureModels: config.featureModels, models,
+    segmentModel: config.segmentModel, featureModels: config.featureModels,
+    tiers: config.tiers ? { ...config.tiers } : undefined, models,
   };
   const profiles = { ...config.profiles, [cur]: parked };
   const back: AIProfile = (next === cur ? parked : profiles[next]) ?? {};
@@ -172,6 +205,7 @@ export const switchProvider = (config: AIConfig, next: AiProvider, models: strin
       model: back.model ?? '',
       segmentModel: back.segmentModel ?? '',
       featureModels: back.featureModels ?? {},
+      tiers: back.tiers ? { ...back.tiers } : {},
     },
     models: back.models ?? [],
   };

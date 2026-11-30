@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Headphones, Loader2 } from 'lucide-react';
+import { ArrowLeft, Check, Headphones, Loader2, Upload, X } from 'lucide-react';
 import type { VideoRecord } from '../types';
 import { Btn, Card, Seg, inputCls } from '../components/ui';
 import { dialog } from '../components/Dialog';
@@ -12,6 +12,7 @@ import { appleFeed, classifyPaste, epKey, episodeName, loadFeed, type Episode, t
 import { Starter } from './Starter';
 import { STARTER_FEED } from '../utils/sections';
 import { episodeUuid } from '../utils/syncClock';
+import { getPodcastSubs, mergePodcastSubs, parseOpml, removePodcastSub, type PodcastSub } from '../utils/opml';
 
 // Picking a podcast episode to import: the recommended shows by
 // language and a box for an Apple Podcasts link or an RSS address; a show opens its
@@ -49,6 +50,9 @@ const PodcastPicker: React.FC<{ onClose?: () => void; onOpen: (r: VideoRecord) =
   const [limit, setLimit] = useState(PAGE);
   const [busy, setBusy] = useState<Set<string>>(new Set()); // episodes whose import is being set up
   const [mine, setMine] = useState<Map<string, VideoRecord>>(new Map()); // episode → its record
+  const [subs, setSubs] = useState<PodcastSub[]>(getPodcastSubs);
+  const [opmlMsg, setOpmlMsg] = useState<string | null>(null);
+  const opmlInputRef = useRef<HTMLInputElement>(null);
   const seq = useRef(0); // only the latest show being opened may land
 
   const loadMine = useCallback(() =>
@@ -90,6 +94,21 @@ const PodcastPicker: React.FC<{ onClose?: () => void; onOpen: (r: VideoRecord) =
     const url = resolvePaste();
     if (url) open(url);
   };
+  const onPickOpml = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const xml = await file.text();
+      const parsed = parseOpml(xml);
+      const merged = mergePodcastSubs(parsed);
+      setSubs(merged.list);
+      setOpmlMsg(merged.added > 0 ? t('podcast.opmlImported', { added: merged.added, total: merged.total }) : t('podcast.opmlEmpty'));
+    } catch {
+      setOpmlMsg(t('podcast.opmlBad'));
+    }
+  };
+  const dropSub = (feed: string) => setSubs(removePodcastSub(feed));
 
   const importEp = async (show: Show, ep: Episode) => {
     const key = epKey(show.feed, ep.guid);
@@ -164,10 +183,31 @@ const PodcastPicker: React.FC<{ onClose?: () => void; onOpen: (r: VideoRecord) =
         <input value={paste} onChange={e => { setPaste(e.target.value); setNote({ kind: null }); }} placeholder={t('podcast.pastePlaceholder')}
           aria-label={t('podcast.pastePlaceholder')} className={inputCls} />
         <Btn type="submit" disabled={!paste.trim()}>{t('podcast.open')}</Btn>
+        <input ref={opmlInputRef} type="file" accept=".opml,.xml,text/xml,application/xml" className="hidden" onChange={e => { void onPickOpml(e); }} />
+        <Btn type="button" onClick={() => opmlInputRef.current?.click()} title={t('podcast.importOpml')}>
+          <Upload size={14} /> {t('podcast.importOpml')}
+        </Btn>
       </form>
       <p className={`text-xs leading-relaxed ${note.kind ? 'text-ink' : 'text-mute'}`} aria-live="polite">
-        {note.kind === 'closed' ? t('podcast.closed', { name: note.name ?? '' }) : note.kind === 'bad' ? t('podcast.bad') : t('podcast.pasteHint')}
+        {note.kind === 'closed' ? t('podcast.closed', { name: note.name ?? '' }) : note.kind === 'bad' ? t('podcast.bad') : opmlMsg ?? t('podcast.pasteHint')}
       </p>
+      {subs.length > 0 && (
+        <div className="pt-1 flex flex-col gap-2">
+          <span className="text-xs font-semibold tracking-wider text-mute uppercase">{t('podcast.mySubs', { n: subs.length })}</span>
+          <div className="flex flex-wrap gap-2">
+            {subs.map(s => (
+              <span key={s.feed} className="inline-flex items-center rounded-full border border-line bg-page text-xs overflow-hidden">
+                <button type="button" onClick={() => open(s.feed)} className="px-3 py-1.5 text-ink hover:bg-shade truncate max-w-[240px]">
+                  {s.title}
+                </button>
+                <button type="button" onClick={() => dropSub(s.feed)} aria-label={t('podcast.removeSub')} className="px-2 py-1.5 text-mute hover:text-ink border-l border-line">
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   );
 

@@ -1,6 +1,4 @@
-import { fetch } from '@tauri-apps/plugin-http';
-import { aiRouter } from './aiConfig';
-import { readJsonBody } from './aiConfig';
+import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 import { batchLinesByWords, clozeRouter, extractLines, hashSrt } from './aiDrills';
 import { readCacheText, writeCacheText } from './desktop';
@@ -59,19 +57,17 @@ export function levelPrompt(lines: Line[]): string {
 ${rows.join('\n')}`;
 }
 
-async function askOnce(lines: Line[]): Promise<LineLabel[]> {
-  const router = aiRouter('cloze');
-  if (!router) throw new Error('no router configured');
-  const res = await fetch(`${router.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: router.headers,
-    body: JSON.stringify({ model: router.model, ...router.extra, messages: [{ role: 'user', content: levelPrompt(lines) }] }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+const skipOuterRetry = (err: unknown): boolean =>
+  err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
+
+async function askOnce(lines: Line[], background: boolean): Promise<LineLabel[]> {
+  const { content } = await chat({
+    feature: 'cloze',
+    messages: [{ role: 'user', content: levelPrompt(lines) }],
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    ...(background ? { background: true } : {}),
+    retries: 1,
   });
-  if (!res.ok) throw new Error(`router ${res.status}`);
-  const body = await readJsonBody<{ choices?: { message?: { content?: string } }[] }>(res);
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new Error('no content in response');
   return parseLevelResponse(content, lines.length);
 }
 
@@ -121,7 +117,7 @@ export function prepareLevels(recordId: string, lines: Line[], urgent = false): 
       const idx = missing.slice(start, end);
       const batch = idx.map(i => lines[i]);
       try {
-        const out = await askOnce(batch).catch(() => askOnce(batch));
+        const out = await askOnce(batch, !job.urgent).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : askOnce(batch, !job.urgent)));
         idx.forEach((li, k) => { labels[li] = out[k]; });
         got ||= out.some(Boolean);
       } catch { /* those lines stay null */ }

@@ -8,7 +8,7 @@ import { StudyWay, WAY_SHORTCUT, wayForKey, waysForRecord } from '../utils/study
 
 export interface WayBarProps {
   current: StudyWay;
-  record: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'>;
+  record: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>;
   hasReader: boolean;
   hasListen: boolean;
   // cinema = floating pill over Watch/Studio video, light = Reader top bar, compact = ListenPage dropdown capsule

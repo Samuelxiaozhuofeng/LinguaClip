@@ -172,6 +172,15 @@ export function metaOnAddWord(
   cards[id] = { ...m, noteAt: bumpTs(m.noteAt ?? 0, now), noteBy };
 }
 
+export function metaOnNote(
+  cards: Record<string, CardSyncMeta>, tomb: SyncTombstones, id: string,
+  old: ReviewCard, now = Date.now(),
+): void {
+  const m = ensureMeta(cards, id, old, now);
+  delete tomb.cards[id];
+  cards[id] = { ...m, noteAt: bumpTs(m.noteAt ?? 0, now), noteBy: getSyncDeviceId() };
+}
+
 export function metaOnUnsaveLine(
   cards: Record<string, CardSyncMeta>, tomb: SyncTombstones, id: string,
   old: ReviewCard, deleted: boolean, now = Date.now(),

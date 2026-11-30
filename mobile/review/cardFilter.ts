@@ -2,7 +2,8 @@
 // language deck pills, search/filter/sort, queue deletion, defer checks, AnkiDroid state & summary.
 import type { VideoRecord } from '../../types';
 import { DECK_LANGS, type DeckLang } from '../../utils/deckLang';
-import { hasAudio, isDue, type Deck, type ReviewCard } from '../../utils/review';
+import { cardHasAudio, type MediaRecordLike } from '../../utils/mediaKind';
+import { inReview, isDue, type Deck, type ReviewCard } from '../../utils/review';
 import type { ExportResult } from '../../utils/ankiExport';
 import { blobId } from '../backup';
 import type { AnkiDroidStatus } from '../platform/ankiDroid';
@@ -19,6 +20,7 @@ export interface LibraryFilter {
   lang: LangFilter;
   langs: Map<string, DeckLang> | null;
   query: string;
+  recordById?: ReadonlyMap<string, Partial<MediaRecordLike>> | null;
 }
 
 export type AnkiSetupState = 'loading' | 'not_installed' | 'no_permission' | 'not_initialized' | 'ready';
@@ -48,11 +50,16 @@ export function resolveLangFilter(picked: LangFilter, pills: LangPill[]): LangFi
 // Filter and sort cards for the phone card library.
 export function filterLibraryCards(cards: ReviewCard[], filter: LibraryFilter): ReviewCard[] {
   const q = filter.query.trim().toLowerCase();
+  const audioOf = (c: ReviewCard) => (
+    filter.recordById
+      ? cardHasAudio(c, filter.recordById.get(c.videoId) ?? null)
+      : (!!c.clip || inReview(c) || !!c.mastered)
+  );
   return cards
     .filter(c => c.deck === filter.deck)
     .filter(c => filter.lang === 'all' || !filter.langs || filter.langs.get(c.id) === filter.lang)
     .filter(c => !q || [c.text, c.word, c.videoName].some(s => s?.toLowerCase().includes(q)))
-    .sort((a, b) => Number(hasAudio(b)) - Number(hasAudio(a)) || a.fsrs.due - b.fsrs.due);
+    .sort((a, b) => Number(audioOf(b)) - Number(audioOf(a)) || a.fsrs.due - b.fsrs.due);
 }
 
 export function unsentAnkiCount(cards: ReviewCard[]): number {
@@ -172,7 +179,7 @@ export type ScheduleLabel =
   | { kind: 'inDays'; days: number; dueMs: number };
 
 export function cardScheduleLabel(c: ReviewCard, now = Date.now()): ScheduleLabel {
-  if (!hasAudio(c)) return { kind: 'noAudio' };
+  if (!inReview(c) && !c.mastered) return { kind: 'noAudio' };
   if (c.mastered) return { kind: 'mastered' };
   if (isDue(c, now)) return { kind: 'dueNow' };
   const days = Math.max(1, Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY_MS));

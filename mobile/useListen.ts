@@ -1,19 +1,21 @@
-// The phone's intensive listening, minus the screen (docs/mobile-web.md 6 / docs/android-roadmap.md M1.1):
-// same rules as desktop pro/ListenPage.tsx, unified over mobile/platform/audioEngine.ts (Web <audio>
-// or Android native Media3 PlaybackService via vite.android.config.ts SWAP).
+// Phone intensive listening (docs/android.md): desktop pro/ListenPage.tsx rules over mobile/platform/audioEngine.ts
+// (Web <audio>, or Android Media3 PlaybackService via the vite.android.config.ts swap).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
-import { lineAt, parseSRT } from '../utils/srtParser';
-import { buildSections, sectionLengthOf } from '../utils/sections';
-import { getWatchPrefs, saveWatchPrefs, setWatchPos, type WatchSubs } from '../utils/storage';
+import { lineAt } from '../utils/srtParser';
+import { useListenLines } from './listenLines';
+import { getCondensedPlay, getWatchPrefs, saveWatchPrefs, setWatchPos, type WatchSubs } from '../utils/storage';
+import { createCondensedGuard, guardedCondensedSeek, resetCondensedGuard } from '../utils/condensedPlay';
+import { useListenSpeed } from './listenSpeed';
+import { useSummaryReplay } from './useSummaryReplay';
 import { LOOP_GAP_MS } from '../utils/loop';
 import { clearPlayingProbe, setPlayingProbe } from '../utils/today';
 import { noteHeard, showKey, type Heard, type Way } from '../pro/listenLevel';
 import { resolveListenStartSec } from './phoneWays';
 import {
-  buildSectionStops,
   drillProgressFromLoops,
   lineStopTime,
+  prevLineInSection,
   resolveBgMarkLineId,
   sectionEndOf,
   type Mark,
@@ -28,7 +30,7 @@ import {
 } from './platform/audioEngine';
 
 export type { Mark };
-export const SPEEDS = [0.75, 0.9, 1, 1.25];
+export { SPEEDS, readListenSpeed, writeListenSpeed } from './listenSpeed';
 
 export interface UseListenOptions {
   startSec?: number;
@@ -37,19 +39,12 @@ export interface UseListenOptions {
 }
 
 export function useListen(record: VideoRecord, opts?: UseListenOptions) {
-  const lines = useMemo(() => [...parseSRT(record.subtitleText)].sort((a, b) => a.startTime - b.startTime), [record.subtitleText]);
-  const sections = useMemo(() => buildSections(lines, sectionLengthOf(record)), [lines]); // eslint-disable-line react-hooks/exhaustive-deps
-  const sectionOf = useMemo(() => new Map(sections.flatMap((s, i) => s.subtitles.map(l => [l.id, i] as const))), [sections]);
-  const indexOf = useMemo(() => new Map(lines.map((l, i) => [l.id, i])), [lines]);
-  const stopsSec = useMemo(() => buildSectionStops(sections), [sections]);
-  const cues = useMemo(
-    () => lines.map(l => ({ id: l.id, startMs: Math.round(l.startTime * 1000), endMs: Math.round(l.endTime * 1000), text: l.text })),
-    [lines],
-  );
+  const { lines, sections, sectionOf, indexOf, stopsSec, cues } = useListenLines(record);
 
   const audio = useRef<HTMLAudioElement | null>(null);
   const pausedRef = useRef<{ paused: boolean }>({ paused: true });
   const engineRef = useRef<AudioEngine | null>(null);
+  const { speed, speedRef, cycleSpeed } = useListenSpeed(engineRef);
   const initSec = useMemo(() => resolveListenStartSec(lines, sections, record.id, opts?.startSec), [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [ready, setReady] = useState(false);
@@ -57,7 +52,6 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const [time, setTime] = useState(initSec);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
   const [free, setFree] = useState(false);
   const [loopLine, setLoopLine] = useState(false);
   const [autoPause, setAutoPause] = useState(false);
@@ -73,7 +67,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const [tries] = useState(() => getWatchPrefs().listenTries);
   const [play, setPlay] = useState(1);
   const [shown, setShown] = useState(false);
-  const [summary, setSummary] = useState<{ ended: boolean } | null>(null);
+  const [summary, setSummary] = useState<{ ended: boolean; sec: number } | null>(null);
   const [peek, setPeek] = useState<number | null>(null); // "see this line": pinned until closed
   const [said, setSaid] = useState<Map<number, { a: Heard; way: Way | null }>>(new Map());
   const [note, setNote] = useState<{ text: string; n: number } | null>(null);
@@ -93,53 +87,54 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const inDrill = !!(queue && drillLine);
 
   const resume = useRef<number | null>(null); // a lookup / "see this line" paused playback: closing it plays from here
-  const lastSaved = useRef(0);
-  const latestTime = useRef(initSec);
-  const loadedRef = useRef(false);
-  const endedRef = useRef(false);
-  const summed = useRef(-1);
-  const onPosRef = useRef(opts?.onPos);
-  const onLineRef = useRef(opts?.onLine);
-  onPosRef.current = opts?.onPos;
-  onLineRef.current = opts?.onLine;
+  const condensedOn = useMemo(getCondensedPlay, []), condensedGuard = useRef(createCondensedGuard());
+  const lastSaved = useRef(0), latestTime = useRef(initSec), loadedRef = useRef(false), endedRef = useRef(false), summed = useRef(-1);
+  const summaryRef = useRef(summary);
+  summaryRef.current = summary;
+  const onPosRef = useRef(opts?.onPos), onLineRef = useRef(opts?.onLine);
+  onPosRef.current = opts?.onPos; onLineRef.current = opts?.onLine;
 
   useEffect(() => {
     const probe = () => !pausedRef.current.paused;
     setPlayingProbe(probe);
     return () => clearPlayingProbe(probe);
   }, []);
-  useEffect(() => {
-    onLineRef.current?.(lines.length > 0 ? Math.max(0, at) + 1 : 0, lines.length);
-  }, [at, lines.length]);
-  useEffect(() => {
-    if (cur) onPosRef.current?.(cur.startTime);
-  }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!summaryRef.current) onLineRef.current?.(lines.length > 0 ? Math.max(0, at) + 1 : 0, lines.length); }, [at, lines.length]);
+  useEffect(() => { if (cur && !summaryRef.current) onPosRef.current?.(cur.startTime); }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const armDrillLoop = (l: Subtitle, count: number, gapMs: number, go = true) => {
     const eng = engineRef.current;
     if (!eng) return;
-    const end = lineStopTime(l, sections, sectionOf);
-    eng.setLoop(l.startTime, end, count, gapMs);
+    eng.setLoop(l.startTime, lineStopTime(l, sections, sectionOf), count, gapMs);
     if (go) eng.play();
   };
 
   const seek = useCallback((to: number, go = false) => {
     const eng = engineRef.current;
     if (!eng) return;
-    resume.current = null;
-    endedRef.current = false;
-    setTime(Math.max(0, to));
-    latestTime.current = Math.max(0, to);
+    resetCondensedGuard(condensedGuard.current);
+    resume.current = null; endedRef.current = false;
+    setTime(Math.max(0, to)); latestTime.current = Math.max(0, to);
     eng.seek(to, go);
   }, []);
 
+  // Back to where the summary opened, keeping endedRef (a finished episode stays "from the start").
+  const sumPlay = useSummaryReplay(engineRef, latestTime, to => { setTime(to); latestTime.current = to; engineRef.current?.seek(to, false); });
+  const savePosNow = () => { // "listened up to": where the summary opened if a replay moved the playhead
+    const t = sumPlay.savePos(!!summaryRef.current);
+    if (!endedRef.current && t > 0) setWatchPos(record.id, t);
+  };
+  const closeSummary = () => { sumPlay.stop(); sumPlay.restore(); setSummary(null); };
+  const toggleSummaryLine = (l: Subtitle) => sumPlay.toggle(l, lineStopTime(l, sections, sectionOf));
+
   function openSummary(ended: boolean) {
     summed.current = sec;
+    sumPlay.begin();
     setPassCard(false); setQueue(null); setPeek(null);
     engineRef.current?.clearLoop();
     engineRef.current?.setNav(null);
     engineRef.current?.pause();
-    setSummary({ ended });
+    setSummary({ ended, sec });
   }
   function openPass() {
     engineRef.current?.pause();
@@ -148,6 +143,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
 
   const goSection = (i: number) => {
     summed.current = -1;
+    sumPlay.reset();
     setSummary(null); setPeek(null);
     setPass(1); setPassCard(false); setQueue(null);
     engineRef.current?.clearLoop();
@@ -160,6 +156,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
 
   function startPass(n: number) {
     summed.current = -1;
+    sumPlay.reset();
     setPassCard(false); setPass(n); setPeek(null);
     const q = n === 2 && hard ? secMarks.map(l => l.id) : null;
     setQueue(q); setQAt(0); setPlay(1); setShown(false);
@@ -199,6 +196,17 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   cbRef.current = {
     onState(st) {
       if (st.duration > 0 || st.playing) loadedRef.current = true;
+      if (condensedOn && st.playing && !summaryRef.current && !inDrill && !loopLine && !autoPause && !st.waitingGap && !st.loopActive && peek === null && !passCard) {
+        const jumpTo = guardedCondensedSeek({
+          timeSec: st.time, durationSec: st.duration, seeking: audio.current?.seeking ?? false,
+          subtitles: through ? lines : (section?.subtitles ?? lines), guard: condensedGuard.current,
+        });
+        if (jumpTo !== null) {
+          latestTime.current = jumpTo; setTime(jumpTo);
+          engineRef.current?.seek(jumpTo, true);
+          return;
+        }
+      }
       if (loadedRef.current || st.time > 0) {
         latestTime.current = st.time;
         setTime(x => (Math.abs(x - st.time) > 0.02 || !st.playing ? st.time : x));
@@ -206,8 +214,9 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
       if (st.duration > 0) setDuration(st.duration);
       setPlaying(st.playing);
       if (st.ready) setReady(true);
+      sumPlay.onState(st.playing);
       if (free && !inDrill) setLoopLine(st.loopActive);
-      if (loadedRef.current && Math.abs(st.time - lastSaved.current) > 5) {
+      if (loadedRef.current && !summaryRef.current && Math.abs(st.time - lastSaved.current) > 5) {
         lastSaved.current = st.time;
         setWatchPos(record.id, st.time);
       }
@@ -222,6 +231,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
     onSectionEnd(posSec) {
       setTime(posSec);
       latestTime.current = posSec;
+      if (summaryRef.current) { sumPlay.clear(); return; }
       if (!free && pass < 2) openPass(); else openSummary(false);
     },
     onLoopTick(completedLoops) {
@@ -239,6 +249,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
     onHoldEnd(posSec) {
       setTime(posSec);
       latestTime.current = posSec;
+      sumPlay.onHoldEnd(posSec);
     },
     onSentencePause(_cueIndex, _lineId, posSec) {
       setTime(posSec);
@@ -267,11 +278,13 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
       }
     },
     onEnded() {
+      if (summaryRef.current) { sumPlay.clear(); return; }
       endedRef.current = true;
       if (!free && pass < 2 && summed.current !== sec) openPass();
       else { setWatchPos(record.id, 0); openSummary(true); }
     },
     onError(code) {
+      sumPlay.clear();
       setErrorCode(code);
     },
     onBgMark(ev) {
@@ -287,10 +300,9 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const path = record.videoPath ?? '';
   useEffect(() => {
     let cancelled = false;
-    loadedRef.current = false;
-    setReady(false);
-    setErrorCode('');
-    endedRef.current = false;
+    loadedRef.current = false; endedRef.current = false;
+    resetCondensedGuard(condensedGuard.current);
+    setReady(false); setErrorCode('');
 
     const eng = createAudioEngine({
       onState: st => cbRef.current.onState(st),
@@ -320,7 +332,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
           artworkUri: record.podcast?.image ?? '',
           startSec,
           autoPlay: true,
-          rate: speed,
+          rate: speedRef.current,
           cues,
           stopsSec: through ? [] : stopsSec,
         });
@@ -332,8 +344,9 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
 
     return () => {
       cancelled = true;
+      sumPlay.dispose();
       if (AUDIO_ENGINE_PLATFORM === 'android') eng.pause();
-      if (!endedRef.current && latestTime.current > 0) setWatchPos(record.id, latestTime.current);
+      savePosNow();
       eng.dispose();
       if (engineRef.current === eng) engineRef.current = null;
     };
@@ -344,19 +357,18 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
     engineRef.current?.attachElement(el);
   }, []);
 
-  useEffect(() => { engineRef.current?.setRate(speed); }, [speed]);
   useEffect(() => { engineRef.current?.setStops(through || inDrill ? [] : stopsSec); }, [through, inDrill, stopsSec]);
 
   const passSec = useRef(sec);
   useEffect(() => {
-    if (sec === passSec.current) return;
+    if (summary || sec === passSec.current) return;
     passSec.current = sec;
     setPass(1); setPassCard(false); setQueue(null); summed.current = -1;
     if (!free) {
       engineRef.current?.clearLoop();
       engineRef.current?.setNav(null);
     }
-  }, [sec, free]);
+  }, [sec, free, summary]);
 
   // --- Controls ---
   const playOn = () => {
@@ -390,7 +402,6 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const prev = () => jump(cur && time < cur.endTime ? at - 1 : at);
   const next = () => jump(at + 1);
   const replay = () => { if (cur) seek(cur.startTime, true); };
-  const cycleSpeed = () => setSpeed(s => SPEEDS[(SPEEDS.indexOf(s) + 1) % SPEEDS.length]);
 
   const toggleLoopLine = () => {
     const eng = engineRef.current;
@@ -416,7 +427,10 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const lastSec = sec === sections.length - 1;
   const easy = passCard && said.get(sec)?.a === 'most' && !secMarks.length;
   const moveOn = () => { if (lastSec) openSummary(false); else goSection(sec + 1); };
-  const goStep = (n: number) => { setSummary(null); if (n === 3) openSummary(false); else startPass(n); };
+  const goStep = (n: number) => {
+    if (n === 3) { openSummary(false); return; }
+    sumPlay.reset(); setSummary(null); startPass(n);
+  };
   const goFree = (on: boolean) => {
     setFree(on);
     if (on) {
@@ -433,10 +447,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const answer = (a: Heard) => { if (!said.has(sec)) { const way = noteHeard(showKey(record), a); setSaid(m => new Map(m).set(sec, { a, way })); } };
 
   // --- Hard lines ---
-  const markPrevIndex = () => {
-    const i = at >= 0 && time > lines[at].endTime - 0.05 ? at : at - 1;
-    return i < 0 || (sectionOf.get(lines[i].id) ?? 0) !== sec ? -1 : i;
-  };
+  const markPrevIndex = () => prevLineInSection(lines, at, time, sectionOf, sec);
 
   // "See this line" / a word's meaning pause; closing plays the paused line again from its start.
   const holdFor = () => {
@@ -474,16 +485,13 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
     resume.current = r;
   };
 
-  const leavePage = () => {
-    engineRef.current?.pause();
-    if (!endedRef.current && latestTime.current > 0) setWatchPos(record.id, latestTime.current);
-  };
+  const leavePage = () => { sumPlay.stop(); savePosNow(); };
 
   return {
     lines, sections, indexOf, audio, bindAudio, pausedRef, ready, errorCode,
     time, duration, playing, speed, cycleSpeed, free, goFree, mode, setMode,
     through, throughPref, toggleThrough, loopLine, toggleLoopLine, autoPause, toggleAutoPause,
-    pass, passCard, setPassCard, marks, queue, qAt, tries, play, shown, summary, setSummary, peek, said, note, say,
+    pass, passCard, setPassCard, marks, queue, qAt, tries, play, shown, summary, setSummary, summaryLineId: sumPlay.lineId, toggleSummaryLine, closeSummary, peek, said, note, say,
     at, cur, sec, section, lastSec, hard, secMarks, easy, inDrill, drillLine,
     seek, playOn, pauseNow, toggle, prev, next, replay, goSection, startPass, drillShow, drillNext, moveOn, goStep, answer,
     flipMark, setLineMarked, markPrevIndex, openPeek, closePeek, holdFor, release, playLine, sectionEnd, leavePage,

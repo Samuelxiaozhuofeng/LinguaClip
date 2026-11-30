@@ -1,17 +1,24 @@
 // One practiced or importing record row on phone Home: clickable even when audio is missing
 // (opens Study in Read mode), shows desktop/missing-audio status, and handles web/Android repick.
 import React, { useRef, useState, useSyncExternalStore } from 'react';
+import { Trash2 } from 'lucide-react';
 import type { VideoRecord } from '../types';
 import { useT } from '../utils/i18n';
+import { isTextOnly } from '../utils/mediaKind';
+import { getAllCards } from '../utils/review';
 import { downloadRemoteAudioNow, formatAudioMB, getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { patchVideoRecord, updateVideoWith } from '../utils/videoStorage';
+import { useRecordVocabPct } from '../utils/vocabBrain';
+import { askChoice } from './askSheet';
 import { blobId } from './backup';
 import { isDesktopPath } from './homeHelpers';
-import { cancelImport, deleteRecord, retryImport } from './importAudio';
+import { cancelImport, retryImport } from './importAudio';
 import { confirmPodcastDownloadNetwork } from './opml';
+import { schedulePendingDelete } from './pendingDelete';
 import { WAY_LABEL_KEY } from './phoneWays';
 import type { ProbeTracksResult } from './platform/androidBridge';
 import { clearAndroidJobTmp, extractAndroidRecordAudio, pickAndroidMedia } from './platform/homePlatform';
+import { getClipsRuntime } from './review/nativeRuntime';
 import { resumeWayOf } from './resumePos';
 import { putAudio } from './store';
 import { formatSyncError } from './SyncHost';
@@ -59,9 +66,57 @@ export const HomeRecordRow: React.FC<{
   const input = useRef<HTMLInputElement>(null);
   const [err, setErr] = useState('');
   const [repicking, setRepicking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
-  const remove = () => {
-    if (confirm(t('m.confirmDelete', { name: r.displayName }))) deleteRecord(r.id).catch(console.error);
+  const textOnly = isTextOnly(r);
+
+  const remove = async () => {
+    if (deleting) return;
+    let keepCards: boolean | undefined;
+    if (android || textOnly) {
+      setDeleting(true);
+      try {
+        // Unreadable review DB ≠ no cards: stop here rather than delete cards the user never saw.
+        const cards = await getAllCards().catch(() => null);
+        if (!cards) { setErr(t('m.deleteFailedRetry')); return; }
+        setErr('');
+        const mine = cards.filter(c => c.videoId === r.id);
+        if (mine.length > 0) {
+          let clipCount = 0;
+          if (!textOnly) {
+            const clipsMod = await getClipsRuntime();
+            const onDisk = clipsMod
+              ? await Promise.race([
+                clipsMod.clipVideoNow(r.id),
+                new Promise<null>(resolve => setTimeout(() => resolve(null), 20_000)),
+              ]).catch(() => null)
+              : null;
+            const after = onDisk === null
+              ? mine
+              : await getAllCards().then(all => all.filter(c => c.videoId === r.id), () => mine);
+            clipCount = onDisk ?? after.filter(c => !!c.clip).length;
+          }
+          if (clipCount > 0 || textOnly) {
+            const choice = await askChoice({
+              title: t(textOnly ? 'home.keepCardsTitle' : 'm.keepClipsTitle'),
+              body: textOnly ? t('home.keepCardsBodyArticle', { n: mine.length }) : t('m.keepClipsBody', { n: clipCount }),
+              primaryLabel: t(textOnly ? 'home.keepCardsOk' : 'm.keepClipsKeep'),
+              secondaryLabel: t(textOnly ? 'home.keepCardsNo' : 'm.keepClipsDeleteAll'),
+              fallback: 'primary',
+            });
+            if (choice === 'dismiss') return;
+            keepCards = choice === 'primary';
+          } else {
+            keepCards = false;
+          }
+        } else {
+          keepCards = false;
+        }
+      } finally {
+        setDeleting(false);
+      }
+    }
+    schedulePendingDelete({ id: r.id, label: r.displayName, keepCards });
   };
 
   // PWA: store under existing blob id (or r.id for desktop-moved records); transcript stays.
@@ -113,9 +168,9 @@ export const HomeRecordRow: React.FC<{
     }
   };
 
-  const needsReimport = android && job?.error === 'audio:reimport';
-  const effectiveAndroidMissing = android && (androidMissing || !!blobId(r.videoPath ?? job?.source) || (!job && !r.videoPath));
-  const isMissing = android ? effectiveAndroidMissing : webMissing;
+  const needsReimport = !textOnly && android && job?.error === 'audio:reimport';
+  const effectiveAndroidMissing = !textOnly && android && (androidMissing || !!blobId(r.videoPath ?? job?.source) || (!job && !r.videoPath));
+  const isMissing = textOnly ? false : (android ? effectiveAndroidMissing : webMissing);
   const inProgress = !!job && !job.error;
   const canRetry = !!job?.error && !isMissing && !needsReimport && job.error !== NO_MEDIA && job.error !== 'podcast:format';
 
@@ -127,13 +182,14 @@ export const HomeRecordRow: React.FC<{
   };
 
   const pct = !job ? heardPct(r) : 0;
+  const vocabPct = useRecordVocabPct(r);
   const fromDesktop = isDesktopPath(r.videoPath ?? job?.source);
   const missingLabel = fromDesktop ? t('m.w3FromDesktopNoAudio') : t('m.w3NoAudioHere');
   const offer = android && !job && isMissing ? audioSnap.remoteAudioOffers[r.id] : undefined;
   const downloading = !!offer && audioSnap.downloadingIds.includes(r.id);
   const dlErr = offer ? audioSnap.downloadErrors[r.id] : undefined;
   const offerBadge = offer ? t('sync.audioReadyBadge', { size: formatAudioMB(offer.bytes) }) : '';
-  const metaLine = err
+  const baseMeta = err
     ? `${sourceOf(r)} · ${err}`
     : dlErr
       ? formatSyncError(dlErr, t)
@@ -150,6 +206,9 @@ export const HomeRecordRow: React.FC<{
           : job
             ? `${sourceOf(r)} · ${job.error ? t('m.failed', { why: errText(job.error) }) : jobStageText(job, t)}`
             : `${sourceOf(r)} · ${t('m.doneRate', { n: pct })}`;
+  const metaLine = !job && !err && !dlErr && vocabPct !== null
+    ? `${baseMeta} · ${t('vocab.knownPct', { n: vocabPct })}`
+    : baseMeta;
   const lastWay = !job ? resumeWayOf(r) : null;
 
   return (
@@ -221,7 +280,15 @@ export const HomeRecordRow: React.FC<{
         </button>
         <input ref={input} type="file" accept="audio/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) repickWeb(f); }} />
       </>}
-      <button aria-label={t('m.more')} className="w-11 h-11 mr-1 text-mute shrink-0" onClick={remove}>…</button>
+      <button
+        type="button"
+        disabled={deleting}
+        aria-label={t('m.deleteRecord', { name: r.displayName })}
+        className="w-11 h-11 mr-1 flex items-center justify-center text-mute shrink-0 disabled:opacity-50"
+        onClick={() => { void remove(); }}
+      >
+        <Trash2 size={18} />
+      </button>
     </li>
   );
 };

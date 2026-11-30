@@ -5,9 +5,8 @@
 import React, { useState } from 'react';
 import { useT } from '../../utils/i18n';
 import { useBackClose } from '../backClose';
-import type { ReadPlayMode } from './useReaderPlayer';
+import { READER_SPEEDS, type ReadPlayMode } from './useReaderPlayer';
 
-const RATES = [0.75, 0.9, 1, 1.25, 1.5, 2] as const;
 const rateText = (r: number) => `${r}×`;
 
 const Chip: React.FC<{ on: boolean; onClick: () => void; children: React.ReactNode; label?: string }> = ({ on, onClick, children, label }) => (
@@ -114,7 +113,7 @@ export const ReaderDock: React.FC<{
                   <Chip on={mode === 'continuous'} onClick={() => onModeChange('continuous')}>{t('m.readContinuous')}</Chip>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label={t('m.speed')}>
-                  {RATES.map(r => (
+                  {READER_SPEEDS.map(r => (
                     <Chip key={r} on={rate === r} onClick={() => onRateChange(r)}>{rateText(r)}</Chip>
                   ))}
                 </div>

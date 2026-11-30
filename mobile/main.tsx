@@ -12,9 +12,12 @@ import '../index.css';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { AskSheetHost } from './askSheet';
+import { PendingDeleteHost } from './PendingDeleteHost';
 import { RestoreFailed } from './RestoreFailed';
 import { bootRestore } from './restore';
 import { PENDING_KEY } from '../utils/backup';
+import { resumePendingRemap } from '../utils/reviewRemap';
 import { t } from '../utils/i18n';
 import { isAndroidNative } from './platform/androidBridge';
 import { initAndroidNative } from './platform/androidInit';
@@ -30,10 +33,13 @@ window.addEventListener('storage', e => {
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 const root = ReactDOM.createRoot(document.getElementById('root')!);
-bootRestore().then(b => {
-  if (b.ok) initAndroidNative();
+void bootRestore().then(async b => {
+  if (b.ok) {
+    initAndroidNative();
+    await resumePendingRemap().catch(console.error);
+  }
   root.render(
-    b.ok ? <App />
+    b.ok ? <><App /><PendingDeleteHost /><AskSheetHost /></>
       : b.waiting ? <p role="status" className="min-h-[100vh] supports-[height:1dvh]:min-h-[100dvh] flex items-center justify-center px-8 text-center text-[15px] text-mute">{t('m.restoreWaiting')}</p>
       : <RestoreFailed pending={b.pending} error={b.error} />,
   );

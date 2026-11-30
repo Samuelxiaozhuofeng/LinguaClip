@@ -7,7 +7,11 @@ import type { Subtitle } from '../types';
 import * as AI from '../utils/ai';
 import { clean } from '../utils/cleanHtml';
 import { getDictSources, senseList, senseToAnki, type DictEntry, type DictLang, type Seg, type Sense } from '../utils/dictionary';
-import { addWord, addWordIfNew, type LineRef } from '../utils/review';
+import * as ReviewMod from '../utils/review';
+import type { LineRef, ReviewCard } from '../utils/review';
+import { lemmatize } from '../utils/lemmatize';
+import type { WordSaveOutcome } from '../utils/storyStudio';
+import { getAllVideoRecords } from '../utils/videoStorage';
 import { lookupOnlineWord, stopWordAux, type LookupError } from './platform/wordPlatform';
 import { isPhraseText } from './reader/phrasePick';
 
@@ -45,15 +49,95 @@ export function cardWordOf(
 export const isEmptyKeep = (k: Pick<Keep, 'definition' | 'example' | 'ai'>): boolean =>
   !k.definition.trim() && !k.example.trim() && !k.ai.trim();
 
-/** Writes a word/phrase card: empty-meaning saves only create when absent so existing meanings stay intact. */
-export function saveWordCard(
+export type WordSaveWriters = {
+  addWord: typeof ReviewMod.addWord;
+  addWordIfNew: typeof ReviewMod.addWordIfNew;
+  getAllCards?: () => Promise<ReviewCard[]>;
+  getAllRecords?: typeof getAllVideoRecords;
+};
+
+export type WordSaveGuard = {
+  generated?: boolean;
+  lang?: DictLang | null;
+  ifNewOnly?: boolean;
+};
+
+function hasRealWordCard(
+  cards: readonly Pick<ReviewCard, 'deck' | 'word' | 'videoId'>[],
+  word: string,
+  lang: DictLang | null | undefined,
+  genIds: ReadonlySet<string>,
+): boolean {
+  const trimmed = word.trim();
+  if (!trimmed) return false;
+  const norm = trimmed.toLowerCase();
+  const lemma = lang ? lemmatize(trimmed, lang) : '';
+  return cards.some(c => {
+    if (c.deck !== 'word' || !c.word || genIds.has(c.videoId)) return false;
+    const cw = c.word.trim();
+    return !!cw && (cw.toLowerCase() === norm || (!!lang && !!lemma && lemmatize(cw, lang) === lemma));
+  });
+}
+
+/** Writes a word/phrase card: empty-meaning or ifNewOnly saves only create when absent; generated:true never overwrites a real-source word card. */
+export async function saveWordCard(
   ref: LineRef,
   word: string,
   k: Keep,
-  writers: { addWord: typeof addWord; addWordIfNew: typeof addWordIfNew } = { addWord, addWordIfNew },
-): Promise<void> {
-  if (isEmptyKeep(k)) return writers.addWordIfNew(ref, word, '');
-  return writers.addWord(ref, word, k.definition, k.example, k.ai);
+  writers: WordSaveWriters = { addWord: ReviewMod.addWord, addWordIfNew: ReviewMod.addWordIfNew },
+  guard?: WordSaveGuard,
+): Promise<WordSaveOutcome> {
+  if (guard?.generated) {
+    const getCards = writers.getAllCards ?? ReviewMod.getAllCards;
+    const getRecs = writers.getAllRecords ?? getAllVideoRecords;
+    const [cards, records] = await Promise.all([
+      typeof getCards === 'function' ? getCards().catch(() => [] as ReviewCard[]) : Promise.resolve([] as ReviewCard[]),
+      typeof getRecs === 'function' ? getRecs().catch(() => []) : Promise.resolve([]),
+    ]);
+    const genIds = new Set<string>([ref.videoId]);
+    for (const r of records) if (r.generated) genIds.add(r.id);
+    if (hasRealWordCard(cards, word, guard.lang, genIds)) return 'already_exists';
+  }
+  if (guard?.ifNewOnly) await writers.addWordIfNew(ref, word, k.definition);
+  else if (isEmptyKeep(k)) await writers.addWordIfNew(ref, word, '');
+  else await writers.addWord(ref, word, k.definition, k.example, k.ai);
+  return 'saved';
+}
+
+export type WordKeepRef = { videoId: string; videoName: string; generated?: boolean; lang?: DictLang | null };
+
+/** Writes a word/phrase card and reports exact outcome ('saved' | 'already_exists' | 'failed'). */
+export async function keepWordCardOutcome(
+  def: Pick<Def, 'word' | 'line' | 'lang' | 'phrase' | 'dict' | 'ai'> | null,
+  k: Keep,
+  ref: WordKeepRef,
+  writers?: WordSaveWriters,
+): Promise<WordSaveOutcome | 'failed'> {
+  if (!def) return 'failed';
+  const l = def.line;
+  const savedWord = k.word?.trim() || cardWordOf(def);
+  try {
+    return await saveWordCard(
+      { videoId: ref.videoId, videoName: ref.videoName, text: l.text, start: l.startTime, end: l.endTime },
+      savedWord,
+      k,
+      writers,
+      { generated: ref.generated, lang: ref.lang ?? def.lang },
+    );
+  } catch (e) {
+    console.error(e);
+    return 'failed';
+  }
+}
+
+/** Writes a word/phrase card for the active lookup; resolves true on commit or already-in-deck, false on error. */
+export async function keepWordCard(
+  def: Pick<Def, 'word' | 'line' | 'lang' | 'phrase' | 'dict' | 'ai'> | null,
+  k: Keep,
+  ref: WordKeepRef,
+  writers?: WordSaveWriters,
+): Promise<boolean> {
+  return (await keepWordCardOutcome(def, k, ref, writers)) !== 'failed';
 }
 
 /** Card front word aligned with firstFields(d): uses the picked/first dict entry's Japanese base form when applicable. */
@@ -187,13 +271,9 @@ export function useWordLookup(lang: DictLang | null, ja: boolean) {
 
   const explain = () => { if (def && !def.aiBusy) askAI(def, seq.current); };
   const close = () => { seq.current++; stopWordAux(); setDef(null); };
-  // A meaning into the word deck (cards as utils/review.ts writes them; a write that fails is only logged).
-  const keep = (k: Keep, ref: { videoId: string; videoName: string }) => {
-    if (!def) return;
-    const l = def.line;
-    const savedWord = k.word?.trim() || cardWordOf(def);
-    saveWordCard({ ...ref, text: l.text, start: l.startTime, end: l.endTime }, savedWord, k).catch(console.error);
-  };
+  // A meaning into the word deck; returns exact outcome so WordSheet distinguishes 'saved' vs 'already_exists'.
+  const keep = (k: Keep, ref: WordKeepRef): Promise<WordSaveOutcome | 'failed'> =>
+    keepWordCardOutcome(def, k, ref);
 
   return { def, lookup, explain: AI.aiReady() ? explain : undefined, close, keep };
 }

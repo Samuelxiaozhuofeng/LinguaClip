@@ -9,6 +9,10 @@ import { invokeAnki } from '../utils/anki';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { DECK_LANGS, langName, videoLang } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
+import {
+  clearVocabAnkiBaseline, fetchAnkiDeckFields, getAllVocabAnkiSummaries,
+  importAnkiConnectBaseline, type VocabAnkiSummary,
+} from '../utils/vocabAnki';
 
 // APP_DATA_FIELDS lives in types.ts (out of i18n scope) and can't carry translated
 // labels directly; map each field's key to its own dictionary entry instead.
@@ -144,6 +148,89 @@ const FieldMap: React.FC<{
   );
 };
 
+const VOCAB_LANGS: DictLang[] = ['en', 'ja', 'es', 'fr', 'de', 'no'];
+
+const AnkiVocabImport: React.FC<{ url: string; decks: string[] }> = ({ url, decks }) => {
+  const t = useT();
+  const [lang, setLang] = useState<DictLang>('en');
+  const [deck, setDeck] = useState('');
+  const [fields, setFields] = useState<string[]>([]);
+  const [field, setField] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [summaries, setSummaries] = useState<Partial<Record<DictLang, VocabAnkiSummary>>>({});
+
+  const refresh = () => { getAllVocabAnkiSummaries().then(setSummaries).catch(() => {}); };
+  useEffect(() => { refresh(); }, []);
+  useEffect(() => {
+    setField('');
+    if (!deck) { setFields([]); return; }
+    let live = true;
+    fetchAnkiDeckFields(url, deck).then(fs => { if (live) setFields(fs); }).catch(() => { if (live) setFields([]); });
+    return () => { live = false; };
+  }, [url, deck]);
+
+  const runImport = async () => {
+    if (!deck || busy) return;
+    setBusy(true); setMsg('');
+    try {
+      const res = await importAnkiConnectBaseline(url, [deck], field, lang);
+      refresh();
+      setMsg(res.count === 0 ? t('settingsAnki.vocabEmpty') : '');
+    } catch (e) {
+      setMsg(`${t('settingsAnki.vocabFailed')}${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearLang = async (l: DictLang) => {
+    await clearVocabAnkiBaseline(l).catch(console.error);
+    refresh();
+  };
+
+  const cur = summaries[lang];
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-mute leading-relaxed">{t('settingsAnki.vocabHint')}</p>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <Field label={t('settingsAnki.vocabLang')}>
+          <select value={lang} onChange={e => setLang(e.target.value as DictLang)} className={inputCls}>
+            {VOCAB_LANGS.map(l => <option key={l} value={l}>{langName(l, getLang(), '')}</option>)}
+          </select>
+        </Field>
+        <Field label={t('settingsAnki.vocabDeck')}>
+          <select value={deck} onChange={e => setDeck(e.target.value)} className={inputCls}>
+            <option value="">{t('settingsAnki.selectDeck')}</option>
+            {decks.map(d => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </Field>
+        <Field label={t('settingsAnki.vocabField')}>
+          <select value={field} onChange={e => setField(e.target.value)} className={inputCls} disabled={!deck}>
+            <option value="">{t('settingsAnki.vocabFieldAuto')}</option>
+            {fields.map(f => <option key={f} value={f}>{f}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="flex items-center gap-3 flex-wrap">
+        <Btn type="button" size="sm" onClick={() => { void runImport(); }} disabled={!deck || busy}>
+          {busy && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+          {busy ? t('settingsAnki.vocabImporting') : t('settingsAnki.vocabImport')}
+        </Btn>
+        {cur && (
+          <span className="text-xs text-mute flex items-center gap-2">
+            {t('settingsAnki.vocabImported', { n: cur.count, deck: cur.deckNames.join(', ') })}
+            <button type="button" onClick={() => { void clearLang(lang); }} className="text-ink hover:underline underline-offset-4">
+              {t('settingsAnki.vocabClear')}
+            </button>
+          </span>
+        )}
+      </div>
+      {msg && <p className="text-xs text-accent break-all">{msg}</p>}
+    </div>
+  );
+};
+
 const SettingsAnki: React.FC<SettingsAnkiProps> = ({
   url,
   setUrl,
@@ -260,6 +347,11 @@ const SettingsAnki: React.FC<SettingsAnkiProps> = ({
               <FieldMap fields={modelFields} mapping={fieldMapping} onChange={updateMapping} />
             </SettingsFold>
           )}
+          <div className="mt-4">
+            <SettingsFold title={t('settingsAnki.vocabFold')}>
+              <AnkiVocabImport url={url} decks={decks} />
+            </SettingsFold>
+          </div>
         </div>
       )}
     </div>

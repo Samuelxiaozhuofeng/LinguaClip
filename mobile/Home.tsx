@@ -1,8 +1,9 @@
 // The phone's home (design Main.dc.html & Android M1.2/M1.3/M1.5 & 手机学习闭环):
 // onboarding starter-first layout on empty library, battery-whitelist hint gated on first practice,
 // Today panel + Week card, practiced records (HomeRecordRow), and key-preserving local import resume.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { VideoRecord } from '../types';
+import { isTextOnly } from '../utils/mediaKind';
 import { useT } from '../utils/i18n';
 import { androidCloudArgs } from '../utils/transcribeConfig';
 import { patchVideoRecord, updateVideoWith } from '../utils/videoStorage';
@@ -15,6 +16,12 @@ import { hasEverPracticed, isWebAudioMissing } from './homeHelpers';
 import { HomeRecordRow, type PendingRepickTrack } from './HomeRecordRow';
 import { ImportSheet, TrackPickSheet, type ImportSheetConfirm } from './ImportSheet';
 import { clearPendingImport, getPendingImport, savePendingAndroidImport, setPendingImportStore } from './pendingImportStore';
+import {
+  flushPendingDelete,
+  getPendingDeleteSnapshot,
+  reconcilePendingDelete,
+  subscribePendingDelete,
+} from './pendingDelete';
 import { callAndroid, isAndroidNative, type ProbeTracksResult } from './platform/androidBridge';
 import {
   HOME_PLATFORM,
@@ -28,16 +35,14 @@ import { subscribeWays } from './phoneWays';
 import { consumeRestoreResult } from './restore';
 import { sanitizeShareText } from './shareHelper';
 import { TodayPanel, WeekCard } from './TodayPanel';
+import { GrowthArchiveModal } from './GrowthArchiveModal';
+import { isAndroidLocalPath, pickContinueRecord } from './launchIntent';
 import { btnSmall, btnSoft, errText, sheet } from './ui';
 
 const HINT_KEY = 'linguaclip_install_hint_closed';
 const BATTERY_DISMISS_KEY = 'linguaclip_android_battery_dismissed';
 const standalone = () => isAndroidNative() || window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true;
 const ios = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
-
-function isAndroidLocalPath(path?: string): path is string {
-  return !!path && !/^https?:\/\//i.test(path) && !path.startsWith('blob:') && !path.startsWith('content://');
-}
 
 function InstallHint() {
   const t = useT();
@@ -133,9 +138,20 @@ export const Home: React.FC<{
   const [pendingImport, setPendingImport] = useState<PendingImportState | null>(null);
   const [pendingWebFile, setPendingWebFile] = useState<{ file: File; lang: string } | null>(null);
   const [repickTrack, setRepickTrack] = useState<PendingRepickTrack | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [, bumpWays] = useState(0);
+  const { hiddenIds } = useSyncExternalStore(subscribePendingDelete, getPendingDeleteSnapshot);
+  const visibleRecords = hiddenIds.size > 0 ? records.filter(r => !hiddenIds.has(r.id)) : records;
 
   useEffect(() => subscribeWays(() => bumpWays(n => n + 1)), []);
+
+  useEffect(() => {
+    reconcilePendingDelete(records.map(r => r.id));
+  }, [records]);
+
+  useEffect(() => () => {
+    void flushPendingDelete();
+  }, []);
 
   useEffect(() => {
     const res = consumeRestoreResult();
@@ -224,12 +240,13 @@ export const Home: React.FC<{
   }, [loadAudio, onChanged]);
 
   const isRowMissing = (r: VideoRecord) => (
-    android
-      ? (missingAndroid.has(r.id) || !!blobId(r.videoPath ?? r.importJob?.source) || (!r.importJob && !r.videoPath))
-      : isWebAudioMissing(r, have)
+    isTextOnly(r)
+      ? false
+      : android
+        ? (missingAndroid.has(r.id) || !!blobId(r.videoPath ?? r.importJob?.source) || (!r.importJob && !r.videoPath))
+        : isWebAudioMissing(r, have)
   );
-  const last = records.find(r => !r.importJob && !isRowMissing(r))
-    ?? records.find(r => !r.importJob && !!r.subtitleText?.trim());
+  const last = pickContinueRecord(visibleRecords, isRowMissing) ?? undefined;
 
   const pickWeb = (f: File, lang = 'auto') => {
     setNote('');
@@ -305,7 +322,7 @@ export const Home: React.FC<{
     }
   };
 
-  const starter = <Starter records={records} onOpen={onOpen} onChanged={onChanged} />;
+  const starter = <Starter records={visibleRecords} onOpen={onOpen} onChanged={onChanged} />;
   const openPicker = () => {
     if (android) void pickAndroid();
     else input.current?.click();
@@ -335,19 +352,19 @@ export const Home: React.FC<{
 
         {note && <p role="alert" className="text-[13px] text-accent">{note}</p>}
 
-        {records.length === 0 ? (
+        {visibleRecords.length === 0 ? (
           <>
             {starter}
-            <TodayPanel due={due} last={last} emptyLibrary onReview={onReview} onOpen={onOpen} onPodcast={onPodcast} />
-            <WeekCard remembered={remembered} />
+            <TodayPanel due={due} last={last} records={visibleRecords} emptyLibrary onReview={onReview} onOpen={onOpen} onPodcast={onPodcast} onChanged={onChanged} />
+            <WeekCard remembered={remembered} onOpenArchive={() => setArchiveOpen(true)} />
             <button type="button" className={`${btnSoft} w-full`} onClick={openPicker}>
               {t(android ? 'm.w3OrImportLocal' : 'm.w3OrImportAudio')}
             </button>
           </>
         ) : (
           <>
-            <TodayPanel due={due} last={last} onReview={onReview} onOpen={onOpen} onPodcast={onPodcast} />
-            <WeekCard remembered={remembered} />
+            <TodayPanel due={due} last={last} records={visibleRecords} onReview={onReview} onOpen={onOpen} onPodcast={onPodcast} onChanged={onChanged} />
+            <WeekCard remembered={remembered} onOpenArchive={() => setArchiveOpen(true)} />
             <div className="flex items-center justify-between gap-2 mt-1">
               <p className="text-[13px] text-mute">{t('m.myMaterials')}</p>
               <button
@@ -359,7 +376,7 @@ export const Home: React.FC<{
               </button>
             </div>
             <ul className={`${sheet} shadow-card flex flex-col`}>
-              {records.map(r => (
+              {visibleRecords.map(r => (
                 <HomeRecordRow
                   key={r.id}
                   r={r}
@@ -400,6 +417,7 @@ export const Home: React.FC<{
           onConfirm={idx => { void finishRepickTrack(idx); }}
         />
       )}
+      {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
     </>
   );
 };

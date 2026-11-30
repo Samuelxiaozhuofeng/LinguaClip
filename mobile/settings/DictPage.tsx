@@ -117,6 +117,10 @@ export const DictPage: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 
         <section className="flex flex-col gap-2" aria-label={t('m.dictTitle')}>
           <p className="text-[13px] text-mute">{t('m.dictTitle')}</p>
+          {!android ? (
+            // The web app can only reach Wiktionary (mobile/platform/wordPlatform.ts); a picker here would do nothing.
+            <p className={`${sheet} px-4 py-3 text-[14px] text-mute`}>{t('m.dictWebWiktionary')}</p>
+          ) : (
           <div className={`${sheet} flex flex-col`}>
             {dictLangs.map(lang => (
               <label key={lang} className="px-4 py-2.5 flex items-center justify-between gap-3 border-b border-shade last:border-0">
@@ -133,6 +137,7 @@ export const DictPage: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               </label>
             ))}
           </div>
+          )}
         </section>
       </div>
     </div>

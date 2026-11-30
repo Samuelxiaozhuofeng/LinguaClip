@@ -1,26 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Play, Bookmark, RotateCcw, ArrowLeft, ArrowRight, Scissors, Repeat } from 'lucide-react';
-import { PracticeMode, LearningMode, BlurPlaybackMode, ClozeLevel } from '../types';
+import { ChevronLeft, ChevronRight, Play, Bookmark, ArrowLeft, Scissors, Repeat, Check, MessageCircleQuestion } from 'lucide-react';
+import { PracticeMode, LearningMode, BlurPlaybackMode, ClozeLevel, type VideoRecord } from '../types';
 import * as Storage from '../utils/storage';
 import { usePracticeContext } from '../hooks/usePracticeContext';
 import { useBreakdown } from '../hooks/useBreakdown';
-import { Btn, Card, Seg, MenuItem, Stamp } from './ui';
+import { useCachedTrans } from '../hooks/useCachedTrans';
+import { Btn, MenuItem } from './ui';
 import DictationLine from './DictationLine';
 import { JaBanner } from './JaSetup';
 import BlurLine from './BlurLine';
 import Transport from './Transport';
 import ShortcutLegend, { usePinnedLegend } from './ShortcutLegend';
 import Timeline from './Timeline';
-import SavedDrawer from './SavedDrawer';
 import SoundNotes from './SoundNotes';
 import SubtitleMask from './SubtitleMask';
-import DefinitionPanel from './DefinitionPanel';
+import { aiNoteOf } from './DefinitionPanel';
+import { StudioMenuPanel, StudioOverlays, useStudioGrowth } from './StudioOverlays';
+import type { TutorTarget } from './AiTutorDrawer';
 import { useLookup, aroundOf } from '../hooks/useLookup';
 import { tokenizeText, getWordTokens } from '../utils/textTokenizer';
 import { useT } from '../utils/i18n';
 import { useLoop } from '../utils/loop';
 import { resolveDictLang } from '../utils/resolveDictLang';
-import UndoToast from './UndoToast';
 import { useStudioReview } from '../hooks/useStudioReview';
 import { canCloze, pickBlanks } from '../utils/aiDrills';
 import { getClozeJob, prepareCloze, subscribeCloze } from '../utils/clozePrep';
@@ -29,10 +30,12 @@ import { jaCheckOn, prepareSegments, settleSplits } from '../utils/jaSegments';
 import { IS_WINDOWS } from '../utils/platform';
 import { loose, matches, formatCombo, useShortcuts } from '../utils/shortcuts';
 import { usePracticeClock } from '../utils/today';
-import ReviewSession from './ReviewSession';
 import { useTimedWords } from '../utils/wordTimes';
 import { useTopAutoHide } from '../hooks/useTopAutoHide';
+import { recordVocabListenKnown, recordVocabListenMissed } from '../utils/vocabBrain';
 import WayBar from './WayBar';
+import { canAskTutor, surroundingLines } from '../utils/aiTutor';
+import ShadowingBar, { useShadowing } from './ShadowingBar';
 
 // The practice room: the video fills the top, a white sheet overlaps it from below with
 // the part's timeline, the line you work on (centred), and the remote (Transport).
@@ -65,7 +68,6 @@ const Studio: React.FC = () => {
   const lineTexts = useMemo(() => fullSubtitles.map(s => s.text), [fullSubtitles]);
   // The record id alone keys the cache; the line texts ride along in the hash
   // inside the cache file, so a re-cut subtitle invalidates it there, not here.
-  usePracticeClock();
   const clozeKey = videoId ?? '';
   // Japanese lines re-split when the dictionary loads, this video's saved AI
   // splits are read, or blanks arrive — but a line on screen keeps its boxes
@@ -132,12 +134,12 @@ const Studio: React.FC = () => {
   // --- Review library: lines the learner got stuck on go into the sentence deck ---
   const { stuck, retry, offer, autoUndo, record, undoAutoAdd, dismissUndo, keepWord, openRetry, clearStuck, closeRetry } = useStudioReview({
     videoId, videoName, currentSub, currentSectionIndex, isPlaying, onPause: actions.onTogglePlay,
+    generated: (practiceRecord as Partial<VideoRecord> | null | undefined)?.generated, lang: resolveDictLang(videoLang, lineTexts),
   });
   const offerBtn = offer && currentSub && offer.start === currentSub.startTime && (
     <Btn className={bdActive || isBlur ? 'mt-3' : ''} onClick={() => record(offer.reason, true)}><Bookmark size={16} /> {t('studio.addToReview')}</Btn>
   );
   const retryBtn = stuck.size > 0 && <Btn onClick={openRetry}><Repeat size={16} /> {t('studio.retryStuck', { n: stuck.size })}</Btn>;
-  useEffect(() => { if (bdActive) record('breakdown'); }, [bdActive?.lineId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     actions.onSetStepReplay(bdStep && !bdLast ? () => bd.play() : null);
@@ -195,30 +197,85 @@ const Studio: React.FC = () => {
     Storage.savePracticeConfig({ ...Storage.getPracticeConfig(), clozeLevel: level });
   };
 
-  // --- Word lookup (shared by both modes) ---
+  // --- Word lookup, cached feedback translation & AI tutor (shared by both modes) ---
+  const [watchTrans, setWatchTransState] = useState(() => Storage.getWatchPrefs().watchTrans);
+  const toggleWatchTrans = () => {
+    const next = !watchTrans;
+    setWatchTransState(next);
+    Storage.saveWatchPrefs({ watchTrans: next });
+  };
+  const { lines: cachedTrans } = useCachedTrans(videoId, lineTexts, watchTrans);
+  const feedbackTrans = mode === PracticeMode.FEEDBACK && watchTrans && lineIndex >= 0 ? cachedTrans?.[lineIndex] ?? null : null;
+
   const dictLang = useMemo(() => resolveDictLang(videoLang, lineTexts), [videoLang, lineTexts]);
   const { def, lookup, explain, closeDef } = useLookup(dictLang, currentSub?.text ?? '', aroundOf(fullSubtitles, lineIndex));
+  const [tutorTarget, setTutorTarget] = useState<TutorTarget | null>(null);
+  const tutorReady = canAskTutor();
 
-  useEffect(closeDef, [currentSubtitleIndex, currentSectionIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { closeDef(); setTutorTarget(null); }, [currentSubtitleIndex, currentSectionIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openTutor = (word?: string, extra?: string) => {
+    if (!currentSub || !videoId) return;
+    const { before, after } = surroundingLines(fullSubtitles, lineIndex);
+    setTutorTarget({
+      recordId: videoId,
+      videoName,
+      videoPath: practiceRecord?.videoPath,
+      title: videoName,
+      lang: dictLang,
+      generated: (practiceRecord as Partial<VideoRecord> | null | undefined)?.generated,
+      line: currentSub,
+      before,
+      after,
+      word,
+      extra,
+    });
+  };
+  const openDefTutor = () => {
+    if (!def.word) return;
+    const w = def.word;
+    const extra = aiNoteOf(def);
+    closeDef();
+    openTutor(w, extra || undefined);
+  };
+  const openBreakdownTutor = () => {
+    if (!bdActive) return;
+    const notes = bdActive.steps.map(s => s.note).filter(Boolean).join('\n');
+    openTutor(undefined, notes || undefined);
+  };
 
   // Esc closes whichever panel is open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!loose(e, 'dict.close') || e.isComposing || e.keyCode === 229) return;
+      if (!loose(e, 'dict.close') || e.isComposing || e.keyCode === 229 || tutorTarget) return;
       if (showSavedList || def.word) e.preventDefault();
       if (showSavedList) actions.onToggleSavedList(false);
       else if (def.word) closeDef();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showSavedList, def.word, actions]);
+  }, [showSavedList, def.word, tutorTarget, actions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const defOpen = def.word !== null;
   const recording = ankiStatus === 'recording';
+  const [hasTyped, setHasTyped] = useState(false);
+  const shadow = useShadowing({
+    line: currentSub, lang: dictLang, timedWords, playing: isPlaying,
+    blocked: recording || showComplete || showSectionComplete || !!bdActive || showSavedList || defOpen || !!retry || !!tutorTarget,
+    gapBlocked: !isBlur && hasTyped && mode !== PracticeMode.FEEDBACK, shortcutId: 'dict.shadow',
+    onPauseMain: () => { if (isPlaying) actions.onTogglePlay(); else videoRef.current?.pause(); },
+    onPlayOriginal: () => actions.onReplayCurrent(false, 0, undefined, true),
+    onAdvance: () => (mode === PracticeMode.FEEDBACK ? actions.onContinue() : actions.onSkip('next')),
+    isAtLineEnd: () => !!currentSub && !!videoRef.current && videoRef.current.currentTime >= currentSub.endTime - 0.15,
+  });
+  usePracticeClock('dictation', dictLang, shadow.phase === 'recording');
+  const growth = useStudioGrowth({ videoId, showComplete, isCustomWatch: !!watch });
+  useEffect(() => { if (bdActive) { record('breakdown'); growth.noteMissed(currentSub?.id); } }, [bdActive?.lineId]); // eslint-disable-line react-hooks/exhaustive-deps
   const showCenterPlay = !isPlaying && mode === PracticeMode.LISTENING && !recording && !showSectionComplete && !showComplete;
 
   const menuItems: MenuItem[] = [
     { label: <><Bookmark size={15} /> {t('studio.savedLinesFromVideo')}{savedIds.size > 0 && <span className="ml-auto text-mute">{savedIds.size}</span>}</>, onClick: () => actions.onToggleSavedList(true) },
+    { label: <><span className="flex-1">{t('watch.bilingual')}</span>{watchTrans && <Check size={15} className="text-accent" />}</>, onClick: toggleWatchTrans },
   ];
   if (canType && hasClozeAi && !bdActive) {
     menuItems.push({
@@ -233,30 +290,13 @@ const Studio: React.FC = () => {
       <Scissors size={14} /> {bd.state.status === 'loading' ? t('studio.breakdownLoading') : t('studio.breakdown')}
     </Btn>
   ) : null;
-  const ratioRow = (
-    <MenuRow label={t('studio.ratioLabel')}>
-      <Seg size="sm" className="w-full [&>button]:flex-1" value={videoShare} onChange={setVideoShare} options={
-        [70, 60, 50, 40].map(v => ({ value: v, label: `${v / 10}:${10 - v / 10}` }))
-      } />
-    </MenuRow>
+  const menuPanel = (
+    <StudioMenuPanel
+      isBlur={isBlur} hasClozeAi={hasClozeAi} blurPlaybackMode={blurPlaybackMode}
+      onSetBlurPlaybackMode={actions.onSetBlurPlaybackMode} effectiveLevel={effectiveLevel}
+      onSetLevel={setLevel} videoShare={videoShare} onSetVideoShare={setVideoShare}
+    />
   );
-  const modeRow = isBlur ? (
-    <MenuRow label={t('studio.playbackLabel')}>
-      <Seg size="sm" className="w-full [&>button]:flex-1" value={blurPlaybackMode} onChange={actions.onSetBlurPlaybackMode} options={[
-        { value: BlurPlaybackMode.SENTENCE_BY_SENTENCE, label: t('studio.stepLabel'), title: t('studio.stepTitle') },
-        { value: BlurPlaybackMode.CONTINUOUS, label: t('studio.flowLabel'), title: t('studio.flowTitle') },
-      ]} />
-    </MenuRow>
-  ) : hasClozeAi ? (
-    <MenuRow label={t('studio.clozeLabel')}>
-      <Seg size="sm" className="w-full [&>button]:flex-1" value={effectiveLevel} onChange={setLevel} options={[
-        { value: 'easy', label: t('studio.clozeEasy'), title: t('studio.clozeEasyTitle') },
-        { value: 'medium', label: t('studio.clozeMedium'), title: t('studio.clozeMediumTitle') },
-        { value: 'full', label: t('studio.clozeFull'), title: t('studio.clozeFullTitle') },
-      ]} />
-    </MenuRow>
-  ) : null;
-  const menuPanel = <>{modeRow}{ratioRow}</>;
 
   const topBar = useTopAutoHide();
   const timeLabel = videoRef.current && Number.isFinite(videoRef.current.duration)
@@ -297,7 +337,7 @@ const Studio: React.FC = () => {
           </div>
           {actions.onSwitchWay && practiceRecord && (
             <WayBar current={isBlur ? 'blur' : 'dict'} record={practiceRecord} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema"
-              disabled={recording} blocked={recording || showComplete || showSectionComplete || !!bdActive || showSavedList || defOpen || !!retry} onSelect={actions.onSwitchWay} />
+              disabled={recording} blocked={recording || showComplete || showSectionComplete || !!bdActive || showSavedList || defOpen || !!retry || !!tutorTarget} onSelect={actions.onSwitchWay} />
           )}
           <span className="shrink-0 h-[42px] px-4 rounded-full bg-page border border-line text-ink flex items-center tabular-nums">
             {t('studio.lineCount', { current: stripAt + 1, total: stripLines.length })}
@@ -330,7 +370,7 @@ const Studio: React.FC = () => {
                 </div>
               ) : isBlur ? (
                 <div className="flex flex-col items-center gap-5">
-                  <BlurLine key={currentSub.id} text={currentSub.text} onLookup={lookup} onReveal={() => record('blur')} />
+                  <BlurLine key={currentSub.id} text={currentSub.text} onLookup={lookup} onReveal={() => { record('blur'); growth.noteMissed(currentSub.id); if (dictLang) void recordVocabListenMissed(dictLang, currentSub.text).catch(console.error); }} />
                   {isStep && (!isPlaying || loopOn) && (
                     <Btn tone="accent" onClick={actions.onContinue}>{t('common.nextLine')} <ChevronRight size={16} /></Btn>
                   )}
@@ -355,6 +395,11 @@ const Studio: React.FC = () => {
                     <p key={s.text} className="max-w-2xl px-4 py-3 rounded-xl bg-shade text-left text-[15px] leading-relaxed fade-in">{s.note}</p>
                   ))}
                   {bdActive.reviewing && bdLast && <SoundNotes lineText={bdStep.text} sounds={bdActive.sounds} />}
+                  {bdActive.reviewing && tutorReady && (
+                    <Btn size="sm" flat onClick={openBreakdownTutor} title={t('tutor.askTitle')}>
+                      <MessageCircleQuestion size={14} /> {t('tutor.askBtn')}
+                    </Btn>
+                  )}
                 </div>
               ) : (
                 <>
@@ -364,15 +409,25 @@ const Studio: React.FC = () => {
                     blanks={blanks}
                     splitVersion={splitVersion}
                     onComplete={correct => (correct && mode === PracticeMode.FEEDBACK ? actions.onContinue() : actions.onInputComplete(correct))}
-                    onStartInput={actions.onStartInput}
+                    onStartInput={() => { shadow.clearGap(); actions.onStartInput(); }}
+                    onEmptyChange={empty => { if (!empty) shadow.clearGap(); setHasTyped(!empty); }}
                     onReplay={actions.onReplayCurrent}
                     onTogglePlay={actions.onTogglePlay}
                     timedWords={timedWords}
                     onLookup={lookup}
                     extra={offerBtn}
                     inputExtra={bdBtn}
-                    onResult={o => { if (!o.correct) record('wrong'); else if (o.helped) record('peek'); }}
+                    onResult={o => {
+                      if (!o.correct) { record('wrong'); growth.noteMissed(currentSub.id); if (dictLang) void recordVocabListenMissed(dictLang, currentSub.text).catch(console.error); }
+                      else if (o.helped) { record('peek'); growth.noteMissed(currentSub.id); if (dictLang) void recordVocabListenMissed(dictLang, currentSub.text).catch(console.error); }
+                      else if (dictLang) void recordVocabListenKnown(dictLang, currentSub.text).catch(console.error);
+                    }}
                   />
+                  {feedbackTrans && (
+                    <p data-studio-trans className="max-w-2xl text-sm text-mute leading-relaxed fade-in">
+                      {feedbackTrans}
+                    </p>
+                  )}
                   {canType && (bd.state.status === 'failed' || (clozeProgress && effectiveLevel !== 'full')) && (
                     <p className="text-xs text-mute">
                       {bd.state.status === 'failed' ? t('studio.breakdownFailed') : t('studio.clozePreparing', clozeProgress!)}
@@ -381,6 +436,7 @@ const Studio: React.FC = () => {
                 </>
               )}
               {(bdActive || isBlur) && offerBtn}
+              {currentSub && !watching && !bdActive && <ShadowingBar shadow={shadow} variant="sheet" />}
           </div>
         </div>
         {keysPinned && (
@@ -393,83 +449,43 @@ const Studio: React.FC = () => {
         <Transport menuItems={menuItems} menuPanel={menuPanel} pinned={keysPinned} onTogglePinned={toggleKeysPinned} />
       </section>
 
-      {showSectionComplete && (
-        <Overlay title={t('studio.sectionDoneTitle', { n: currentSectionIndex + 1 })} body={t('studio.sectionDoneBody')}>
-          <Btn onClick={() => actions.onSetShowSectionComplete(false)}><RotateCcw size={16} /> {t('studio.review')}</Btn>
-          {retryBtn}
-          <Btn onClick={actions.onStopAfterSection}>{t('studio.stopHere')}</Btn>
-          <Btn tone="accent" onClick={actions.onNextSection} autoFocus>{t('studio.nextSection')} <ArrowRight size={16} /></Btn>
-        </Overlay>
-      )}
-
-      {showComplete && watch && (
-        <Overlay title={t('studio.customFinTitle')} body={t('studio.customFinBody')} stats={[
-          [String(practisedN), t('studio.statLines')],
-        ]}>
-          {retryBtn}
-          <Btn onClick={actions.onExit}>{t('studio.backToVideosBtn')}</Btn>
-          <Btn tone="accent" onClick={() => { clearStuck(); actions.onNextSet(); }} autoFocus>{t('studio.nextSet')} <ArrowRight size={16} /></Btn>
-        </Overlay>
-      )}
-
-      {showComplete && !watch && (
-        <Overlay title={t('studio.finTitle')} body={t('studio.finBody', { name: videoName })} stats={[
-          [String(fullSubtitles.length), t('studio.statLines')],
-          [String(savedIds.size), t('studio.statSaved')],
-        ]}>
-          {retryBtn}
-          <Btn onClick={() => { clearStuck(); actions.onRestart(); }}><RotateCcw size={16} /> {t('studio.startOver')}</Btn>
-          <Btn tone="accent" onClick={actions.onExit} autoFocus>{t('studio.backToVideosBtn')}</Btn>
-        </Overlay>
-      )}
-
-      {bdHint ? (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-24 z-30">
-          <Stamp tone="accent-soft" className="shadow-card">{bdHint}</Stamp>
-        </div>
-      ) : autoUndo && (
-        <UndoToast nonce={autoUndo.n} message={t('studio.autoAddedToast')} undoLabel={t('studio.undo')} onUndo={undoAutoAdd} onDismiss={dismissUndo} />
-      )}
-
-
-      {showSavedList && <SavedDrawer />}
-      {defOpen && (
-        <DefinitionPanel key={def.word} def={def} onClose={closeDef} onWordToAnki={actions.onWordToAnki} onExplain={explain} onKeepWord={keepWord}
-          say={currentSub && videoId ? { videoId, text: currentSub.text, start: currentSub.startTime, end: currentSub.endTime } : null} />
-      )}
-      {retry && <ReviewSession cards={retry} onClose={closeRetry} />}
+      <StudioOverlays
+        videoId={videoId}
+        videoName={videoName}
+        currentSub={currentSub}
+        currentSectionIndex={currentSectionIndex}
+        fullCount={fullSubtitles.length}
+        practisedN={practisedN}
+        savedCount={savedIds.size}
+        watch={watch}
+        showSectionComplete={showSectionComplete}
+        showComplete={showComplete}
+        retryBtn={retryBtn}
+        onReviewSection={() => actions.onSetShowSectionComplete(false)}
+        onStopAfterSection={actions.onStopAfterSection}
+        onNextSection={actions.onNextSection}
+        onExit={actions.onExit}
+        onNextSet={() => { clearStuck(); actions.onNextSet(); }}
+        onRestart={() => { clearStuck(); growth.resetRun(); actions.onRestart(); }}
+        bdHint={bdHint}
+        autoUndo={autoUndo}
+        onUndoAutoAdd={undoAutoAdd}
+        onDismissUndo={dismissUndo}
+        showSavedList={showSavedList}
+        def={def}
+        onCloseDef={closeDef}
+        onWordToAnki={actions.onWordToAnki}
+        onExplain={explain}
+        onKeepWord={keepWord}
+        onAskTutorFromDef={tutorReady ? openDefTutor : undefined}
+        retry={retry}
+        onCloseRetry={closeRetry}
+        tutorTarget={tutorTarget}
+        onCloseTutor={() => setTutorTarget(null)}
+        relistenCompare={growth.relistenCompare}
+      />
     </div>
   );
 };
-
-const MenuRow: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({ label, hint, children }) => (
-  <div className="px-2.5 py-2 flex flex-col gap-2">
-    <span className="text-xs text-mute">{label}</span>
-    {children}
-    {hint && <span className="text-xs text-mute leading-snug max-w-[14rem]">{hint}</span>}
-  </div>
-);
-
-const Overlay: React.FC<{ title: string; body: string; stats?: [string, string][]; children: React.ReactNode }> = ({ title, body, stats, children }) => (
-  <div className="absolute inset-0 z-20 flex items-end">
-    <Card className="w-full !rounded-b-none !rounded-t-3xl !border-0 !shadow-none px-6 lg:px-24 pt-8 pb-8 flex flex-col gap-6 fade-in">
-      <div className="flex-1 space-y-3">
-        <h2 className="text-[28px] font-semibold tracking-[-0.02em] leading-tight">{title}</h2>
-        <p className="text-sm text-mute leading-relaxed">{body}</p>
-        {stats && (
-          <div className="flex gap-10 pt-3">
-            {stats.map(([n, label]) => (
-              <div key={label}>
-                <div className="text-2xl leading-none tabular-nums">{n}</div>
-                <div className="text-xs text-mute mt-1.5">{label}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="flex flex-wrap flex-row-reverse justify-end gap-2.5">{children}</div>
-    </Card>
-  </div>
-);
 
 export default Studio;

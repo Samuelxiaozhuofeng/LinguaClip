@@ -41,6 +41,11 @@ internal object AnkiRoutes {
         fields = args.optJSONArray("fields").toStringList(),
         tags = args.optJSONArray("tags").toStringList(),
       )
+      "anki.deckWords" -> AnkiDroidBridge.deckWords(
+        context = ctx,
+        deckName = if (!args.isNull("deckName")) args.optString("deckName", "") else if (!args.isNull("deck")) args.optString("deck", "") else "",
+        fieldIndex = args.optInt("fieldIndex", 0),
+      )
       else -> throw IllegalArgumentException("unknown method: $method")
     }
   }

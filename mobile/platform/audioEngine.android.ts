@@ -345,12 +345,12 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     },
     pause() {
       pauseQueued = true;
-      void enqueue(async () => {
+      return enqueue(async () => {
         if (disposed) return;
         pauseQueued = false;
         const snap = await callAndroid<PlaybackSnapshot>('playback.pause');
         applySnapshot(snap);
-      }).catch(e => console.error('[audioEngine.android pause]', e));
+      }).catch(e => { console.error('[audioEngine.android pause]', e); });
     },
     seek(sec, autoPlay = false) {
       const clamped = Math.max(0, sec);

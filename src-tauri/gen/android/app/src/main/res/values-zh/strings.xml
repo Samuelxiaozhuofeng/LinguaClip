@@ -1,0 +1,6 @@
+<resources>
+    <string name="shortcut_continue_short">继续听</string>
+    <string name="shortcut_continue_long">继续听上次素材</string>
+    <string name="shortcut_review_short">复习</string>
+    <string name="shortcut_review_long">复习到期卡片</string>
+</resources>

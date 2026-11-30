@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, X, Check, Plus, Sparkles, BookmarkPlus, BookmarkCheck, Volume2 } from 'lucide-react';
+import { Loader2, X, Check, Plus, Sparkles, BookmarkPlus, BookmarkCheck, Volume2, MessageCircleQuestion } from 'lucide-react';
 import * as AI from '../utils/ai';
 import { DictEntry, Seg, Sense, senseToAnki } from '../utils/dictionary';
 import { Btn, Card, Stamp } from './ui';
@@ -7,11 +7,18 @@ import { useT } from '../utils/i18n';
 import { escHtml, withAiBlock } from '../utils/anki';
 import { useClip } from './ReviewSession';
 import type { Source } from '../utils/clips';
-import { getVideoRecord } from '../utils/videoStorage';
+import { getAllVideoRecords, getVideoRecord } from '../utils/videoStorage';
+import { getAllCards } from '../utils/review';
+import { hasRealSourceWordCard, type WordSaveOutcome } from '../utils/storyStudio';
 import { loadWords } from '../utils/wordTimes';
 import { locateWord, type WordSpot } from '../utils/wordAudio';
-import { getWordVoice } from '../utils/storage';
+import { getCrossAppear, getWordVoice } from '../utils/storage';
 import { wordVoiceUrl } from '../utils/wordVoice';
+import type { DictEntryWithMeta } from '../utils/dictRecommend';
+import type { DictLang } from '../utils/dictionary';
+import { detectLang } from '../utils/langDetect';
+import { inferVideoLang, recordVocabKnown, recordVocabLookup } from '../utils/vocabBrain';
+import CrossAppearRow from './CrossAppearRow';
 
 // Single word-definition surface for both learning modes: a small card beside the
 // clicked word (below it, or above when there's more room there), closed by Esc, the X or a click outside. A dictionary entry is
@@ -137,16 +144,40 @@ const DefinitionPanel: React.FC<{
   onClose: () => void;
   onWordToAnki?: WordToAnki;
   onExplain?: () => void;
-  onKeepWord?: (word: string, definition: string, example: string, ai: string) => void;
+  onKeepWord?: (word: string, definition: string, example: string, ai: string) => void | WordSaveOutcome | Promise<void | WordSaveOutcome>;
+  onAskTutor?: () => void;
   say?: SayLine | null;
-}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, say }) => {
+}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say }) => {
   const t = useT();
   const [add, setAdd] = useState<AddState>({ sent: new Set(), busy: null, failed: null });
   const [kept, setKept] = useState<Set<string>>(new Set());
+  const [alreadyHint, setAlreadyHint] = useState(false);
 
   // Its own little player: the page's video keeps its place and its pause. Gone with the popup.
   const clip = useClip();
   const [spot, setSpot] = useState<{ src: Source | null; at: WordSpot | null } | null>(null); // null = still finding it
+  const [wordLang, setWordLang] = useState<DictLang | null>(null);
+  const [isGenerated, setIsGenerated] = useState(false);
+  const lookedRecordedRef = useRef<string>('');
+  useEffect(() => {
+    if (!def.word) { setWordLang(null); setIsGenerated(false); return; }
+    let live = true;
+    const resolveRec = say?.videoId
+      ? getVideoRecord(say.videoId).catch(() => null)
+      : Promise.resolve(null);
+    resolveRec.then(rec => {
+      if (!live) return;
+      setIsGenerated(rec?.generated === true);
+      const finalLang = (rec ? inferVideoLang(rec) : null) ?? detectLang([def.context || '', def.word || '']);
+      setWordLang(finalLang);
+      const sig = `${finalLang ?? ''}\0${def.word}`;
+      if (finalLang && def.word && !/\s/.test(def.word.trim()) && !def.loading && lookedRecordedRef.current !== sig) {
+        lookedRecordedRef.current = sig;
+        void recordVocabLookup(finalLang, def.word).catch(console.error);
+      }
+    });
+    return () => { live = false; };
+  }, [def.word, def.context, def.loading, say?.videoId]);
   useEffect(() => {
     if (!say || !def.word) return;
     let live = true;
@@ -182,11 +213,24 @@ const DefinitionPanel: React.FC<{
     return entry?.senses[s] ? senseToAnki(entry, entry.senses[s]) : null;
   };
 
-  const keep = (id: string) => {
+  const keep = async (id: string) => {
     const fields = fieldsOf(id);
     if (!onKeepWord || !def.word || !fields) return;
     setKept(k => new Set(k).add(id));
-    onKeepWord(def.word, fields.definition, fields.example ?? '', aiNoteOf(def));
+    if (isGenerated) {
+      const [cards, records] = await Promise.all([
+        getAllCards().catch(() => []),
+        getAllVideoRecords().catch(() => []),
+      ]);
+      const genIds = new Set<string>(say?.videoId ? [say.videoId] : []);
+      for (const r of records) if (r.generated) genIds.add(r.id);
+      if (hasRealSourceWordCard(cards, def.word, wordLang, genIds)) {
+        setAlreadyHint(true);
+        return;
+      }
+    }
+    const outcome = await Promise.resolve(onKeepWord(def.word, fields.definition, fields.example ?? '', aiNoteOf(def)));
+    if (outcome === 'already_exists') setAlreadyHint(true);
   };
 
   const send = async (id: string) => {
@@ -197,6 +241,8 @@ const DefinitionPanel: React.FC<{
     try {
       await onWordToAnki(def.word, withAiBlock(fields.definition, aiNoteOf(def)), fields.example);
       setAdd(a => ({ sent: new Set(a.sent).add(id), busy: null, failed: null }));
+      const lang = wordLang ?? detectLang([def.context || '', def.word]);
+      if (lang && !/\s/.test(def.word.trim())) void recordVocabKnown(lang, def.word).catch(console.error);
     } catch {
       setAdd(a => ({ ...a, busy: null, failed: id }));
     }
@@ -246,24 +292,33 @@ const DefinitionPanel: React.FC<{
             <p className="text-sm text-accent">{t('definition.noPick')}{def.pick.note && ` ${def.pick.note}`}</p>
           )}
           {def.pick?.culture && pickIndex === null && <CultureNote text={def.pick.culture} />}
-          {def.dict.map((e, ei) => (
-            <div key={ei} className="space-y-3">
-              <div className="flex items-baseline gap-3 flex-wrap">
-                <h4 className="font-serif text-2xl leading-none break-words">{e.word}</h4>
-                {ei === 0 && sayBtn}
-                {e.phonetic && <span className="text-sm text-mute font-mono">{e.phonetic}</span>}
-                {/* Local dictionaries each name themselves (their licences ask for credit). */}
-                {(ei === 0 || e.dictName !== def.dict![ei - 1].dictName) && <Stamp tone="shade">{e.dictName ?? t(`dict.${e.source}`)}</Stamp>}
+          {def.dict.map((e, ei) => {
+            const meta = (e as DictEntryWithMeta).meta;
+            return (
+              <div key={ei} className="space-y-3">
+                <div className="flex items-baseline gap-2.5 flex-wrap">
+                  <h4 className="font-serif text-2xl leading-none break-words">{e.word}</h4>
+                  {ei === 0 && sayBtn}
+                  {e.phonetic && <span className="text-sm text-mute font-mono">{e.phonetic}</span>}
+                  {meta?.pitch?.slice(0, 2).map((p, pi) => (
+                    <Stamp key={`p-${pi}`} tone="shade">[{p.positions.join(',')}]</Stamp>
+                  ))}
+                  {meta?.freq?.slice(0, 2).map((f, fi) => (
+                    <Stamp key={`f-${fi}`} tone="shade">{f.dict} {f.label}</Stamp>
+                  ))}
+                  {/* Local dictionaries each name themselves (their licences ask for credit). */}
+                  {(ei === 0 || e.dictName !== def.dict![ei - 1].dictName) && <Stamp tone="shade">{e.dictName ?? t(`dict.${e.source}`)}</Stamp>}
+                </div>
+                {e.note && <p className="text-xs text-mute">{e.note}</p>}
+                <ul className="space-y-1">
+                  {e.senses.map((s, si) => {
+                    const picked = ++n === pickIndex;
+                    return <SenseRow key={si} sense={s} picked={picked} note={def.pick?.note} culture={def.pick?.culture} action={action(`${ei}:${si}`)} />;
+                  })}
+                </ul>
               </div>
-              {e.note && <p className="text-xs text-mute">{e.note}</p>}
-              <ul className="space-y-1">
-                {e.senses.map((s, si) => {
-                  const picked = ++n === pickIndex;
-                  return <SenseRow key={si} sense={s} picked={picked} note={def.pick?.note} culture={def.pick?.culture} action={action(`${ei}:${si}`)} />;
-                })}
-              </ul>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : def.data ? (
         <div className="flex gap-3 items-start">
@@ -283,7 +338,20 @@ const DefinitionPanel: React.FC<{
       ) : (
         <p className="text-sm text-mute">{t('definition.emptyHint')}</p>
       )}
+      {alreadyHint && (
+        <p className="mt-2.5 text-xs text-mute" role="status">{t('story.alreadyInDeck')}</p>
+      )}
+      {!def.loading && def.word && getCrossAppear() && (
+        <CrossAppearRow word={def.word} lang={wordLang} excludeVideoId={say?.videoId} fallbackText={def.context || def.word} compact />
+      )}
     </div>
+    {onAskTutor && !def.loading && def.word && (
+      <div className="shrink-0 border-t border-line px-4 py-2 flex justify-end">
+        <Btn size="sm" flat onClick={onAskTutor} title={t('tutor.askTitle')}>
+          <MessageCircleQuestion size={14} /> {t('tutor.askBtn')}
+        </Btn>
+      </div>
+    )}
   </Card>
   </div>
   );

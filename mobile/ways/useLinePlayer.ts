@@ -13,6 +13,21 @@ import {
   type EngineCue,
 } from '../platform/audioEngine';
 import { clearPlayingProbe, setPlayingProbe } from '../../utils/today';
+import { getSpeed, saveSpeed, SPEEDS as DESKTOP_SPEEDS } from '../../utils/speedPref';
+
+// Dictation / Cloze / Custom show a binary 0.75× / 1.0× slow toggle (DictDock, ClozeBar), so by default
+// only 0.75× restores; a way with more steps (Blur 0.75 / 1 / 1.25) passes them. Anything else → 1×,
+// so the audio never plays faster than its button claims.
+export function readLinePlayerSpeed(allowed: readonly number[] = [0.75, 1]): number {
+  const v = getSpeed('dictation');
+  return allowed.includes(v) ? v : 1;
+}
+
+export function writeLinePlayerSpeed(r: number): number {
+  const safe = DESKTOP_SPEEDS.dictation.includes(r) ? r : 1;
+  saveSpeed('dictation', safe);
+  return safe;
+}
 
 export interface LinePlayer {
   bindAudio: (el: HTMLAudioElement | null) => void;
@@ -27,21 +42,26 @@ export interface LinePlayer {
   playSubtitle: (line: Subtitle, pad?: number) => void;
   /** Play the last line given to playLine again. */
   replay: () => void;
-  pause: () => void;
+  pause: () => Promise<void>;
   /** Pause if playing, else replay the current line. */
   toggle: () => void;
   /** The index last given to playLine (-1 before the first). */
   current: number;
+  /** Monotonic count incremented only when playback reaches a line's holdAt end. */
+  holdEndCount: number;
 }
 
-export function useLinePlayer(record: VideoRecord, lines: Subtitle[]): LinePlayer {
+export function useLinePlayer(record: VideoRecord, lines: Subtitle[], rates?: readonly number[]): LinePlayer {
   const [ready, setReady] = useState(false);
   const [errorCode, setErrorCode] = useState('');
   const [playing, setPlaying] = useState(false);
-  const [rate, setRateState] = useState(1);
+  const [rate, setRateState] = useState(() => readLinePlayerSpeed(rates));
   const [current, setCurrent] = useState(-1);
+  const [holdEndCount, setHoldEndCount] = useState(0);
   const engine = useRef<AudioEngine | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
   const linesRef = useRef(lines);
   linesRef.current = lines;
   const pending = useRef<{ i: number; pad: number } | null>(null);
@@ -84,7 +104,12 @@ export function useLinePlayer(record: VideoRecord, lines: Subtitle[]): LinePlaye
         pending.current = null;
         if (p) start(p.i, p.pad);
       },
-      onHoldEnd: () => { if (!cancelled) setPlaying(false); },
+      onHoldEnd: () => {
+        if (!cancelled) {
+          setPlaying(false);
+          setHoldEndCount(n => n + 1);
+        }
+      },
       onError: code => { if (!cancelled) setErrorCode(code); },
     });
     engine.current = eng;
@@ -101,7 +126,7 @@ export function useLinePlayer(record: VideoRecord, lines: Subtitle[]): LinePlaye
           artworkUri: record.podcast?.image ?? '',
           startSec: linesRef.current[Math.max(0, pending.current?.i ?? 0)]?.startTime ?? 0,
           autoPlay: false,
-          rate: 1,
+          rate: rateRef.current,
           cues,
           stopsSec: [],
         });
@@ -134,11 +159,16 @@ export function useLinePlayer(record: VideoRecord, lines: Subtitle[]): LinePlaye
   }, [playLine]);
 
   const replay = useCallback(() => { if (current >= 0) playLine(current, lastPad.current); }, [current, playLine]);
-  const pause = useCallback(() => { pending.current = null; engine.current?.pause(); }, []);
-  const toggle = useCallback(() => { if (playing) pause(); else replay(); }, [playing, pause, replay]);
-  const setRate = useCallback((r: number) => { setRateState(r); engine.current?.setRate(r); }, []);
+  const pause = useCallback(() => { pending.current = null; return engine.current?.pause() ?? Promise.resolve(); }, []);
+  const toggle = useCallback(() => { if (playing) void pause(); else replay(); }, [playing, pause, replay]);
+  const setRate = useCallback((r: number) => {
+    const safe = writeLinePlayerSpeed(r);
+    rateRef.current = safe;
+    setRateState(safe);
+    engine.current?.setRate(safe);
+  }, []);
 
-  return { bindAudio, ready, errorCode, playing, rate, setRate, playLine, playSubtitle, replay, pause, toggle, current };
+  return { bindAudio, ready, errorCode, playing, rate, setRate, playLine, playSubtitle, replay, pause, toggle, current, holdEndCount };
 }
 
 /** The hidden <audio> the PWA plays through; nothing on Android (native Media3). */

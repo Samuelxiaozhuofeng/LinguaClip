@@ -34,7 +34,11 @@ await build({
           export const installJaDict = async () => {}; export const removeJaDict = async () => {};
           export const onJaDictProgress = async () => () => {};
           export const readCacheText = async (id, kind) => globalThis.__cache.get(id + '.' + kind) ?? null;
-          export const writeCacheText = async (id, kind, text) => { globalThis.__writes.push(id + '.' + kind); globalThis.__cache.set(id + '.' + kind, text); };
+          export const writeCacheText = async (id, kind, text) => {
+            if (globalThis.__beforeWrite) await globalThis.__beforeWrite(id, kind, text);
+            globalThis.__writes.push(id + '.' + kind);
+            globalThis.__cache.set(id + '.' + kind, text);
+          };
           export const fetch = (...a) => globalThis.__fetch(...a);`,
         resolveDir: process.cwd(),
       }));
@@ -162,5 +166,182 @@ await R.cancelTrans('t3');
 release();
 await running;
 assert.ok(!globalThis.__writes.includes('t3.trans'));
+
+// 10. D8: Single-line text edit preserves untouched translations & rejects stale in-flight TransJob
+{
+  const oldTexts = ['Hello there', 'How are you', 'Good night'];
+  const newTexts = ['Hello there', 'How are you doing', 'Good night'];
+
+  // 10a. Legacy cache (no lineHashes): patchTransCacheOnTextEdit updates srt & nulls only the edited line
+  assert.equal(typeof R.patchTransCacheOnTextEdit, 'function', 'D8: patchTransCacheOnTextEdit exported');
+  await R.writeTransCache('t4', oldTexts, 'zh', ['你好', '你好吗', '晚安']);
+  // Strip lineHashes to simulate pre-existing legacy <id>.trans.json
+  const legacyObj = JSON.parse(globalThis.__cache.get('t4.trans'));
+  delete legacyObj.lineHashes;
+  globalThis.__cache.set('t4.trans', JSON.stringify(legacyObj));
+
+  const patched = await R.patchTransCacheOnTextEdit('t4', oldTexts, newTexts);
+  assert.equal(patched, true, 'D8: legacy cache patched in place');
+
+  let askCalls = 0, lastBatchLen = 0;
+  globalThis.__fetch = async (_u, init) => {
+    askCalls++;
+    const n = (JSON.parse(init.body).messages[0].content.match(/^\d+\t/gm) ?? []).length;
+    lastBatchLen = n;
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: ['你最近怎么样'] }) } }] }) };
+  };
+  const afterEdit = await R.prepareTrans('t4', newTexts, 'zh');
+  assert.equal(askCalls, 1, 'D8: only 1 AI batch needed');
+  assert.equal(lastBatchLen, 1, 'D8: only the 1 edited line is re-translated, not all 3');
+  assert.deepEqual(afterEdit, ['你好', '你最近怎么样', '晚安'], 'D8: untouched lines kept, edited line filled');
+
+  // 10b. Direct prepareTrans reconciliation via lineHashes when edited elsewhere
+  askCalls = 0; lastBatchLen = 0;
+  const newTexts2 = ['Hello there!', 'How are you doing', 'Good night'];
+  globalThis.__fetch = async (_u, init) => {
+    askCalls++;
+    const n = (JSON.parse(init.body).messages[0].content.match(/^\d+\t/gm) ?? []).length;
+    lastBatchLen = n;
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: ['你好呀'] }) } }] }) };
+  };
+  const afterDirect = await R.prepareTrans('t4', newTexts2, 'zh');
+  assert.equal(askCalls, 1, 'D8: direct reconcile translates only missing line');
+  assert.equal(lastBatchLen, 1, 'D8: only line 0 sent to AI');
+  assert.deepEqual(afterDirect, ['你好呀', '你最近怎么样', '晚安']);
+
+  // 10c. Stale in-flight TransJob exposes srt/to and is cancelled by patchTransCacheOnTextEdit so late result cannot overwrite
+  await R.writeTransCache('t6', oldTexts, 'zh', ['旧0', null, '旧2']);
+  let releaseStale;
+  globalThis.__fetch = () => new Promise(r => {
+    releaseStale = () => r({ ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: ['过期译1'] }) } }] }) });
+  });
+  const staleRun = R.prepareTrans('t6', oldTexts, 'zh');
+  await new Promise(r => setTimeout(r, 15));
+  const inFlight = R.getTransJob('t6');
+  assert.ok(inFlight && typeof inFlight.srt === 'string' && inFlight.srt.length > 0, 'D8: TransJob exposes srt hash');
+  assert.equal(inFlight.to, 'zh', 'D8: TransJob exposes target language');
+  await R.patchTransCacheOnTextEdit('t6', oldTexts, newTexts);
+  releaseStale();
+  await staleRun;
+  const cachedAfterStale = JSON.parse(globalThis.__cache.get('t6.trans'));
+  assert.deepEqual(cachedAfterStale.lines, ['旧0', null, '旧2'], 'D8: stale in-flight result did not overwrite patched cache');
+
+  // 10d. hooks/useCachedTrans.ts checks job.srt & job.to on both initial read and subscription
+  const { readFileSync } = await import('node:fs');
+  const cachedTransSrc = readFileSync('hooks/useCachedTrans.ts', 'utf8');
+  assert.ok(cachedTransSrc.includes('job.srt === srt') && cachedTransSrc.includes('running.srt === srt'), 'D8: useCachedTrans verifies subtitle hash on initial read and subscription');
+
+  // 11. Legacy cache exact hit upgrades lineHashes (v:1); desktop reader edit patches cache & only re-translates 1 line
+  const legacyTexts = ['First sentence here', 'Second sentence here', 'Third sentence here'];
+  const editedLegacyTexts = ['First sentence here', 'Second sentence fixed', 'Third sentence here'];
+  await R.writeTransCache('t-legacy', legacyTexts, 'zh', ['第一句', '第二句', '第三句']);
+  const stripped = JSON.parse(globalThis.__cache.get('t-legacy.trans'));
+  delete stripped.lineHashes;
+  globalThis.__cache.set('t-legacy.trans', JSON.stringify(stripped));
+  let legacyCalls = 0;
+  globalThis.__fetch = async () => { legacyCalls++; throw new Error('should not call AI on exact hit'); };
+  const exactHit = await R.prepareTrans('t-legacy', legacyTexts, 'zh');
+  assert.deepEqual(exactHit, ['第一句', '第二句', '第三句'], 'Item1: legacy exact hit returns all cached lines');
+  assert.equal(legacyCalls, 0, 'Item1: legacy exact hit makes 0 AI calls');
+  const upgraded = JSON.parse(globalThis.__cache.get('t-legacy.trans'));
+  assert.equal(upgraded.v, 1, 'Item1: upgraded cache stays v:1');
+  assert.ok(Array.isArray(upgraded.lineHashes) && upgraded.lineHashes.length === 3, 'Item1: legacy exact hit writes lineHashes upgrade');
+
+  // Desktop reader files must call patchTransCacheOnTextEdit & check srt/to before accepting trans updates
+  const readerToolsSrc = readFileSync('pro/useReaderTools.ts', 'utf8');
+  const readerPageSrc = readFileSync('pro/ReaderPage.tsx', 'utf8');
+  assert.ok(readerToolsSrc.includes('patchTransCacheOnTextEdit'), 'Item1: pro/useReaderTools.ts calls patchTransCacheOnTextEdit on edit save');
+  assert.ok(
+    (readerPageSrc + readerToolsSrc).includes('job.srt ===') || (readerPageSrc + readerToolsSrc).includes('isMatchingTransJob'),
+    'Item1: desktop reader verifies job.srt & job.to before accepting translation updates',
+  );
+
+  // After legacy upgrade + editing 1 line, only that 1 edited line is sent to AI
+  let editedCalls = 0, editedSent = 0;
+  globalThis.__fetch = async (_u, init) => {
+    editedCalls++;
+    editedSent = (JSON.parse(init.body).messages[0].content.match(/^\d+\t/gm) ?? []).length;
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: ['第二句修正'] }) } }] }) };
+  };
+  const afterLegacyEdit = await R.prepareTrans('t-legacy', editedLegacyTexts, 'zh');
+  assert.equal(editedCalls, 1, 'Item1: 1 AI call after editing 1 line');
+  assert.equal(editedSent, 1, 'Item1: only the 1 edited line is sent to AI');
+  assert.deepEqual(afterLegacyEdit, ['第一句', '第二句修正', '第三句']);
+
+  // Pure helpers: nullEditedTrans immediately nulls only edited line; isMatchingTransJob checks srt, to, cancelled & length
+  assert.deepEqual(
+    R.nullEditedTrans(['甲', '乙', '丙'], legacyTexts, editedLegacyTexts),
+    ['甲', null, '丙'],
+    'Item1: nullEditedTrans immediately clears only edited line',
+  );
+  assert.equal(R.isMatchingTransJob({ srt: 'abc', to: 'zh', lines: ['a', 'b'], cancelled: false }, 'abc', 'zh', 2), true);
+  assert.equal(R.isMatchingTransJob({ srt: 'abc', to: 'zh', lines: ['a', 'b'], cancelled: true }, 'abc', 'zh', 2), false, 'Item1: cancelled job rejected');
+  assert.equal(R.isMatchingTransJob({ srt: 'old', to: 'zh', lines: ['a', 'b'] }, 'abc', 'zh', 2), false, 'Item1: mismatched srt rejected');
+  assert.equal(R.isMatchingTransJob({ srt: 'abc', to: 'en', lines: ['a', 'b'] }, 'abc', 'zh', 2), false, 'Item1: mismatched target language rejected');
+}
+
+// 12. Item 2: Editing 1 line while 100-line translation has finished batches queued behind slow first write keeps all 99 lines
+{
+  const lines100 = Array.from({ length: 100 }, (_, i) => `Sentence number ${i} with several words for batching`);
+  const edited100 = lines100.slice();
+  edited100[50] = 'Sentence number 50 edited text here';
+
+  let releaseFirstWrite;
+  let firstWriteBlocked = false;
+  let aiBatchesDone = 0;
+  globalThis.__beforeWrite = async (id, kind) => {
+    if (id === 't-100' && kind === 'trans' && !firstWriteBlocked) {
+      firstWriteBlocked = true;
+      await new Promise(r => { releaseFirstWrite = r; });
+    }
+  };
+  globalThis.__fetch = async (_u, init) => {
+    const content = JSON.parse(init.body).messages[0].content;
+    const rows = content.match(/^\d+\t.+$/gm) ?? [];
+    aiBatchesDone++;
+    const out = rows.map(r => `译:${r.split('\t')[1].slice(0, 18)}`);
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: out }) } }] }) };
+  };
+
+  try {
+    const run100 = R.prepareTrans('t-100', lines100, 'zh');
+    // Wait until all 100 lines have landed in running.lines while first disk write is still blocked
+    for (let k = 0; k < 100; k++) {
+      const j = R.getTransJob('t-100');
+      if (j && j.lines.filter(Boolean).length === 100 && firstWriteBlocked) break;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const job100 = R.getTransJob('t-100');
+    assert.ok(aiBatchesDone >= 4, `Item2: 100 lines split into multiple batches (got ${aiBatchesDone})`);
+    assert.equal(job100?.lines.filter(Boolean).length, 100, 'Item2: all 100 lines translated in memory before edit');
+    assert.equal(firstWriteBlocked, true, 'Item2: first batch write is still in flight');
+
+    // Edit line 50 while first write is still in flight, then let first write finish
+    const patchPromise = R.patchTransCacheOnTextEdit('t-100', lines100, edited100);
+    await new Promise(r => setTimeout(r, 10));
+    releaseFirstWrite();
+    const patched = await patchPromise;
+    await run100;
+
+    assert.equal(patched, true, 'Item2: patchTransCacheOnTextEdit succeeded');
+    const saved = JSON.parse(globalThis.__cache.get('t-100.trans'));
+    assert.equal(saved.lines.filter(Boolean).length, 99, 'Item2: 99 untouched translations preserved on disk');
+    assert.equal(saved.lines[50], null, 'Item2: edited line 50 nulled');
+
+    // Follow-up prepareTrans must send ONLY line 50 to AI
+    let followupSent = 0;
+    globalThis.__beforeWrite = null;
+    globalThis.__fetch = async (_u, init) => {
+      followupSent = (JSON.parse(init.body).messages[0].content.match(/^\d+\t/gm) ?? []).length;
+      return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines: ['译:50修正'] }) } }] }) };
+    };
+    const final100 = await R.prepareTrans('t-100', edited100, 'zh');
+    assert.equal(followupSent, 1, 'Item2: follow-up prepareTrans only asks AI for the 1 edited line');
+    assert.equal(final100.filter(Boolean).length, 100);
+    assert.equal(final100[50], '译:50修正');
+  } finally {
+    globalThis.__beforeWrite = null;
+  }
+}
 
 console.log('reader: all checks passed');

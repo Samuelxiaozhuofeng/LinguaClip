@@ -77,7 +77,8 @@ await build({
       };
       export const renderSegText = (line: any) => toHtml(SegText({ line }));
       export { SegText, dictSourceLabel, errorKeyOf } from './mobile/WordSheet.tsx';
-      export { isSafeImgUrl, sanitizeSegs, senseFields, aiFields, jaBaseForm, cardWordOf, cardWordForFirst, isEmptyKeep, saveWordCard, phraseSaveFields } from './mobile/useWordLookup.ts';
+      export { isSafeImgUrl, sanitizeSegs, senseFields, aiFields, jaBaseForm, cardWordOf, cardWordForFirst, isEmptyKeep, saveWordCard, keepWordCard, phraseSaveFields } from './mobile/useWordLookup.ts';
+      export { HAPTIC_KEY, haptic, hapticOn, setHapticOn } from './mobile/haptic.ts';
       export { zh } from './utils/i18n.zh.ts';
       export { en } from './utils/i18n.en.ts';
       export { clean } from './utils/cleanHtml.ts';
@@ -536,11 +537,106 @@ await saveWordCard(lineRef, 'come what may', { definition: '<b>whatever happens<
 assert.equal(saveCalls.length, 2);
 assert.equal(saveCalls[1][0], 'addWord', 'non-empty meaning save uses addWord');
 
-// All W4 i18n keys exist in both zh & en
+// =========================================================================
+// 8. keepWordCard resolves true only on real commit & returns false on error
+// =========================================================================
+const { keepWordCard } = uiMod;
+assert.equal(
+  await keepWordCard(null, { definition: 'x', example: '', ai: '' }, { videoId: 'v1', videoName: 'ep.mp3' }, mockWriters),
+  false,
+  'null def returns false without writing',
+);
+assert.equal(
+  await keepWordCard(enDef, { definition: 'to move', example: '', ai: '' }, { videoId: 'v1', videoName: 'ep.mp3' }, mockWriters),
+  true,
+  'successful word write resolves true',
+);
+const failingWriters = {
+  addWord: async () => { throw new Error('idb quota'); },
+  addWordIfNew: async () => { throw new Error('idb aborted'); },
+};
+const origErr = console.error;
+console.error = () => {};
+try {
+  assert.equal(
+    await keepWordCard(enDef, { definition: 'to move', example: '', ai: '' }, { videoId: 'v1', videoName: 'ep.mp3' }, failingWriters),
+    false,
+    'failed word write resolves false instead of rejecting',
+  );
+  assert.equal(
+    await keepWordCard(
+      { ...enDef, phrase: true, word: 'come what may' },
+      { definition: '', example: '', ai: '' },
+      { videoId: 'v1', videoName: 'ep.mp3' },
+      failingWriters,
+    ),
+    false,
+    'failed empty-meaning phrase write resolves false',
+  );
+} finally {
+  console.error = origErr;
+}
+
+// =========================================================================
+// 9. Phone haptic feedback (mobile/haptic.ts) respects switch & missing API
+// =========================================================================
+const { HAPTIC_KEY, haptic, hapticOn, setHapticOn } = uiMod;
+{
+  const hMap = new Map();
+  const prevLS = globalThis.localStorage;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const vibrated = [];
+  globalThis.localStorage = {
+    getItem: k => (hMap.has(k) ? hMap.get(k) : null),
+    setItem: (k, v) => { hMap.set(k, String(v)); },
+    removeItem: k => { hMap.delete(k); },
+    clear: () => { hMap.clear(); },
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { vibrate: pat => { vibrated.push(pat); return true; } },
+  });
+  try {
+    assert.equal(hapticOn(), true, 'haptic defaults to ON');
+    haptic('tick');
+    haptic('success');
+    haptic('error');
+    assert.deepEqual(vibrated, [10, 15, [20, 40, 20]]);
+
+    setHapticOn(false);
+    assert.equal(hMap.get(HAPTIC_KEY), '0');
+    assert.equal(hapticOn(), false);
+    haptic('tick');
+    haptic('success');
+    haptic('error');
+    assert.equal(vibrated.length, 3, 'haptic OFF must never call navigator.vibrate');
+
+    setHapticOn(true);
+    assert.equal(hapticOn(), true);
+    haptic('tick');
+    assert.equal(vibrated.length, 4);
+
+    // Unsupported or throwing navigator.vibrate stays silent
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    assert.doesNotThrow(() => haptic('error'));
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { vibrate: () => { throw new Error('blocked'); } },
+    });
+    assert.doesNotThrow(() => haptic('success'));
+  } finally {
+    globalThis.localStorage = prevLS;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
+  }
+}
+
+// All W4 + Task A/B i18n keys exist in both zh & en
 for (const k of [
   'm.w4NoAudioBanner', 'm.w4KanaNeedDict', 'm.w4KanaDownloadNow', 'm.w4JaBaseForm',
   'm.w4KeepWordBtn', 'm.w4KeepWordShort', 'm.w4KeptWordBtn', 'm.w4KeptWordHint',
   'm.w4BackupNoClips', 'm.w4BackupClipsPending',
+  'm.keepingWord', 'm.keepFailed', 'm.practiceHapticTitle', 'm.practiceHapticHint',
 ]) {
   assert.ok(typeof uiMod.zh[k] === 'string' && uiMod.zh[k].length > 0, `missing zh key ${k}`);
   assert.ok(typeof uiMod.en[k] === 'string' && uiMod.en[k].length > 0, `missing en key ${k}`);

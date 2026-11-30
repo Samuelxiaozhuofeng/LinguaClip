@@ -46,22 +46,38 @@ function notify(): void {
   listeners.forEach(fn => fn());
 }
 
+/** Notify library subscribers (e.g. Home shelf) after non-import local record additions like AI Story Studio. */
+export const notifyLibraryChanged = (): void => notify();
+
 export const IMPORT_QUALITIES = [1080, 720, 480] as const;
 export type ImportQuality = (typeof IMPORT_QUALITIES)[number];
 
 export type QualitySizes = Record<ImportQuality, number | null>;
 
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+const matchesDomain = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
 
-export function isYouTubeUrl(input: string): boolean {
+function httpHostOf(input: string): string | null {
   try {
     const u = new URL(input.trim());
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return null;
+    return u.hostname.toLowerCase().replace(/^www\./, '') || null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isYouTubeUrl(input: string): boolean {
+  const host = httpHostOf(input);
+  return !!host && (matchesDomain(host, 'youtube.com') || host === 'youtu.be');
+}
+
+export function isSupportedVideoUrl(input: string): boolean {
+  const host = httpHostOf(input);
+  if (!host) return false;
+  return matchesDomain(host, 'youtube.com') || host === 'youtu.be'
+    || matchesDomain(host, 'bilibili.com') || host === 'b23.tv'
+    || matchesDomain(host, 'ted.com') || matchesDomain(host, 'vimeo.com');
 }
 
 export function youtubeVideoIdFromUrl(input: string): string | null {
@@ -245,7 +261,7 @@ export function startLocalImport(path: string, lang: string, opts: LocalImportOp
 // starter episode's own transcript (docs/starter.md) — downloaded only, nothing transcribed.
 export async function startPodcastImport(episode: PodcastImport, subs?: LocalImportOptions['subs']): Promise<boolean> {
   const ok = await startImport(episode.audio, episode.lang, true, 1080, subs ? { subs } : {}, episode);
-  if (ok && getLibraryFilter() === 'video') saveLibraryFilter('all');
+  if (ok && getLibraryFilter() !== 'all' && getLibraryFilter() !== 'podcast') saveLibraryFilter('all');
   return ok;
 }
 
@@ -272,7 +288,7 @@ export function retryImport(id: string, convert = false): Promise<boolean> {
     if (!rec || !job) return false;
     const lang = job.lang ?? 'en';
     const quality = (job.quality ?? 1080) as ImportQuality;
-    const stage = isYouTubeUrl(job.source) || rec.podcast ? 'download' as const : 'extract' as const;
+    const stage = isSupportedVideoUrl(job.source) || rec.podcast ? 'download' as const : 'extract' as const;
     // Everything the user chose at the start (own subtitles, conversion, trashing
     // the original) carries over; only the progress starts again.
     const next = { ...job, stage, percent: 0, error: undefined, lang, quality, ...(convert && { convert: true }) };

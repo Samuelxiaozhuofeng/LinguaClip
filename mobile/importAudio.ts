@@ -7,7 +7,7 @@
 import type { VideoRecord } from '../types';
 import type { PodcastImport } from '../utils/importJob';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
-import { deleteVideoCards } from '../utils/review';
+import { deleteVideoCards, keepOrphans } from '../utils/review';
 import { resegment } from '../utils/resegment';
 import { parseSRT } from '../utils/srtParser';
 import * as VideoStorage from '../utils/videoStorage';
@@ -157,12 +157,13 @@ export async function markInterrupted(): Promise<void> {
 
 // Record → its cards → its audio file → its caches. Never the file first: a failure
 // after the record is gone leaves at most an orphan file, swept on the next start.
-export const deleteRecord = (id: string): Promise<void> => outsideRestore(() => remove(id), undefined);
-async function remove(id: string): Promise<void> {
+export const deleteRecord = (id: string, keepCards?: boolean): Promise<void> => outsideRestore(() => remove(id, keepCards), undefined);
+async function remove(id: string, keepCards = false): Promise<void> {
   cancelImport(id);
   await VideoStorage.deleteVideoRecord(id);
   notify();
-  await deleteVideoCards(id);
+  const kept = await deleteVideoCards(id, keepCards);
+  if (kept.length > 0) keepOrphans(kept);
   releaseSrc(id);
   await deleteAudio(id).catch(console.error);
   await deleteCacheTexts(id).catch(console.error);
