@@ -1,4 +1,4 @@
-import { Subtitle, PracticeConfig, AudioPaddingConfig, ClozeLevel, WordFront } from '../types';
+import { Subtitle, PracticeConfig, AudioPaddingConfig, ClozeLevel, WordFront, HomeLayout } from '../types';
 import { CustomConfig, parseCustomConfig } from './customPick';
 import { forgetPosAt, notifySyncDirty, touchPosAt, touchSyncSetting } from './syncMeta';
 
@@ -81,6 +81,19 @@ export const getWordVoice = (): 'clip' | 'tts' => getPracticeConfig().wordVoice 
 export const getMasteredBtn = () => getPracticeConfig().masteredBtn !== false;
 export const getWeekStats = () => getPracticeConfig().weekStats !== false;
 export const getTodayBar = () => getPracticeConfig().todayBar !== false;
+export type { HomeLayout };
+export const normalizeHomeLayout = (value: unknown): HomeLayout =>
+  value === 'grouped' || value === 'gallery' || value === 'workbench' || value === 'cover' ? value : 'grouped';
+export const getHomeLayout = (): HomeLayout => normalizeHomeLayout(getPracticeConfig().homeLayout);
+// Local-only (LOCAL_PRACTICE_FIELDS): patch just this field in the raw stored config, never touch the sync
+// timestamp or fill in defaults — otherwise a layout click could overwrite another device's practice settings.
+export const setHomeLayout = (layout: HomeLayout) => {
+  try {
+    let raw: Record<string, unknown> = {};
+    try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_PRACTICE) || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed; } catch { /* corrupt: start fresh */ }
+    localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify({ ...raw, homeLayout: layout }));
+  } catch { /* stays for this session only */ }
+};
 export const getLooseJudge = () => getPracticeConfig().looseJudge !== false;
 export const getSubtitleMaskOn = () => getPracticeConfig().subtitleMask !== false;
 export const getSlowReplay = () => getPracticeConfig().slowReplay !== false;

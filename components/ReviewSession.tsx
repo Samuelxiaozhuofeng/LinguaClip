@@ -436,6 +436,7 @@ const ReviewSession: React.FC<{
       </section>
       {undo && <ReviewUndoToast key={undo.n} deleted={!!undo.gone} onUndo={unmaster} />}
       {defOpen && <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={keepWord}
+        at={card ? { videoId: card.videoId, start: card.start } : null}
         say={card && source ? { videoId: card.videoId, text: card.text, start: card.start, end: card.end, source } : null} />}
     </div>
   );

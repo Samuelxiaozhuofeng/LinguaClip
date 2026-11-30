@@ -34,6 +34,8 @@ import { useTimedWords } from '../utils/wordTimes';
 import { useTopAutoHide } from '../hooks/useTopAutoHide';
 import { recordVocabListenKnown, recordVocabListenMissed } from '../utils/vocabBrain';
 import WayBar from './WayBar';
+import SpeedPill from './SpeedPill';
+import { useSpeedKeys } from '../hooks/useSpeedKeys';
 import { canAskTutor, surroundingLines } from '../utils/aiTutor';
 import ShadowingBar, { useShadowing } from './ShadowingBar';
 
@@ -43,7 +45,7 @@ const Studio: React.FC = () => {
   const t = useT();
   const { practice, video, saved, anki, actions } = usePracticeContext();
   const { videoId, subtitles, fullSubtitles, sections, currentSectionIndex, currentSubtitleIndex, mode, showSectionComplete, showComplete, learningMode, blurPlaybackMode, videoName, videoLang, watch, practiceRecord, hasReader, hasListen } = practice;
-  const { videoRef, videoSrc, isPlaying, slowReplay } = video;
+  const { videoRef, videoSrc, isPlaying } = video;
   const loopOn = useLoop().on; // a looping line never stops by itself: keep the way on
   const { savedIds, showSavedList } = saved;
   const { ankiStatus } = anki;
@@ -258,6 +260,7 @@ const Studio: React.FC = () => {
 
   const defOpen = def.word !== null;
   const recording = ankiStatus === 'recording';
+  useSpeedKeys(recording || showComplete || showSectionComplete || !!retry || !!tutorTarget);
   const [hasTyped, setHasTyped] = useState(false);
   const shadow = useShadowing({
     line: currentSub, lang: dictLang, timedWords, playing: isPlaying,
@@ -311,9 +314,7 @@ const Studio: React.FC = () => {
         ) : (
           <p className="text-white/70 text-sm">{t('studio.noVideoLoaded')}</p>
         )}
-        {slowReplay && (
-          <span className="pointer-events-none absolute right-4 bottom-3 z-20 px-2.5 py-1 rounded-full bg-ink/80 dark:bg-inverse/80 text-white text-xs font-medium">{t('studio.slowReplayPill')}</span>
-        )}
+        <SpeedPill />
         {showCenterPlay && (
           <button onClick={actions.onTogglePlay} className="absolute inset-0 flex items-center justify-center" aria-label={t('studio.playAriaLabel')}>
             <span className="press rounded-full bg-accent text-white w-16 h-16 flex items-center justify-center"><Play size={26} fill="currentColor" className="ml-1" /></span>
@@ -477,6 +478,7 @@ const Studio: React.FC = () => {
         onWordToAnki={actions.onWordToAnki}
         onExplain={explain}
         onKeepWord={keepWord}
+        phraseTip={isBlur || mode === PracticeMode.FEEDBACK}
         onAskTutorFromDef={tutorReady ? openDefTutor : undefined}
         retry={retry}
         onCloseRetry={closeRetry}

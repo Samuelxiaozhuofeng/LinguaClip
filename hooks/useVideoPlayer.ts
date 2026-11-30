@@ -4,7 +4,9 @@ import { playSpan } from '../utils/wordTimes';
 import { loopMore, pageLoopHeld, LOOP_GAP_MS } from '../utils/loop';
 import { useSpeed } from '../utils/speedPref';
 import { getSlowReplay } from '../utils/storage';
-import { replayRate } from '../utils/studyWays';
+import { replayRate, replaySpan, tallyReplay, NO_REPLAYS } from '../utils/studyWays';
+import { getVolume, saveVolume } from '../utils/volumePref';
+import { setRecordingVolume } from './useAnkiIntegration';
 
 export interface UseVideoPlayerParams {
   videoRef: React.RefObject<HTMLVideoElement>;
@@ -59,7 +61,8 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
   } = params;
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [volume, setVolume] = useState(1);
+  const [volume, setVolumeState] = useState(getVolume);
+  const setVolume = useCallback((v: number) => { setVolumeState(v); saveVolume(v); }, []);
   const [playbackSpeed, setPlaybackSpeed] = useSpeed('dictation');
   const [slowReplay, setSlowReplay] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -71,10 +74,10 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
   const stopAtRef = useRef<number | null>(null);
   useEffect(() => { if (!isPlaying) stopAtRef.current = null; }, [isPlaying]);
 
-  // Temporary 0.75x slow-down from the 2nd manual replay of the same line (docs/watch.md).
+  // Temporary 0.75x slow-down on repeated manual replays of the line (docs/watch.md「重听自动放慢」).
   // Never writes defaultPlaybackRate or global playbackSpeed, and only restores when tempSlowRef is true
   // so Anki recording's 1x playback is never disturbed.
-  const manualReplaysRef = useRef(0);
+  const replaysRef = useRef(NO_REPLAYS);
   const tempSlowRef = useRef(false);
   const clearTempSlow = useCallback(() => {
     if (!tempSlowRef.current) return;
@@ -83,7 +86,7 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     if (videoRef.current) videoRef.current.playbackRate = playbackSpeed;
   }, [playbackSpeed, videoRef]);
   useEffect(() => {
-    manualReplaysRef.current = 0;
+    replaysRef.current = NO_REPLAYS;
     clearTempSlow();
   }, [currentSubtitleIndex, subtitles, playbackSpeed, clearTempSlow]);
   useEffect(() => {
@@ -202,12 +205,13 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     };
   }, [checkVideoTime, clearTempSlow, videoRef]);
 
-  // Volume and speed apart: a volume change while an Anki clip records at 1× must not put the speed back.
-  useEffect(() => { if (videoRef.current) videoRef.current.volume = volume; }, [volume, videoRef]);
-  // Each practice mounts a new <video> while this hook lives on: the speed goes onto whichever element
-  // is there. Checked against defaultPlaybackRate, which the Anki recorder's 1× leaves alone.
+  // Each practice mounts a new <video> while this hook lives on: volume and speed go onto whichever
+  // element is there. Kept apart so a volume change while an Anki clip records at 1× never puts the
+  // speed back; speed is checked against defaultPlaybackRate, which the Anki recorder's 1× leaves alone.
   useEffect(() => {
     const v = videoRef.current;
+    if (v?.dataset.ankiRec) setRecordingVolume(v, volume); // an Anki clip records at full volume
+    else if (v && v.volume !== volume) v.volume = volume;
     if (v && v.defaultPlaybackRate !== playbackSpeed) v.defaultPlaybackRate = v.playbackRate = playbackSpeed;
   });
 
@@ -247,10 +251,10 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     clearLoop();
     if (!fromLoop && fromRatio === 0 && toRatio === undefined) playsRef.current = 0; // a manual replay counts afresh
     if (videoRef.current && sub) {
-      const isManualFullReplay = !fromLoop && !autoAdvanceAfter && fromRatio === 0 && toRatio === undefined && modeRef.current !== PracticeMode.FEEDBACK;
-      if (isManualFullReplay) {
-        manualReplaysRef.current += 1;
-        const { rate, slowed } = replayRate(playbackSpeed, manualReplaysRef.current, getSlowReplay());
+      const isManualReplay = !fromLoop && !autoAdvanceAfter && modeRef.current !== PracticeMode.FEEDBACK;
+      if (isManualReplay) {
+        replaysRef.current = tallyReplay(replaysRef.current, replaySpan(fromRatio, toRatio));
+        const { rate, slowed } = replayRate(playbackSpeed, replaysRef.current.slowed ? 2 : 1, getSlowReplay());
         videoRef.current.playbackRate = rate;
         tempSlowRef.current = slowed;
         setSlowReplay(slowed);

@@ -38,6 +38,10 @@ export const ACTIONS: Def[] = [
   dict('playTyping', k('KeyE', true), 'keys.playTyping', 'shortcuts.gPlay'),
   dict('playFrom', k('KeyJ', true), 'keys.playFrom', 'shortcuts.gPlay', ['dictOut', 'dictBlank', 'reviewBlank']),
   dict('playWord', k('KeyK', true), 'keys.playWord', 'shortcuts.gPlay', ['dictOut', 'dictBlank', 'reviewBlank']),
+  // Speed steps on the dictation remote (docs/phrase.md「听写页底栏」; hooks/useSpeedKeys.ts).
+  dict('slower', k('BracketLeft', true), 'keys.slower', 'shortcuts.gPlay'),
+  dict('faster', k('BracketRight', true), 'keys.faster', 'shortcuts.gPlay'),
+  dict('speedReset', k('Digit0', true), 'keys.speedReset', 'shortcuts.gPlay'),
   dict('prev', k('ArrowUp', true), 'keys.prev', 'shortcuts.gTools'),
   dict('next', k('ArrowDown', true), 'keys.next', 'shortcuts.gTools'),
   dict('skipLine', k('KeyT', true), 'keys.skipLine', 'shortcuts.gTools'),

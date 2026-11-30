@@ -17,7 +17,7 @@ globalThis.localStorage = {
 
 const out = join(tmpdir(), `study-ways-${process.pid}.mjs`);
 await build({
-  stdin: { contents: "export * from './utils/studyWays'; export { lastWayName } from './utils/lastWayCard';", resolveDir: '.', loader: 'ts' },
+  stdin: { contents: "export * from './utils/studyWays'; export { lastWayName } from './utils/lastWayCard'; export { stepSpeed, toggleSpeed, SPEEDS } from './utils/speedPref'; export { getVolume, saveVolume } from './utils/volumePref';", resolveDir: '.', loader: 'ts' },
   bundle: true,
   format: 'esm',
   outfile: out,
@@ -34,7 +34,7 @@ await build({
   }],
 });
 
-const { waysForRecord, sectionSubAt, defaultChoiceForNew, replayRate, SLOW_REPLAY_RATE, lastWayName } = await import(out);
+const { waysForRecord, sectionSubAt, defaultChoiceForNew, replayRate, SLOW_REPLAY_RATE, lastWayName, tallyReplay, replaySpan, NO_REPLAYS, stepSpeed, toggleSpeed, SPEEDS, getVolume, saveVolume } = await import(out);
 
 // 1. waysForRecord: regular video vs podcast vs no Pro reader.
 const video = { videoPath: '/a.mp4', videoFileName: 'a.mp4' };
@@ -90,6 +90,44 @@ assert.deepEqual(replayRate(0.75, 2, true), { rate: 0.75, slowed: false }, 'base
 assert.deepEqual(replayRate(0.5, 3, true), { rate: 0.5, slowed: false }, 'base speed 0.5x is never sped up');
 assert.deepEqual(replayRate(1.0, 2, false), { rate: 1.0, slowed: false }, 'disabled flag keeps base speed');
 assert.deepEqual(replayRate(1.25, 5, false), { rate: 1.25, slowed: false }, 'disabled flag keeps faster base speed');
+
+// 4b. Which manual replays slow the line: each span counts on its own; once slowed, the line stays slow.
+{
+  const line = replaySpan(), w3 = replaySpan(0.3), w7 = replaySpan(0.7), only3 = replaySpan(0.3, 0.4);
+  assert.equal(line, 'line'); assert.notEqual(w3, w7); assert.notEqual(w3, only3);
+  let t = tallyReplay(NO_REPLAYS, w3);
+  assert.equal(t.slowed, false, 'from word 3, first time: normal');
+  t = tallyReplay(t, w7);
+  assert.equal(t.slowed, false, 'from word 7, first time: still normal (long line, typed on)');
+  t = tallyReplay(t, w7);
+  assert.equal(t.slowed, true, 'from word 7 again: slows');
+  t = tallyReplay(t, replaySpan(0.9));
+  assert.equal(t.slowed, true, 'once slowed, a new word stays slow (user 2026-11-29)');
+  let u = tallyReplay(tallyReplay(NO_REPLAYS, line), w3);
+  u = tallyReplay(u, line);
+  assert.equal(u.slowed, true, 'whole line twice, a word replay between: still the 2nd whole replay');
+  assert.equal(tallyReplay(NO_REPLAYS, only3).slowed, false, 'just-this-word once: normal');
+  assert.equal(tallyReplay(tallyReplay(NO_REPLAYS, only3), only3).slowed, true, 'just-this-word twice: slows');
+  assert.deepEqual(NO_REPLAYS, { counts: {}, slowed: false }, 'tally never mutates the empty one');
+}
+
+// 4c. Speed keys: one step, standing at the ends; ⌘0 between 1× and the last other speed.
+{
+  const d = SPEEDS.dictation;
+  assert.equal(stepSpeed(d, 1, -1), 0.75); assert.equal(stepSpeed(d, 1, 1), 1.25);
+  assert.equal(stepSpeed(d, 0.5, -1), 0.5, 'slowest stays'); assert.equal(stepSpeed(d, 2, 1), 2, 'fastest stays');
+  assert.equal(stepSpeed(d, 0.6, -1), 0.5, 'off-list steps to the one below'); assert.equal(stepSpeed(d, 0.6, 1), 0.75);
+  assert.equal(toggleSpeed(1.5, null), 1); assert.equal(toggleSpeed(1, 1.5), 1.5); assert.equal(toggleSpeed(1, null), 0.75);
+}
+
+// 4d. Volume: remembered 0–1, anything else full volume.
+assert.equal(getVolume(), 1, 'nothing stored: full');
+saveVolume(0.3); assert.equal(getVolume(), 0.3);
+saveVolume(0); assert.equal(getVolume(), 0.3, 'muting is not stored: unmute / next launch go back to 0.3');
+store.linguaclip_volume_dictation = 'abc'; assert.equal(getVolume(), 1, 'junk: full');
+store.linguaclip_volume_dictation = '7'; assert.equal(getVolume(), 1, 'out of range: full');
+store.linguaclip_volume_dictation = ''; assert.equal(getVolume(), 1, 'empty: full, not muted');
+delete store.linguaclip_volume_dictation;
 
 // 5. lastWayName matches defaultChoiceForNew when a record has never been started (way === null).
 assert.equal(lastWayName(video, null), 'custom.watch', 'fresh video card label matches default Watch entry');

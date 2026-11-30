@@ -54,6 +54,7 @@ export type ClozeLevel = 'easy' | 'medium' | 'full';
 
 // Practice Configuration
 export type WordFront = 'word' | 'sentence';
+export type HomeLayout = 'grouped' | 'gallery' | 'workbench' | 'cover';
 
 export interface PracticeConfig {
   sectionLength: number; // in minutes. 0 means "Full Video" (no sections)
@@ -69,6 +70,7 @@ export interface PracticeConfig {
   masteredBtn?: boolean; // review shows "Got it" on sentence cards (docs/review.md); default on
   weekStats?: boolean; // home shows the 7-day chart (docs/stats.md); default on
   todayBar?: boolean; // video home shows the "Today" bar (docs/stats.md); default on
+  homeLayout?: HomeLayout; // home shelf layout (docs/stats.md「首页样式」); default 'grouped'
   looseJudge?: boolean; // dictation ignores edge punctuation and case, marks near misses (docs/dictation-judge.md); default on
   subtitleMask?: boolean; // the hard-subtitle mask's menu items, key and block (docs/subtitle-mask.md); default on
   slowReplay?: boolean; // 2nd+ replay of the same line temporarily plays at 0.75x (docs/watch.md); default on

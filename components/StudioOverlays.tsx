@@ -149,6 +149,7 @@ export const StudioOverlays: React.FC<{
   onExplain: () => void;
   onKeepWord: (word: string, definition: string, example: string, ai: string) => void | WordSaveOutcome | Promise<void | WordSaveOutcome>;
   onAskTutorFromDef?: () => void;
+  phraseTip: boolean; // the line under the popup can be dragged across (not the cloze while typing)
   retry: ReviewCard[] | null;
   onCloseRetry: () => void;
   tutorTarget: TutorTarget | null;
@@ -158,7 +159,7 @@ export const StudioOverlays: React.FC<{
   videoId, videoName, currentSub, currentSectionIndex, fullCount, practisedN, savedCount, watch,
   showSectionComplete, showComplete, retryBtn, onReviewSection, onStopAfterSection, onNextSection,
   onExit, onNextSet, onRestart, bdHint, autoUndo, onUndoAutoAdd, onDismissUndo, showSavedList,
-  def, onCloseDef, onWordToAnki, onExplain, onKeepWord, onAskTutorFromDef, retry, onCloseRetry,
+  def, onCloseDef, onWordToAnki, onExplain, onKeepWord, onAskTutorFromDef, phraseTip, retry, onCloseRetry,
   tutorTarget, onCloseTutor, relistenCompare,
 }) => {
   const t = useT();
@@ -215,6 +216,7 @@ export const StudioOverlays: React.FC<{
           onExplain={onExplain}
           onKeepWord={onKeepWord}
           onAskTutor={onAskTutorFromDef}
+          phraseTip={phraseTip}
           say={currentSub && videoId ? { videoId, text: currentSub.text, start: currentSub.startTime, end: currentSub.endTime } : null}
         />
       )}

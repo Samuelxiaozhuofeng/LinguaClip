@@ -277,11 +277,14 @@ const M = await import(out);
   assert.equal(impSplit.restEntries.length, 1);
   assert.equal(impSplit.restEntries[0].kind, 'series');
 
-  // Verify Home.tsx composes books + series BEFORE lead extraction and renders lead SeriesShelfCard
+  // Verify Home.tsx composes books + series BEFORE lead extraction and cover/new views handle series leadEntry
   const homeSrc = readFileSync('components/Home.tsx', 'utf8');
+  const coverSrc = readFileSync('components/HomeCoverView.tsx', 'utf8');
+  const partsSrc = readFileSync('components/HomeLayoutParts.tsx', 'utf8');
   assert.ok(homeSrc.includes('composeShelf(bookEntries)'), 'Home.tsx must compose books + series before lead extraction');
   assert.ok(homeSrc.includes('splitShelfLead(entries)'), 'Home.tsx must extract leadEntry via splitShelfLead');
-  assert.ok(homeSrc.includes('SeriesShelfCard variant="lead"'), 'Home.tsx must render SeriesShelfCard variant="lead" for series leadEntry');
+  assert.ok(coverSrc.includes('SeriesShelfCard variant="lead"'), 'HomeCoverView.tsx must render SeriesShelfCard variant="lead" for series leadEntry');
+  assert.ok(partsSrc.includes("entry.kind === 'series'") && partsSrc.includes('SeriesDrawer'), 'HomeLayoutParts.tsx must handle series entries with SeriesDrawer');
 
   // B2.2 + B2.3 PracticeConfig flags coexist cleanly without clobbering each other
   store.clear();

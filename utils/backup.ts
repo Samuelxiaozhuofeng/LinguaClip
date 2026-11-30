@@ -26,6 +26,8 @@ export const DEVICE_ONLY = [
   'linguaclip_keys',
   'linguaclip_shortcuts',
   'linguaclip_keys_pinned',
+  'linguaclip_volume_dictation',
+  'linguaclip_phrase_hint_seen',
   'linguaclip_install_hint_closed',
   'linguaclip_android_battery_dismissed',
   'linguaclip_podcast_wifi_only',

@@ -473,6 +473,7 @@ const ReaderPage: React.FC<{
       {def.word !== null && (
         <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={lookLine.current ? keepWord : undefined}
           onAskTutor={tutorReady && lookLine.current ? onAskTutorFromDef : undefined}
+          at={lookLine.current ? { videoId: record.id, start: lookLine.current.startTime } : null}
           say={hasMedia && lookLine.current ? { videoId: record.id, text: lookLine.current.text, start: lookLine.current.startTime, end: lookLine.current.endTime } : null} />
       )}
       {tutorTarget && <AiTutorDrawer target={tutorTarget} onClose={() => setTutorTarget(null)} />}

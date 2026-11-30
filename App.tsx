@@ -340,7 +340,7 @@ export default function App() {
         onSetStepReplay: setStepReplay, onSkip: unlessRecording(handleSkip), onProgressSeek: unlessRecording(handleProgressSeek),
         onToggleSaveCurrent: toggleSaveCurrent, onAddToAnki: handleAddToAnki, onWordToAnki: handleWordToAnki,
         onNextSection: unlessRecording(handleNextSectionClick), onStopAfterSection: stopAfterSection,
-        onSetShowSectionComplete: setShowSectionComplete, onSetVolume: setVolume, onSetPlaybackSpeed: setPlaybackSpeed,
+        onSetShowSectionComplete: setShowSectionComplete, onSetVolume: setVolume, onSetPlaybackSpeed: unlessRecording(setPlaybackSpeed),
         onInputComplete: handleInputComplete, onStartInput: () => { if (mode === PracticeMode.LISTENING) setMode(PracticeMode.INPUT); },
         onContinue: unlessRecording(handleContinue), onDeleteSavedItem: deleteSavedItem, onJumpToSaved: unlessRecording(jumpToSaved),
         onSetBlurPlaybackMode: setBlurPlaybackMode,

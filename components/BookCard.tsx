@@ -1,4 +1,4 @@
-// 书架上的折叠电子书卡片（支持主推大卡与网格小卡；封面按需从本地 <ownDir>/covers/ 渲染，绝不存 base64）。
+// 书架上的折叠电子书卡片（大封面样式的主推大卡与网格小卡；封面按需从本地 <ownDir>/covers/ 渲染，绝不存 base64）。
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookOpen, List, Loader2, MoreHorizontal, Play } from 'lucide-react';
 import { LearningMode, type VideoRecord } from '../types';
@@ -26,8 +26,8 @@ export function clearBookCoverCache(bookId: string): void {
   coverCache.delete(bookId);
 }
 
-const BookCoverBox: React.FC<{ bookId: string; title: string; className?: string; children?: React.ReactNode }> = ({
-  bookId, title, className = 'aspect-video rounded-xl', children,
+export const BookCoverBox: React.FC<{ bookId: string; title: string; className?: string; iconSize?: number; children?: React.ReactNode }> = ({
+  bookId, title, className = 'aspect-video rounded-xl', iconSize = 26, children,
 }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [ok, setOk] = useState(true);
@@ -45,11 +45,39 @@ const BookCoverBox: React.FC<{ bookId: string; title: string; className?: string
         <img src={src} alt={title} onError={() => setOk(false)} className="h-[78%] aspect-[2/3] rounded-lg object-cover shadow-card" />
       ) : (
         <div className="flex flex-col items-center gap-1.5 text-mute">
-          <BookOpen size={26} strokeWidth={1.75} />
+          <BookOpen size={iconSize} strokeWidth={1.75} />
         </div>
       )}
       {children}
     </div>
+  );
+};
+
+export const BookMoreMenu: React.FC<{
+  group: BookGroup;
+  deleting?: boolean;
+  size?: 'sm' | 'lg';
+  btnClassName?: string;
+  onOpenChapter: (chapter: VideoRecord) => void;
+  onOpenToc: (group: BookGroup) => void;
+  onDeleteBook: (group: BookGroup) => void;
+}> = ({ group, deleting, size = 'sm', btnClassName = '', onOpenChapter, onOpenToc, onDeleteBook }) => {
+  const t = useT();
+  const menuItems: MenuItem[] = [
+    { label: t('book.tocMenu', { n: group.total }), onClick: () => onOpenToc(group) },
+    { label: t('book.continueChapter', { n: group.activeIndex + 1 }), onClick: () => onOpenChapter(group.activeChapter) },
+    'divider',
+    { label: t('book.deleteWhole'), onClick: () => onDeleteBook(group), disabled: deleting },
+  ];
+  return (
+    <Menu
+      items={menuItems}
+      trigger={(open, toggle) => (
+        <Btn square size={size === 'lg' ? 'md' : size} flat onClick={toggle} title={t('home.more')} aria-label={t('home.more')} className={`${btnClassName} ${open ? '!bg-shade !text-ink' : ''}`}>
+          {deleting ? <Loader2 size={16} className="animate-spin" /> : <MoreHorizontal size={16} />}
+        </Btn>
+      )}
+    />
   );
 };
 
@@ -68,22 +96,8 @@ const BookCard: React.FC<BookCardProps> = ({ group, variant, deleting, onOpenCha
   const vocabLabel = group.avgVocabPct !== null ? t('vocab.knownPct', { n: group.avgVocabPct }) : null;
   const metaParts = [chapterLabel, ...(vocabLabel ? [vocabLabel] : [])];
 
-  const menuItems: MenuItem[] = [
-    { label: t('book.tocMenu', { n: group.total }), onClick: () => onOpenToc(group) },
-    { label: t('book.continueChapter', { n: group.activeIndex + 1 }), onClick: () => onOpenChapter(group.activeChapter) },
-    'divider',
-    { label: t('book.deleteWhole'), onClick: () => onDeleteBook(group), disabled: deleting },
-  ];
-
   const moreBtn = (size: 'sm' | 'lg' = 'sm') => (
-    <Menu
-      items={menuItems}
-      trigger={(open, toggle) => (
-        <Btn square size={size === 'lg' ? 'md' : size} flat onClick={toggle} title={t('home.more')} aria-label={t('home.more')} className={open ? '!bg-shade !text-ink' : ''}>
-          {deleting ? <Loader2 size={16} className="animate-spin" /> : <MoreHorizontal size={16} />}
-        </Btn>
-      )}
-    />
+    <BookMoreMenu group={group} deleting={deleting} size={size} onOpenChapter={onOpenChapter} onOpenToc={onOpenToc} onDeleteBook={onDeleteBook} />
   );
 
   if (variant === 'lead') {

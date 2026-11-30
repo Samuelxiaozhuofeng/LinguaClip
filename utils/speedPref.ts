@@ -29,6 +29,17 @@ export function saveSpeed(place: SpeedPlace, speed: number): void {
   touchSyncSetting(key(place));
 }
 
+// ⌘[ / ⌘] (docs/phrase.md「听写页底栏」): one step along this place's choices, standing still at either end.
+// A speed not among them (never, normally) steps from the nearest one below / above.
+export function stepSpeed(choices: readonly number[], current: number, dir: -1 | 1): number {
+  if (dir < 0) return [...choices].reverse().find(s => s < current) ?? choices[0];
+  return choices.find(s => s > current) ?? choices[choices.length - 1];
+}
+
+// ⌘0: off 1× → 1×; at 1× → back to the last other speed (0.75× when there was none).
+export const toggleSpeed = (current: number, lastOther: number | null): number =>
+  current !== 1 ? 1 : (lastOther ?? 0.75);
+
 // Only a pick goes to storage: the Anki recorder sets the element's rate to 1 directly, never through here.
 export function useSpeed(place: SpeedPlace): [number, (speed: number) => void] {
   const [speed, setSpeed] = useState(() => getSpeed(place));

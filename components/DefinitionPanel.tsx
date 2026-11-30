@@ -19,6 +19,8 @@ import type { DictLang } from '../utils/dictionary';
 import { detectLang } from '../utils/langDetect';
 import { inferVideoLang, recordVocabKnown, recordVocabLookup } from '../utils/vocabBrain';
 import CrossAppearRow from './CrossAppearRow';
+import { useWordMarks, type LineAt } from '../hooks/useWordMarks';
+import { phraseHintSeen } from '../hooks/usePhraseDrag';
 
 // Single word-definition surface for both learning modes: a small card beside the
 // clicked word (below it, or above when there's more room there), closed by Esc, the X or a click outside. A dictionary entry is
@@ -98,13 +100,12 @@ const SegText: React.FC<{ line: Seg[] }> = ({ line }) => (
   </>
 );
 
-// One "+" per meaning. Sent stays sent while the popup is open (no duplicate
-// cards); while one is recording the audio clip, the others wait.
-type AddState = { sent: Set<string>; busy: string | null; failed: string | null };
+// One "+" per meaning. One Anki card per word on a line: once any meaning went, every "+"
+// shows it, reopened or not (useWordMarks); while one is recording the audio clip, the others wait.
+type AddState = { busy: string | null; failed: string | null };
 
-const AddBtn: React.FC<{ id: string; add: AddState; onAdd: (id: string) => void }> = ({ id, add, onAdd }) => {
+const AddBtn: React.FC<{ id: string; add: AddState; sent: boolean; onAdd: (id: string) => void }> = ({ id, add, sent, onAdd }) => {
   const t = useT();
-  const sent = add.sent.has(id);
   const busy = add.busy === id;
   const failed = add.failed === id;
   return (
@@ -147,10 +148,12 @@ const DefinitionPanel: React.FC<{
   onKeepWord?: (word: string, definition: string, example: string, ai: string) => void | WordSaveOutcome | Promise<void | WordSaveOutcome>;
   onAskTutor?: () => void;
   say?: SayLine | null;
-}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say }) => {
+  at?: LineAt | null; // the line a kept word is filed under, when there is no `say` to tell it
+  phraseTip?: boolean; // the line looked up from can be dragged across for a phrase
+}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true }) => {
   const t = useT();
-  const [add, setAdd] = useState<AddState>({ sent: new Set(), busy: null, failed: null });
-  const [kept, setKept] = useState<Set<string>>(new Set());
+  const [add, setAdd] = useState<AddState>({ busy: null, failed: null });
+  const marks = useWordMarks(at !== undefined ? at : say ? { videoId: say.videoId, start: say.start } : null, def.word);
   const [alreadyHint, setAlreadyHint] = useState(false);
 
   // Its own little player: the page's video keeps its place and its pause. Gone with the popup.
@@ -213,10 +216,16 @@ const DefinitionPanel: React.FC<{
     return entry?.senses[s] ? senseToAnki(entry, entry.senses[s]) : null;
   };
 
+  // A line keeps one card per word: keeping another meaning swaps it in, and the ✓ moves with it.
+  const isKept = (id: string) => marks.keptDef !== null && fieldsOf(id)?.definition === marks.keptDef;
+  const ids = def.dict ? def.dict.flatMap((e, ei) => e.senses.map((_, si) => `${ei}:${si}`)) : def.data ? ['ai'] : [];
+  const keptOther = !!onKeepWord && !def.loading && marks.keptDef !== null && ids.length > 0 && !ids.some(isKept);
+
   const keep = async (id: string) => {
     const fields = fieldsOf(id);
     if (!onKeepWord || !def.word || !fields) return;
-    setKept(k => new Set(k).add(id));
+    const before = marks.keptDef; // put back when nothing gets written
+    marks.markKept(fields.definition);
     if (isGenerated) {
       const [cards, records] = await Promise.all([
         getAllCards().catch(() => []),
@@ -225,12 +234,13 @@ const DefinitionPanel: React.FC<{
       const genIds = new Set<string>(say?.videoId ? [say.videoId] : []);
       for (const r of records) if (r.generated) genIds.add(r.id);
       if (hasRealSourceWordCard(cards, def.word, wordLang, genIds)) {
+        marks.markKept(before);
         setAlreadyHint(true);
         return;
       }
     }
     const outcome = await Promise.resolve(onKeepWord(def.word, fields.definition, fields.example ?? '', aiNoteOf(def)));
-    if (outcome === 'already_exists') setAlreadyHint(true);
+    if (outcome === 'already_exists') { marks.markKept(before); setAlreadyHint(true); } else marks.afterKept();
   };
 
   const send = async (id: string) => {
@@ -238,29 +248,32 @@ const DefinitionPanel: React.FC<{
     const fields = fieldsOf(id);
     if (!fields) return;
     setAdd(a => ({ ...a, busy: id, failed: null }));
+    marks.startSend();
     try {
       await onWordToAnki(def.word, withAiBlock(fields.definition, aiNoteOf(def)), fields.example);
-      setAdd(a => ({ sent: new Set(a.sent).add(id), busy: null, failed: null }));
+      marks.markSent();
+      setAdd({ busy: null, failed: null });
       const lang = wordLang ?? detectLang([def.context || '', def.word]);
       if (lang && !/\s/.test(def.word.trim())) void recordVocabKnown(lang, def.word).catch(console.error);
     } catch {
-      setAdd(a => ({ ...a, busy: null, failed: id }));
+      marks.failSend();
+      setAdd({ busy: null, failed: id });
     }
   };
   const action = (id: string) => (
     <div className="shrink-0 flex gap-1.5">
       {onKeepWord && (
         <Btn
-          square size="sm" tone={kept.has(id) ? 'accent-soft' : 'white'}
-          disabled={kept.has(id)}
+          square size="sm" tone={isKept(id) ? 'accent-soft' : 'white'}
+          disabled={isKept(id)}
           onClick={() => keep(id)}
-          title={kept.has(id) ? t('definition.kept') : t('definition.keep')}
+          title={isKept(id) ? t('definition.kept') : t('definition.keep')}
           aria-label={t('definition.keep')}
         >
-          {kept.has(id) ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />}
+          {isKept(id) ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />}
         </Btn>
       )}
-      {onWordToAnki && <AddBtn id={id} add={add} onAdd={send} />}
+      {onWordToAnki && <AddBtn id={id} add={add} sent={marks.ankiSent} onAdd={send} />}
     </div>
   );
 
@@ -340,6 +353,10 @@ const DefinitionPanel: React.FC<{
       )}
       {alreadyHint && (
         <p className="mt-2.5 text-xs text-mute" role="status">{t('story.alreadyInDeck')}</p>
+      )}
+      {keptOther && !alreadyHint && <p className="mt-2.5 text-xs text-mute">{t('definition.keptOther')}</p>}
+      {phraseTip && !def.loading && def.word && !/\s/.test(def.word.trim()) && !phraseHintSeen() && (
+        <p className="mt-2.5 text-xs text-mute">{t('definition.phraseTip')}</p>
       )}
       {!def.loading && def.word && getCrossAppear() && (
         <CrossAppearRow word={def.word} lang={wordLang} excludeVideoId={say?.videoId} fallbackText={def.context || def.word} compact />

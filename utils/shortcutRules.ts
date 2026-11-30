@@ -8,7 +8,7 @@ type Rule = { single: boolean };
 
 // ⌘ / Ctrl + these is the system's or editing's: copy, paste, select all, undo, redo, quit, close, hide, minimise, find, print, save.
 const RESERVED = ['KeyC', 'KeyV', 'KeyA', 'KeyZ', 'KeyY', 'KeyQ', 'KeyW', 'KeyH', 'KeyM', 'KeyF', 'KeyG', 'KeyP', 'KeyS'];
-const MOD_KEYS = /^(Key[A-Z]|Digit\d|ArrowUp|ArrowDown)$/;
+const MOD_KEYS = /^(Key[A-Z]|Digit\d|ArrowUp|ArrowDown|BracketLeft|BracketRight)$/;
 // Keys that print nothing (⌫ / Enter included: ⌘⌫ and ⌘Enter are defaults).
 const SILENT = /^(Space|Enter|Tab|Escape|Backspace|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
 // Keys that type a character: allowed bare only where nothing is typed.

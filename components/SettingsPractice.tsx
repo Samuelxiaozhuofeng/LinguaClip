@@ -3,7 +3,7 @@ import { Field, Group, Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { JaDictRow } from './JaSetup';
 import { refreshShortcuts } from '../utils/shortcuts';
-import { getWatchPrefs, saveWatchPrefs, LISTEN_TRIES, getWeekStats, getTodayBar, getLooseJudge, getSubtitleMaskOn, getSlowReplay, getVocabPct, getVocabMarks, getCrossAppear, getShadowing, getRelistenOn, getSpeakOutput, getStoryStudio, getCondensedPlay, setPracticeFlag } from '../utils/storage';
+import { getWatchPrefs, saveWatchPrefs, LISTEN_TRIES, getWeekStats, getTodayBar, getHomeLayout, setHomeLayout, getLooseJudge, getSubtitleMaskOn, getSlowReplay, getVocabPct, getVocabMarks, getCrossAppear, getShadowing, getRelistenOn, getSpeakOutput, getStoryStudio, getCondensedPlay, setPracticeFlag, type HomeLayout } from '../utils/storage';
 
 interface SettingsPracticeProps {
   sectionLength: number;
@@ -11,7 +11,7 @@ interface SettingsPracticeProps {
   onSaved?: () => void;
 }
 
-// Settings → Practice: how a video is cut into sections, how dictation is judged, the hard-subtitle cover, intensive listening's hard-line plays, Japanese splitting, and the home screen's "Today" bar and week.
+// Settings → Practice: how a video is cut into sections, how dictation is judged, the hard-subtitle cover, intensive listening's hard-line plays, Japanese splitting, and the home screen's layout (grouped / gallery / workbench / cover), "Today" bar and week.
 const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   sectionLength,
   setSectionLength,
@@ -21,6 +21,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [tries, setTries] = useState(() => getWatchPrefs().listenTries);
   const [week, setWeek] = useState(getWeekStats);
   const [today, setToday] = useState(getTodayBar);
+  const [layout, setLayout] = useState(getHomeLayout);
   const [lenient, setLenient] = useState(getLooseJudge);
   const [mask, setMaskOn] = useState(getSubtitleMaskOn);
   const [slowReplay, setSlowReplay] = useState(getSlowReplay);
@@ -143,6 +144,19 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
       </Group>
 
       <Group title={t('settings.group.home')}>
+        <Field label={t('settingsGeneral.homeLayout')} hint={t('settingsGeneral.homeLayoutHint')}>
+          <Seg<HomeLayout>
+            options={[
+              { value: 'grouped', label: t('settingsGeneral.homeLayoutGrouped') },
+              { value: 'gallery', label: t('settingsGeneral.homeLayoutGallery') },
+              { value: 'workbench', label: t('settingsGeneral.homeLayoutWorkbench') },
+              { value: 'cover', label: t('settingsGeneral.homeLayoutCover') },
+            ]}
+            value={layout}
+            onChange={v => { setLayout(v); setHomeLayout(v); onSaved?.(); }}
+            className="flex-wrap"
+          />
+        </Field>
         <div>
           <label className="flex items-center gap-2.5 text-sm cursor-pointer">
             <input type="checkbox" checked={today} onChange={e => { setToday(e.target.checked); setPracticeFlag('todayBar', e.target.checked); onSaved?.(); }} className="w-4 h-4 accent-accent" />

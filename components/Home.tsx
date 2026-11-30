@@ -1,17 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { MoreHorizontal, Loader2, Play } from 'lucide-react';
+import { MoreHorizontal, Loader2 } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
-import { forgetCustomPos, forgetWatchPos, getLastWay, getLibraryFilter, getPracticeConfig, saveLibraryFilter, setLastWay, type LibraryFilter } from '../utils/storage';
+import { forgetCustomPos, forgetWatchPos, getHomeLayout, getLastWay, getLibraryFilter, getPracticeConfig, saveLibraryFilter, setLastWay, type LibraryFilter } from '../utils/storage';
 import { cardFinished, cardWhere, lastWayName } from '../utils/lastWayCard';
-import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import { isTextOnly } from '../utils/mediaKind';
 import { epubSupported, fileNameFromPath, isAudioRecord, isVideoFile, listenDragDrop, trashFile, relatedFilePaths, cacheFilePaths } from '../utils/desktop';
 import { groupBookshelf } from '../utils/bookChapters';
 import { cancelImport, canConvertRetry, canYouTubeLogin, formatImportError, openYouTubeLogin, retryImport, subscribeImportJobs } from '../utils/importJob';
 import { Btn, Menu, MenuItem, Seg, inputCls } from './ui';
 import { DECK_LANGS, langName, videoLang } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
-import VideoCover from './VideoCover';
 import { dialog } from './Dialog';
 import { useT, useLang, type DictKey } from '../utils/i18n';
 import AddVideo from './AddVideo';
@@ -21,7 +20,7 @@ import { cancelPrep, getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } 
 import { cancelLevels } from '../utils/levelPrep';
 import { forgetKeywords } from '../utils/keywordPrep';
 import { forgetPhrases } from '../utils/phrasePrep';
-import { cancelTrans, Listen, PodcastPicker, podcastRate } from '@pro';
+import { cancelTrans, Listen, PodcastPicker } from '@pro';
 import { forgetLooked } from '../utils/readLooked';
 import { forgetMask } from '../utils/subtitleMask';
 import { cancelCloze, clozeStatus, getClozeJob, linesOf, prepareCloze, subscribeCloze } from '../utils/clozePrep';
@@ -32,13 +31,16 @@ import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { audioSyncBadgeText, audioSyncMenuItem } from './SyncAudioMenu';
 import { STAGE_KEYS, buildShelfPositions, composeShelf, deleteTitleKeyFor, filterCounts, matchesLibraryFilter, onlyOneKeyFor, shelfHeadingKey, splitShelfLead } from './HomeShelfHelpers';
-import WeekStats from './WeekStats';
 import TodayBar from './TodayBar';
 import GrowthArchiveModal from './GrowthArchiveModal';
 import HomeEmpty from './HomeEmpty';
-import BookCard, { useHomeBooks } from './BookCard';
+import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
-import SeriesShelfCard from './SeriesShelfCard';
+import HomeCoverView from './HomeCoverView';
+import HomeGroupedView from './HomeGroupedView';
+import HomeGalleryView from './HomeGalleryView';
+import HomeWorkbenchView from './HomeWorkbenchView';
+import type { HomeLayoutProps } from './HomeLayoutParts';
 import { useRecordsVocabPct } from '../utils/vocabBrain';
 
 // Unified Learn shelf: videos, audio files, podcast episodes, articles, and collapsed EPUB books.
@@ -54,12 +56,6 @@ interface HomeProps {
 
 type PrepInfo = { eligible: number; missing: number };
 const SRT_EXT = /\.srt$/i;
-
-const Line: React.FC<{ pct: number; className?: string }> = ({ pct, className = '' }) => (
-  <div className={`h-[2px] bg-line ${className}`}>
-    <div className="h-full bg-mute" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-  </div>
-);
 
 const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled }) => {
   const t = useT();
@@ -111,6 +107,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   }, [articleAsked, onArticleHandled]);
 
   const hasAi = canCloze();
+  const homeLayout = getHomeLayout(); // Settings unmounts Home, so reading once per render is enough
   const sectionLength = getPracticeConfig().sectionLength;
   const vocabPcts = useRecordsVocabPct(videos);
   const shelfPosition = useMemo(() => buildShelfPositions(videos, !!Listen), [videos, sectionLength]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -366,17 +363,40 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     }))} />
   ) : null;
 
-  const ticks = (v: VideoRecord) => {
-    const pos = shelfPosition.get(v.id);
-    if (!pos || pos.customSec !== undefined || pos.listen || pos.lines > 32) return <Line pct={where(v).pct} className="w-[160px]" />;
-    return (
-      <span className="flex gap-[3px]">
-        {Array.from({ length: pos.lines }, (_, i) => (
-          <span key={i} className={`w-[18px] h-1 rounded-sm ${i < pos.line ? 'bg-ink' : i === pos.line ? 'bg-accent' : 'bg-line'}`} />
-        ))}
-      </span>
-    );
+  const todayBarWith = (right?: React.ReactNode) => (
+    <TodayBar lead={allRecords.find(v => !v.importJob && !finished(v))} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={right} />
+  );
+
+  const layoutProps: HomeLayoutProps = {
+    filterSeg,
+    leadEntry,
+    shelfEntries,
+    shelfHeading,
+    onlyOneKey,
+    remembered,
+    onOpenArchive: () => setArchiveOpen(true),
+    shelfPosition,
+    deletingId,
+    where,
+    finished,
+    cardMode,
+    prepLine,
+    more,
+    jobLabel,
+    jobStatus,
+    onResume: v => onResume(v, lastMode(v)),
+    onOpenChapter: openChapter,
+    onOpenToc: openToc,
+    onDeleteBook: handleDeleteBook,
   };
+
+  const LayoutView = homeLayout === 'grouped'
+    ? HomeGroupedView
+    : homeLayout === 'gallery'
+      ? HomeGalleryView
+      : homeLayout === 'workbench'
+        ? HomeWorkbenchView
+        : HomeCoverView;
 
   return (
     <div>
@@ -401,78 +421,16 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
         <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
       ) : (
         <>
-          <TodayBar lead={allRecords.find(v => !v.importJob && !finished(v))} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={filterSeg} />
+          {/* One stable mount for every layout and the empty-filter state: a review started from it must survive a sync that changes what is shown. */}
+          <div className={homeLayout === 'grouped' ? 'max-w-[920px] mx-auto' : ''}>
+            {todayBarWith(homeLayout === 'workbench' && entries.length > 0 ? undefined : filterSeg)}
+          </div>
           {entries.length === 0 ? (
-            <HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : 'video'}
-              onAddLocal={() => setAdding({ path: null })} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
-              podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />
+          <HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : 'video'}
+            onAddLocal={() => setAdding({ path: null })} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
+            podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />
           ) : (
-            <>
-              {leadEntry?.kind === 'book' ? (
-                <BookCard variant="lead" group={leadEntry} deleting={deletingId === leadEntry.bookId}
-                  onOpenChapter={openChapter} onOpenToc={openToc} onDeleteBook={handleDeleteBook} />
-              ) : leadEntry?.kind === 'series' ? (
-                <SeriesShelfCard variant="lead" group={leadEntry} whereOf={where} modeOf={cardMode} moreOf={more} onResume={ep => onResume(ep, lastMode(ep))} />
-              ) : leadEntry && (() => {
-                const lead = leadEntry.record, w = where(lead);
-                return (
-                  <section className="relative">
-                    <button type="button" onClick={() => onResume(lead, lastMode(lead))} className="block w-full" aria-label={t('home.continueMode', { mode: cardMode(lead) })}>
-                      <VideoCover path={lead.videoPath} audio={isAudioRecord(lead)} article={mediaKindOf(lead) === 'article'} image={lead.podcast?.image} className="h-[min(52vh,440px)] rounded-[20px]" />
-                    </button>
-                    <div className="absolute left-6 right-6 bottom-6 flex items-center gap-5 p-4 pl-5 bg-page rounded-2xl shadow-card">
-                      <button type="button" onClick={() => onResume(lead, lastMode(lead))} title={t('home.continueMode', { mode: cardMode(lead) })} aria-label={t('home.continueMode', { mode: cardMode(lead) })}
-                        className="press shrink-0 w-[52px] h-[52px] rounded-full bg-accent text-white flex items-center justify-center">
-                        <Play size={20} fill="currentColor" className="ml-1" />
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        {lead.podcast && <p className="mb-0.5 text-xs text-mute truncate">{[lead.podcast.show, podcastRate(lead)].filter(Boolean).join(' · ')}</p>}
-                        <p className="text-xl font-semibold leading-snug truncate" title={lead.displayName}>{lead.displayName}</p>
-                        <div className="mt-2 flex items-center gap-3 text-[13px] text-mute min-w-0">
-                          {ticks(lead)}
-                          <span className="truncate">{w.text && `${w.text} · `}{finished(lead) ? t('home.finished') : t('home.continueMode', { mode: cardMode(lead) })}{prepLine(lead)}</span>
-                        </div>
-                      </div>
-                      {more(lead, 'lg')}
-                    </div>
-                  </section>
-                );
-              })()}
-              <div className="mt-7 mb-3.5 flex items-baseline justify-between gap-4 text-[13px] text-mute">
-                <span className="font-medium text-ink">{t(shelfHeading)}</span>
-                <WeekStats remembered={remembered} onOpenArchive={() => setArchiveOpen(true)} />
-              </div>
-              {shelfEntries.length === 0 ? (
-                <p className="py-2 text-sm text-mute">{t(onlyOneKey)}</p>
-              ) : (
-                <ul className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-7">
-                  {shelfEntries.map(entry => {
-                    if (entry.kind === 'book') {
-                      return <BookCard key={entry.bookId} variant="grid" group={entry} deleting={deletingId === entry.bookId}
-                        onOpenChapter={openChapter} onOpenToc={openToc} onDeleteBook={handleDeleteBook} />;
-                    }
-                    if (entry.kind === 'series') {
-                      return <SeriesShelfCard key={`series:${entry.id}`} group={entry} whereOf={where} modeOf={cardMode} moreOf={ep => more(ep)} onResume={ep => onResume(ep, lastMode(ep))} />;
-                    }
-                    const v = entry.record, w = v.importJob ? null : where(v);
-                    return (
-                      <li key={v.id} className="group relative min-w-0 focus-within:z-10 hover:z-10">
-                        <button type="button" disabled={!!v.importJob} onClick={() => onResume(v, lastMode(v))} className="block w-full text-left disabled:cursor-default">
-                          <VideoCover path={v.videoPath} audio={isAudioRecord(v)} article={mediaKindOf(v) === 'article'} image={v.podcast?.image}>
-                            {v.importJob && !v.importJob.error && <span className="absolute inset-x-0 bottom-0 px-3 py-2 text-xs text-white bg-black/60">{jobLabel(v.importJob)}</span>}
-                            {w && <span className="absolute left-2.5 right-2.5 bottom-2 h-[3px] rounded-full bg-white/50"><span className="block h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, w.pct))}%` }} /></span>}
-                          </VideoCover>
-                          {v.podcast && <p className="mt-2.5 -mb-2 text-xs text-mute truncate">{[v.podcast.show, podcastRate(v)].filter(Boolean).join(' · ')}</p>}
-                          <p className={`mt-2.5 text-[13px] font-medium leading-snug truncate ${v.importJob ? 'text-mute' : ''}`} title={v.displayName}>{v.displayName}</p>
-                        </button>
-                        {v.importJob ? jobStatus(v) ?? <Line pct={v.importJob.percent ?? 0} className="mt-2" /> : <p className="mt-0.5 text-xs text-mute truncate">{w!.text && `${w!.text} · `}{cardMode(v)}{prepLine(v)}</p>}
-                        <div className="absolute top-2 right-2 rounded-lg bg-page opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">{more(v)}</div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </>
+            <LayoutView {...layoutProps} />
           )}
         </>
       )}

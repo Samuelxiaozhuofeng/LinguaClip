@@ -253,7 +253,7 @@ const DictationLine: React.FC<Props> = ({ targetText, mode, onComplete, onStartI
       return;
     }
     if (matches(e, 'dict.replay')) { e.preventDefault(); e.stopPropagation(); clearReplay(); onReplay(false); return; }
-    if (matches(e, 'dict.playFrom')) { e.preventDefault(); e.stopPropagation(); clearReplay(); attempt.current.helped = true; onReplay(false, spanOf(i)[0], undefined, true); return; }
+    if (matches(e, 'dict.playFrom')) { e.preventDefault(); e.stopPropagation(); clearReplay(); attempt.current.helped = true; onReplay(false, spanOf(i)[0]); return; }
     if (matches(e, 'dict.playWord')) { e.preventDefault(); e.stopPropagation(); clearReplay(); attempt.current.helped = true; onReplay(false, ...spanOf(i)); return; }
     if (matches(e, 'blank.peek')) { e.preventDefault(); showPeek(i); return; }
     // Play/pause and next-blank on one key (Space by default): empty blank = play, text = next.

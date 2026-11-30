@@ -74,6 +74,18 @@ export function defaultChoiceForNew(
   return chosenWatch ? { kind: 'watch' } : { kind: 'all' };
 }
 
+// Which manual replays slow the line (docs/watch.md「重听自动放慢」): each span (the whole line,
+// from a word, just a word) counts on its own, so the 2nd play of the same span slows it; once the
+// line has slowed, every manual replay of it stays slow until the line or the speed changes.
+export type ReplayTally = { counts: Record<string, number>; slowed: boolean };
+export const NO_REPLAYS: ReplayTally = { counts: {}, slowed: false };
+export const replaySpan = (fromRatio = 0, toRatio?: number): string =>
+  toRatio !== undefined ? `word:${fromRatio.toFixed(3)}:${toRatio.toFixed(3)}` : fromRatio > 0 ? `from:${fromRatio.toFixed(3)}` : 'line';
+export function tallyReplay(tally: ReplayTally, span: string): ReplayTally {
+  const n = (tally.counts[span] ?? 0) + 1;
+  return { counts: { ...tally.counts, [span]: n }, slowed: tally.slowed || n >= 2 };
+}
+
 // Temporary slow-down on repeated replays of the same line in Studio:
 // 1st manual replay plays at normal speed; 2nd+ replay drops temporarily to 0.75x
 // (never speeding up if the user's base speed is already <= 0.75x).

@@ -42,9 +42,12 @@ export interface UseAnkiIntegrationReturn {
   reloadConfig: () => void;
 }
 
+// monitor: what the speakers get. While a clip records the element plays at full volume (its volume
+// scales what the tap hears, in Chrome and WebKit alike) and the monitor turns it back down.
 type VideoAudioTap = {
   ctx: AudioContext;
   source: MediaElementAudioSourceNode;
+  monitor: GainNode;
 };
 
 const videoAudioTaps = new WeakMap<HTMLVideoElement, VideoAudioTap>();
@@ -54,10 +57,18 @@ function tapVideo(video: HTMLVideoElement): VideoAudioTap {
   if (existing) return existing;
   const ctx = new AudioContext();
   const source = ctx.createMediaElementSource(video);
-  source.connect(ctx.destination);
-  const tap = { ctx, source };
+  const monitor = ctx.createGain();
+  source.connect(monitor);
+  monitor.connect(ctx.destination);
+  const tap = { ctx, source, monitor };
   videoAudioTaps.set(video, tap);
   return tap;
+}
+
+// While a clip records, the player's volume goes to the speakers here (the element stays at full).
+export function setRecordingVolume(video: HTMLVideoElement, volume: number) {
+  const tap = videoAudioTaps.get(video);
+  if (tap) tap.monitor.gain.value = volume;
 }
 
 // AAC/m4a first: AnkiMobile (iPad/iPhone) can't play webm/opus; desktop and AnkiDroid play m4a too.
@@ -154,13 +165,24 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
     // Recorded at 1×: at 2× the clip would sound sped up and, timed in real time, run past the line.
     const originalRate = video.playbackRate;
     video.playbackRate = 1;
+    // Recorded at full volume whatever the player's volume (docs/phrase.md「听写页底栏」); the speakers
+    // stay as they were. While data-anki-rec is set useVideoPlayer sends volume changes to the monitor.
+    tap.monitor.gain.value = video.volume;
+    video.volume = 1;
+    video.dataset.ankiRec = '1';
     const blobType = mimeType || 'audio/webm';
 
     return new Promise((resolve, reject) => {
         let done = false;
+        let tornDown = false;
         const teardown = () => {
+            if (tornDown) return; // runs again from onstop after a failed play()
+            tornDown = true;
             try { tap.source.disconnect(dest); } catch { /* already disconnected */ }
             video.playbackRate = originalRate;
+            video.volume = tap.monitor.gain.value; // the volume the user has now, even if changed mid-clip
+            tap.monitor.gain.value = 1;
+            delete video.dataset.ankiRec;
         };
 
         recorder.ondataavailable = e => {
@@ -189,8 +211,15 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
         };
 
         // Start recording sequence with padded times
-        video.currentTime = paddedStart;
-        recorder.start();
+        try {
+            video.currentTime = paddedStart;
+            recorder.start();
+        } catch (e) {
+            teardown(); // else the element stays at full volume and the volume control stops working
+            done = true;
+            reject(e);
+            return;
+        }
         video.play().catch(e => {
             console.error("Record playback failed", e);
             if (recorder.state !== 'inactive') recorder.stop();

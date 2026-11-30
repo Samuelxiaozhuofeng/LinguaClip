@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Play, Pause, SkipBack, SkipForward, RotateCcw, Repeat, Bookmark, PlusCircle, Volume2, VolumeX, Mic, Check, X, Loader2, MoreHorizontal, Keyboard } from 'lucide-react';
+import { Play, Pause, SkipBack, SkipForward, RotateCcw, Repeat, Bookmark, PlusCircle, Mic, Check, X, Loader2, MoreHorizontal, Keyboard } from 'lucide-react';
 import { usePracticeContext } from '../hooks/usePracticeContext';
 import { Btn, Menu, MenuItem, Seg } from './ui';
 import { useT } from '../utils/i18n';
@@ -8,9 +8,10 @@ import { useLoop, setLoopTimes, LOOP_TIMES } from '../utils/loop';
 import { LearningMode, BlurPlaybackMode } from '../types';
 import { SPEEDS } from '../utils/speedPref';
 import { useMaskMenu } from './SubtitleMask';
+import VolumeControl from './VolumeControl';
 
-// The remote along the bottom of the practice sheet: save / Anki / mute on the left,
-// the play controls in the middle, a "…" on the right for the rarer settings (speed,
+// The remote along the bottom of the practice sheet: save / Anki / volume / speed on the left,
+// the play controls in the middle, a "…" on the right for the rarer settings (loop times,
 // plus whatever the page adds: cloze level, video size, breakdown, the key legend).
 const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; pinned: boolean; onTogglePinned: () => void }> = ({ menuItems, menuPanel, pinned, onTogglePinned }) => {
   const t = useT();
@@ -37,6 +38,11 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
   const combos = useShortcuts();
   const withKey = (label: string, id: string) => `${label} (${formatCombo(combos[`dict.${id}`])})`;
   const maskItems = useMaskMenu(practice.videoId, 'dict.mask');
+  const speedItems: MenuItem[] = SPEEDS.dictation.map(s => ({
+    label: <><span className="flex-1 tabular-nums">{s}×</span>{s === playbackSpeed && <Check size={15} className="text-accent" />}</>,
+    onClick: () => actions.onSetPlaybackSpeed(s),
+  }));
+  const speedKeys = t('transport.speedKeys', { slower: formatCombo(combos['dict.slower']), faster: formatCombo(combos['dict.faster']), reset: formatCombo(combos['dict.speedReset']) });
   const items: MenuItem[] = [...menuItems, ...maskItems, { label: <><Keyboard size={15} /> {pinned ? t('keys.hide') : t('keys.show')}</>, onClick: onTogglePinned }];
 
   // dict.save = the bookmark button, typing or not (docs/shortcuts.md B3). Same guard as BlurLine's
@@ -65,10 +71,16 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
             {af.icon} <span className="hidden sm:inline">{af.label}</span>
           </Btn>
         )}
-        <Btn square size="sm" flat onClick={() => actions.onSetVolume(volume === 0 ? 1 : 0)} title={volume === 0 ? t('transport.unmute') : t('transport.mute')}>
-          {volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-        </Btn>
-        {playbackSpeed !== 1 && <span className="px-1.5 text-[13px] tabular-nums">{playbackSpeed}×</span>}
+        <VolumeControl volume={volume} onChange={actions.onSetVolume} />
+        {/* The one place to pick a speed; ⌘[ / ⌘] / ⌘0 step it (docs/phrase.md「听写页底栏」). */}
+        <Menu up align="left" className="!min-w-[9rem] w-max" items={speedItems}
+          footer={<p className="px-2.5 pt-1.5 pb-1 mt-1 border-t border-line text-xs text-mute whitespace-nowrap">{speedKeys}</p>}
+          trigger={(open, toggle) => (
+            <Btn size="sm" disabled={recording} onClick={toggle} title={`${t('transport.speed')} · ${speedKeys}`} aria-label={t('transport.speed')}
+              className={`ml-1 !px-2.5 min-w-[3rem] tabular-nums ${playbackSpeed !== 1 ? '!text-accent' : ''} ${open ? '!bg-line' : ''}`}>
+              {playbackSpeed}×
+            </Btn>
+          )} />
         {recording && <span className="ml-2 truncate text-xs blink text-accent">{t('transport.recordingBanner')}</span>}
       </div>
 
@@ -95,10 +107,6 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
             <MoreHorizontal size={18} />
           </Btn>
         )}>
-          <div className="px-2.5 py-2 flex flex-col gap-2">
-            <span className="text-xs text-mute">{t('transport.speed')}</span>
-            <Seg size="sm" className="w-full [&>button]:flex-1 [&>button]:px-0" value={playbackSpeed} onChange={actions.onSetPlaybackSpeed} options={SPEEDS.dictation.map(s => ({ value: s, label: `${s}×` }))} />
-          </div>
           <div className="px-2.5 py-2 flex flex-col gap-2">
             <span className="text-xs text-mute">{t('transport.loopTimes')}</span>
             <Seg size="sm" className="w-full [&>button]:flex-1" value={loop.times} onChange={setLoopTimes} options={LOOP_TIMES.map(n => ({ value: n, label: n ? t('transport.loopN', { n }) : t('transport.loopForever') }))} />
