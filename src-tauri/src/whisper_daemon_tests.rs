@@ -21,6 +21,30 @@ fn loopback_bind_validation_rejects_non_loopback() {
   assert!(args.contains(&"127.0.0.1".to_string()));
   assert!(!args.contains(&"0.0.0.0".to_string()));
   assert!(args.contains(&port.to_string()));
+  let t_pos = args.iter().position(|a| a == "-t").expect("must pass -t threads");
+  let threads: usize = args.get(t_pos + 1).expect("thread count after -t").parse().expect("numeric thread count");
+  assert!(threads >= 1, "thread count must be positive");
+}
+
+#[test]
+fn server_candidates_prioritize_vulkan_only_when_enabled() {
+  let parts = Path::new("/tmp/whisper-parts");
+  let vk = server_candidates(parts, "whisper-server.exe", true);
+  assert_eq!(vk[0], parts.join("vulkan").join("whisper-server.exe"));
+  assert!(is_vulkan_binary(&vk[0]));
+  assert!(!is_vulkan_binary(&vk[1]));
+  assert!(!is_vulkan_binary(&vk[2]));
+
+  let cpu = server_candidates(parts, "whisper-server.exe", false);
+  assert!(cpu.iter().all(|p| !is_vulkan_binary(p)), "CPU mode must not pick vulkan/ binary");
+  assert_eq!(cpu[0], parts.join("whisper-server.exe"));
+  assert_eq!(cpu[1], parts.join("Release").join("whisper-server.exe"));
+
+  assert!(
+    STARTUP_WAIT >= Duration::from_secs(12) && STARTUP_WAIT <= Duration::from_secs(15),
+    "STARTUP_WAIT must be 12-15s, got {:?}",
+    STARTUP_WAIT
+  );
 }
 
 #[test]
@@ -63,7 +87,7 @@ fn missing_binary_and_model_fallback_gracefully() {
 
 #[test]
 fn status_and_stop_commands_work_cleanly() {
-  let s = whisper_daemon_status(Some("standard".into()));
+  let s = whisper_daemon_status(Some("standard".into()), None);
   assert_eq!(s.idle_timeout_secs, 300);
   assert!(!s.running);
   assert_eq!(s.endpoint, None);
@@ -245,4 +269,59 @@ fn pid_file_records_owner_pid_and_protects_live_sibling_instance() {
   assert!(!is_pid_alive(0));
 
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_timeout_kills_hung_daemon_and_removes_pid_file() {
+  let dir = std::env::temp_dir().join(format!("lc-wdaemon-timeout-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&dir).unwrap();
+  let fake_model = dir.join("ggml-base-q5_1.bin");
+  let fake_bin = dir.join("whisper-server");
+  let pid_file = dir.join("whisper-daemon.pid");
+  std::fs::write(&fake_model, b"model").unwrap();
+  std::fs::write(&fake_bin, b"#!/bin/sh\nsleep 30\n").unwrap();
+  use std::os::unix::fs::PermissionsExt;
+  std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+  let mgr = std::sync::Mutex::new(DaemonManager::with_pid_file_for_test(pid_file.clone()));
+  let (port, gen) = {
+    let mut guard = mgr.lock().unwrap();
+    let (_st, _) = guard.start_with_paths(Some(fake_bin), Some(fake_model), IDLE_TIMEOUT).unwrap();
+    guard.running_port_and_gen_for_test().unwrap()
+  };
+  let recorded = parse_pid_file(&std::fs::read_to_string(&pid_file).unwrap()).unwrap();
+  let state = wait_loopback_ready_in(&mgr, port, gen, Duration::from_millis(160), None);
+  assert_eq!(state, ReadyState::TimedOutOrDead);
+  assert!(!mgr.lock().unwrap().is_running_for_test(), "timed-out daemon must be cleared");
+  assert!(!pid_file.exists(), "pid file must be removed after timeout kill");
+  assert!(!is_pid_alive(recorded.server_pid), "hung child process must be killed on startup timeout");
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn daemon_http_inference_aborts_promptly_on_cancel() {
+  let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+  let port = listener.local_addr().unwrap().port();
+  let srv = std::thread::spawn(move || {
+    if let Ok((_stream, _)) = listener.accept() {
+      std::thread::sleep(Duration::from_secs(3));
+    }
+  });
+  let cancel = std::sync::Arc::new(crate::speak_asr::JobCancel::new(false));
+  let cancel_bg = cancel.clone();
+  std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(120));
+    cancel_bg.cancel();
+  });
+  let started = Instant::now();
+  let res = post_inference_to_endpoint_cancellable(
+    &format!("http://127.0.0.1:{port}"),
+    b"RIFFdemo",
+    Some("en"),
+    Some(&cancel),
+  );
+  assert!(res.is_err(), "must return Cancelled error when aborted mid-request");
+  assert!(started.elapsed() < Duration::from_secs(2), "cancel must abort promptly");
+  let _ = srv.join();
 }

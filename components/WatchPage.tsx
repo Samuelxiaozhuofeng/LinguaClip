@@ -14,7 +14,7 @@ import type { StudyWay } from '../utils/studyWays';
 import { useLookup, aroundOf } from '../hooks/useLookup';
 import { useSavedLines } from '../hooks/useSavedLines';
 import { useAnkiIntegration } from '../hooks/useAnkiIntegration';
-import { useCachedTrans } from '../hooks/useCachedTrans';
+import { useCachedTrans, useWatchTransHint } from '../hooks/useCachedTrans';
 import { parseSRT } from '../utils/srtParser';
 import { videoSrcFromPath } from '../utils/desktop';
 import { resolveDictLang } from '../utils/resolveDictLang';
@@ -83,7 +83,6 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const [mine, setMine] = useState<number[]>([]); // lines saved this time: the summary's
 
   const { lines: cachedTrans, loaded: transLoaded } = useCachedTrans(record.id, lineTexts, prefs.watchTrans);
-  const warnNoCacheRef = useRef(false);
   const tutorReady = canAskTutor();
 
   const shown = cur.on ? lines[cur.at] : null;
@@ -254,18 +253,12 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     void patchTransCacheOnTextEdit(record.id, lineTexts, res.lines.map(l => l.text)).catch(() => {});
     setLiveSubText(res.subtitleText); setLiveSubsAt(res.subsAt); setEditIndex(null); say('subEdit.saved'); unpause();
   };
+  const { arm: armTransHint } = useWatchTransHint({ recordId: record.id, enabled: prefs.watchTrans, loaded: transLoaded, cachedTrans, totalLines: lineTexts.length, say });
   const toggleBilingual = () => {
     const next = !prefs.watchTrans;
-    warnNoCacheRef.current = next;
+    if (next) armTransHint();
     setPrefs({ watchTrans: next });
   };
-  useEffect(() => {
-    if (!warnNoCacheRef.current) return;
-    if (!prefs.watchTrans) { warnNoCacheRef.current = false; return; }
-    if (!transLoaded) return;
-    warnNoCacheRef.current = false;
-    if (!cachedTrans || !cachedTrans.some(Boolean)) say('watch.bilingualNoCache');
-  }, [prefs.watchTrans, transLoaded, cachedTrans]); // eslint-disable-line react-hooks/exhaustive-deps
   const keepWord = async (word: string, definition: string, example: string, ai: string) => {
     const l = lookLine.current;
     if (!l) return 'saved' as const;

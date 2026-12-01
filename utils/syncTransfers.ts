@@ -9,9 +9,11 @@ import { clearPendingClips, filterDownloadableClips, mountExtractedClips, withCl
 import type { SyncState, WebDavConfig } from './syncConfig';
 import type { SyncClipsRuntime } from './syncPack';
 import type { NeededClip } from './syncTypes';
+import { getTransSyncMerger, inspectTransCache, mergeTransCacheRaw } from './transCache';
 
 const SYNC_CACHE_KINDS = ['trans', 'breakdown', 'cloze', 'keywords', 'phrases', 'levels', 'segments'] as const;
-const SYNC_CACHE_KIND_SET = new Set<string>(SYNC_CACHE_KINDS);
+const IMMUTABLE_CACHE_KINDS = ['breakdown', 'cloze', 'keywords', 'phrases', 'levels', 'segments'] as const;
+const IMMUTABLE_CACHE_KIND_SET = new Set<string>(IMMUTABLE_CACHE_KINDS);
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 
 export const errStr = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -45,10 +47,106 @@ export async function uploadMissingSubs(
   }
 }
 
+const transMarkerPrefix = (vid: string) => `${vid}.trans#`;
+
+function readTransMarker(uploadedCaches: Set<string>, vid: string): { fp: string; rtag: string } | null {
+  const prefix = transMarkerPrefix(vid);
+  for (const entry of uploadedCaches) {
+    if (!entry.startsWith(prefix)) continue;
+    const body = entry.slice(prefix.length);
+    const bar = body.lastIndexOf('|');
+    return bar >= 0 ? { fp: body.slice(0, bar), rtag: body.slice(bar + 1) } : { fp: body, rtag: '' };
+  }
+  return null;
+}
+
+function setTransMarker(uploadedCaches: Set<string>, vid: string, fp: string, rtag: string): void {
+  const legacy = `${vid}.trans`;
+  const prefix = transMarkerPrefix(vid);
+  for (const entry of [...uploadedCaches]) {
+    if (entry === legacy || entry.startsWith(prefix)) uploadedCaches.delete(entry);
+  }
+  uploadedCaches.add(`${prefix}${fp}|${rtag}`);
+}
+
+const remoteTagOf = (entry: RemoteEntry | undefined): string =>
+  entry?.etag?.trim() ? entry.etag.trim() : typeof entry?.size === 'number' ? `sz:${entry.size}` : '';
+
+async function syncTransCaches(
+  cfg: WebDavConfig,
+  liveVideoIds: Set<string>,
+  uploadedCaches: Set<string>,
+  remoteTransMap: Map<string, RemoteEntry>,
+): Promise<void> {
+  const merger = getTransSyncMerger();
+  for (const vid of liveVideoIds) {
+    let localText = await readCacheText(vid, 'trans').catch(() => null);
+    const remoteEntry = remoteTransMap.get(vid);
+    if (!localText && !remoteEntry) continue;
+
+    const curRtag = remoteTagOf(remoteEntry);
+    const prev = readTransMarker(uploadedCaches, vid);
+    let localFp = localText ? inspectTransCache(localText).fp : '';
+
+    if (localText && remoteEntry && prev && prev.fp === localFp && curRtag && prev.rtag === curRtag) {
+      continue;
+    }
+
+    if (remoteEntry) {
+      let remoteText: string;
+      try {
+        remoteText = await syncWebdavGetGz(cfg, `caches/${remoteEntry.name}`);
+      } catch (e) {
+        if (isFatalSyncErr(e)) throw e;
+        continue;
+      }
+      if (utf8Len(remoteText) > MAX_CACHE_BYTES) continue;
+
+      let mergeRes;
+      if (merger) {
+        mergeRes = await merger(vid, remoteText);
+      } else {
+        const latestLocal = await readCacheText(vid, 'trans').catch(() => null);
+        mergeRes = mergeTransCacheRaw(latestLocal, remoteText);
+        if (mergeRes.localChanged && utf8Len(mergeRes.mergedRaw) <= MAX_CACHE_BYTES) {
+          await writeCacheText(vid, 'trans', mergeRes.mergedRaw);
+        }
+      }
+      localText = mergeRes.mergedRaw;
+      localFp = inspectTransCache(localText).fp;
+
+      if (mergeRes.remoteMissingLines && utf8Len(localText) <= MAX_CACHE_BYTES) {
+        try {
+          const putEtag = await syncWebdavPutGz(cfg, `caches/${vid}.trans.json.gz`, localText);
+          setTransMarker(uploadedCaches, vid, localFp, putEtag?.trim() || '');
+        } catch (e) {
+          if (isFatalSyncErr(e)) throw e;
+        }
+      } else {
+        setTransMarker(uploadedCaches, vid, localFp, curRtag);
+      }
+      continue;
+    }
+
+    if (!localText) continue;
+    if (utf8Len(localText) > MAX_CACHE_BYTES) {
+      setTransMarker(uploadedCaches, vid, localFp, '');
+      continue;
+    }
+    try {
+      const putEtag = await syncWebdavPutGz(cfg, `caches/${vid}.trans.json.gz`, localText);
+      setTransMarker(uploadedCaches, vid, localFp, putEtag?.trim() || '');
+    } catch (e) {
+      if (isFatalSyncErr(e)) throw e;
+    }
+  }
+}
+
 /** Synchronize L1b lightweight AI caches (`caches/<videoId>.<kind>.json.gz`, <= 2 MB, excluding `words`). */
 export async function syncLightCaches(cfg: WebDavConfig, liveVideoIds: Set<string>, uploadedCaches: Set<string>): Promise<void> {
+  // Non-trans caches are immutable once generated: upload once, download if missing.
   for (const vid of liveVideoIds) {
-    for (const kind of SYNC_CACHE_KINDS) {
+    for (const kind of IMMUTABLE_CACHE_KINDS) {
       const key = `${vid}.${kind}`;
       if (uploadedCaches.has(key)) continue;
       const text = await readCacheText(vid, kind).catch(() => null);
@@ -58,14 +156,28 @@ export async function syncLightCaches(cfg: WebDavConfig, liveVideoIds: Set<strin
       catch (e) { if (isFatalSyncErr(e)) throw e; }
     }
   }
+
   let remoteCaches: RemoteEntry[];
-  try { remoteCaches = await syncWebdavList(cfg, 'caches'); } catch (e) { if (isFatalSyncErr(e)) throw e; return; }
+  try {
+    remoteCaches = await syncWebdavList(cfg, 'caches');
+  } catch (e) {
+    if (isFatalSyncErr(e)) throw e;
+    if (errStr(e) === 'sync:notfound') remoteCaches = [];
+    else return;
+  }
+
+  const remoteTransMap = new Map<string, RemoteEntry>();
   for (const entry of remoteCaches) {
     if (!entry.name.endsWith('.json.gz') || (entry.size && entry.size > MAX_CACHE_BYTES)) continue;
     const stem = entry.name.slice(0, -8), dot = stem.lastIndexOf('.');
     if (dot <= 0) continue;
     const vid = stem.slice(0, dot), kind = stem.slice(dot + 1);
-    if (!liveVideoIds.has(vid) || !SYNC_CACHE_KIND_SET.has(kind)) continue;
+    if (!liveVideoIds.has(vid)) continue;
+    if (kind === 'trans') {
+      remoteTransMap.set(vid, entry);
+      continue;
+    }
+    if (!IMMUTABLE_CACHE_KIND_SET.has(kind)) continue;
     const k = kind as typeof SYNC_CACHE_KINDS[number];
     if (await readCacheText(vid, k).catch(() => null)) { uploadedCaches.add(`${vid}.${kind}`); continue; }
     try {
@@ -73,6 +185,9 @@ export async function syncLightCaches(cfg: WebDavConfig, liveVideoIds: Set<strin
       if (utf8Len(text) <= MAX_CACHE_BYTES) { await writeCacheText(vid, k, text); uploadedCaches.add(`${vid}.${kind}`); }
     } catch (e) { if (isFatalSyncErr(e)) throw e; }
   }
+
+  // `trans` caches may be partially populated (e.g. speak-drill): fingerprint-track & merge per line.
+  await syncTransCaches(cfg, liveVideoIds, uploadedCaches, remoteTransMap);
 }
 
 export interface SyncL2ClipsResult {

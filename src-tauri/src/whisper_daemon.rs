@@ -1,10 +1,11 @@
 // Optional desktop local whisper-server daemon (B2.3):
 // Strictly loopback-only (`127.0.0.1:0`, NEVER `0.0.0.0`), reuses already-installed
-// Whisper `.bin` model from `whisper_setup`, auto-terminates after 5 minutes idle,
+// Whisper `.bin` model from `whisper_setup` / `speak_asr`, auto-terminates after 5 minutes idle,
 // and gracefully reports unavailable when `whisper-server` is not installed.
 use std::time::Duration;
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const STARTUP_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,29 +19,48 @@ pub struct DaemonStatus {
 }
 
 #[cfg(not(target_os = "android"))]
+pub(crate) enum DaemonOutcome {
+  Words(Vec<crate::import::Word>),
+  Unavailable,
+  Cancelled,
+}
+
+#[cfg(not(target_os = "android"))]
 #[path = "whisper_daemon_pid.rs"]
 mod pid;
 
 #[cfg(not(target_os = "android"))]
+#[path = "whisper_daemon_http.rs"]
+mod http;
+
+#[cfg(not(target_os = "android"))]
 mod desktop {
+  pub(crate) use super::http::post_inference_to_endpoint_cancellable;
+  #[cfg(test)]
+  pub(crate) use super::http::{parse_inference_json, post_inference_to_endpoint};
   use super::pid::{
     cleanup_stale_pid_file_with, default_pid_file, is_pid_alive, is_whisper_server_pid,
     remove_pid_file_if_matches, terminate_pid, write_pid_file,
   };
   pub(crate) use super::pid::cleanup_stale_on_startup;
-  use super::{DaemonStatus, IDLE_TIMEOUT};
-  use crate::cloud_asr::form_body;
-  use crate::import::Word;
+  use super::{DaemonOutcome, DaemonStatus, IDLE_TIMEOUT, STARTUP_WAIT};
+  use crate::speak_asr::JobCancel;
   use crate::whisper_setup::{self, Tier};
   use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
   use std::path::{Path, PathBuf};
   use std::process::{Child, Stdio};
   use std::sync::{Mutex, OnceLock};
   use std::time::{Duration, Instant};
-  use tauri_plugin_http::reqwest;
 
   const LOOPBACK_HOST: &str = "127.0.0.1";
   const WATCHDOG_POLL: Duration = Duration::from_secs(10);
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub(crate) enum ReadyState {
+    Ready,
+    TimedOutOrDead,
+    Cancelled,
+  }
 
   pub(crate) fn validate_bind_addr(addr: &SocketAddr) -> Result<(), String> {
     match addr.ip() {
@@ -66,26 +86,47 @@ mod desktop {
     now.checked_duration_since(last_used).is_some_and(|d| d >= timeout)
   }
 
+  pub(crate) fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+  }
+
   pub(crate) fn build_server_args(model: &Path, port: u16) -> Vec<String> {
     vec![
+      "-t".into(), default_threads().to_string(),
       "-m".into(), model.to_string_lossy().into_owned(),
       "--host".into(), LOOPBACK_HOST.into(),
       "--port".into(), port.to_string(),
     ]
   }
 
-  pub(crate) fn find_whisper_server() -> Option<PathBuf> {
+  pub(crate) fn is_vulkan_binary(path: &Path) -> bool {
+    path.parent().and_then(Path::file_name).is_some_and(|d| d == "vulkan")
+  }
+
+  pub(crate) fn server_candidates(parts: &Path, exe: &str, use_vulkan: bool) -> Vec<PathBuf> {
+    if use_vulkan {
+      vec![parts.join("vulkan").join(exe), parts.join(exe), parts.join("Release").join(exe)]
+    } else {
+      vec![parts.join(exe), parts.join("Release").join(exe)]
+    }
+  }
+
+  pub(crate) fn find_whisper_server_for(gpu: bool) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "whisper-server.exe" } else { "whisper-server" };
     let parts = whisper_setup::parts_dir();
-    [parts.join(exe), parts.join("Release").join(exe), parts.join("vulkan").join(exe)]
+    server_candidates(&parts, exe, whisper_setup::wants_vulkan(gpu))
       .into_iter()
       .find(|p| p.is_file())
       .or_else(|| crate::import::find_bin("whisper-server").ok())
   }
 
-  pub(crate) fn find_installed_model(tier: Tier) -> Option<PathBuf> {
-    if let Some(parts) = whisper_setup::find(tier, false) {
-      return Some(parts.model);
+  pub(crate) fn find_installed_model(model: Option<&str>) -> Option<PathBuf> {
+    if model.map(str::trim) == Some("base") {
+      return crate::speak_asr::find_base_model();
+    }
+    let tier = model.and_then(|m| Tier::parse(m).ok()).unwrap_or(Tier::Standard);
+    if let Some(p) = whisper_setup::find_model(tier) {
+      return Some(p);
     }
     let parts_dir = whisper_setup::parts_dir();
     let cache_dir = crate::paths::home_dir().unwrap_or_default().join(".cache/whisper.cpp");
@@ -107,7 +148,10 @@ mod desktop {
     port: u16,
     model: PathBuf,
     server: PathBuf,
+    vk_device: Option<String>,
     pid_file: Option<PathBuf>,
+    started_at: Instant,
+    ready: bool,
     last_used: Instant,
     idle_timeout: Duration,
     generation: u64,
@@ -116,7 +160,10 @@ mod desktop {
   impl RunningDaemon {
     #[cfg(test)]
     pub(crate) fn new_for_test(child: Child, port: u16, last_used: Instant, idle_timeout: Duration, generation: u64) -> Self {
-      Self { child, port, model: PathBuf::from("test-model.bin"), server: PathBuf::from("whisper-server"), pid_file: None, last_used, idle_timeout, generation }
+      Self {
+        child, port, model: PathBuf::from("test-model.bin"), server: PathBuf::from("whisper-server"),
+        vk_device: None, pid_file: None, started_at: last_used, ready: false, last_used, idle_timeout, generation,
+      }
     }
     fn is_alive(&mut self) -> bool { matches!(self.child.try_wait(), Ok(None)) }
     fn endpoint(&self) -> String { format!("http://{LOOPBACK_HOST}:{}", self.port) }
@@ -164,13 +211,13 @@ mod desktop {
 
     pub(crate) fn stop(&mut self) { self.running = None; }
 
-    pub(crate) fn status(&mut self, tier: Tier) -> DaemonStatus {
+    pub(crate) fn status(&mut self, model: Option<&str>, gpu: bool) -> DaemonStatus {
       self.reap_if_idle(Instant::now());
       if let Some(d) = self.running.as_ref() {
         return d.to_status();
       }
-      let server = find_whisper_server();
-      let model = find_installed_model(tier);
+      let server = find_whisper_server_for(gpu);
+      let model = find_installed_model(model);
       DaemonStatus {
         available: server.is_some() && model.is_some(),
         running: false,
@@ -191,8 +238,9 @@ mod desktop {
       self.reap_if_idle(now);
       let Some(server) = server.filter(|p| p.is_file()) else { return Err("missing:whisper-server".into()); };
       let Some(model) = model.filter(|p| p.is_file()) else { return Err("missing:model".into()); };
+      let vk_device = if is_vulkan_binary(&server) { crate::gpus::visible_device() } else { None };
       if let Some(d) = self.running.as_mut() {
-        if d.model == model && d.server == server && d.is_alive() {
+        if d.model == model && d.server == server && d.vk_device == vk_device && d.is_alive() {
           d.last_used = now;
           return Ok((d.to_status(), None));
         }
@@ -206,11 +254,17 @@ mod desktop {
       let mut cmd = crate::paths::command(&server);
       cmd.args(build_server_args(&model, port))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+      if let Some(ref dev) = vk_device {
+        cmd.env("GGML_VK_VISIBLE_DEVICES", dev);
+      }
       let child = cmd.spawn().map_err(|e| format!("whisper_daemon:spawn {e}"))?;
       write_pid_file(&pid_path, child.id());
       self.generation = self.generation.wrapping_add(1).max(1);
       let gen = self.generation;
-      let daemon = RunningDaemon { child, port, model, server, pid_file: Some(pid_path), last_used: now, idle_timeout, generation: gen };
+      let daemon = RunningDaemon {
+        child, port, model, server, vk_device, pid_file: Some(pid_path),
+        started_at: now, ready: false, last_used: now, idle_timeout, generation: gen,
+      };
       let status = daemon.to_status();
       self.running = Some(daemon);
       Ok((status, Some(gen)))
@@ -220,6 +274,10 @@ mod desktop {
     pub(crate) fn attach_for_test(&mut self, daemon: RunningDaemon) { self.running = Some(daemon); }
     #[cfg(test)]
     pub(crate) fn is_running_for_test(&self) -> bool { self.running.is_some() }
+    #[cfg(test)]
+    pub(crate) fn running_port_and_gen_for_test(&self) -> Option<(u16, u64)> {
+      self.running.as_ref().map(|d| (d.port, d.generation))
+    }
   }
 
   static MANAGER: OnceLock<Mutex<DaemonManager>> = OnceLock::new();
@@ -235,19 +293,17 @@ mod desktop {
     });
   }
 
-  fn parse_tier(model: Option<String>) -> Tier {
-    model.as_deref().and_then(|m| Tier::parse(m).ok()).unwrap_or(Tier::Standard)
+  pub fn status(model: Option<String>, gpu: bool) -> DaemonStatus {
+    manager().lock().unwrap_or_else(|e| e.into_inner()).status(model.as_deref(), gpu)
   }
 
-  pub fn status(model: Option<String>) -> DaemonStatus {
-    manager().lock().unwrap_or_else(|e| e.into_inner()).status(parse_tier(model))
-  }
-
-  pub fn start(model: Option<String>) -> Result<DaemonStatus, String> {
-    let tier = parse_tier(model);
+  pub fn start(model: Option<String>, gpu: bool, gpu_name: Option<String>) -> Result<DaemonStatus, String> {
+    if gpu {
+      crate::gpus::set_choice(gpu_name);
+    }
     let (status, gen_opt) = manager()
       .lock().unwrap_or_else(|e| e.into_inner())
-      .start_with_paths(find_whisper_server(), find_installed_model(tier), IDLE_TIMEOUT)?;
+      .start_with_paths(find_whisper_server_for(gpu), find_installed_model(model.as_deref()), IDLE_TIMEOUT)?;
     if let Some(gen) = gen_opt { spawn_watchdog(gen); }
     Ok(status)
   }
@@ -255,7 +311,7 @@ mod desktop {
   pub fn stop() -> DaemonStatus {
     let mut guard = manager().lock().unwrap_or_else(|e| e.into_inner());
     guard.stop();
-    guard.status(Tier::Standard)
+    guard.status(None, false)
   }
 
   pub fn shutdown_on_exit() {
@@ -264,104 +320,87 @@ mod desktop {
     }
   }
 
-  #[derive(serde::Deserialize)]
-  struct DaemonWord { word: String, #[serde(default)] start: f64, #[serde(default)] end: f64 }
-  #[derive(serde::Deserialize)]
-  struct DaemonSeg { #[serde(default)] start: f64, #[serde(default)] end: f64, #[serde(default)] text: String, #[serde(default)] words: Vec<DaemonWord> }
-  #[derive(serde::Deserialize)]
-  struct DaemonResp {
-    #[serde(default)] text: Option<String>,
-    #[serde(default)] words: Option<Vec<DaemonWord>>,
-    #[serde(default)] segments: Option<Vec<DaemonSeg>>,
-    #[serde(default)] error: Option<serde_json::Value>,
-  }
-
-  fn sec_to_ms(s: f64) -> u32 {
-    if !s.is_finite() || s <= 0.0 { 0 } else { (s * 1000.0).round().min(u32::MAX as f64) as u32 }
-  }
-
-  fn map_words<'a>(iter: impl Iterator<Item = &'a DaemonWord>) -> Vec<Word> {
-    iter.filter_map(|w| {
-      let s = w.word.trim();
-      if s.is_empty() || s.starts_with("[_") { return None; }
-      let from = sec_to_ms(w.start);
-      Some(Word { w: s.to_string(), from, to: sec_to_ms(w.end).max(from) })
-    }).collect()
-  }
-
-  pub(crate) fn parse_inference_json(body: &str) -> Option<Vec<Word>> {
-    let resp: DaemonResp = serde_json::from_str(body).ok()?;
-    if resp.error.is_some() || (resp.text.is_none() && resp.words.is_none() && resp.segments.is_none()) { return None; }
-    if let Some(ws) = resp.words.as_ref().map(|w| map_words(w.iter())).filter(|w| !w.is_empty()) { return Some(ws); }
-    if let Some(segs) = resp.segments.as_ref() {
-      let nested = map_words(segs.iter().flat_map(|s| s.words.iter()));
-      if !nested.is_empty() { return Some(nested); }
-      let mut out = Vec::new();
-      for seg in segs {
-        let toks: Vec<&str> = seg.text.split_whitespace().filter(|t| !t.starts_with("[_")).collect();
-        if toks.is_empty() { continue; }
-        let (f0, f1) = (sec_to_ms(seg.start), sec_to_ms(seg.end).max(sec_to_ms(seg.start)));
-        let (span, n) = ((f1 - f0) as f64, toks.len() as f64);
-        for (i, tok) in toks.into_iter().enumerate() {
-          let from = f0 + ((span * i as f64) / n).round() as u32;
-          let to = (f0 + ((span * (i + 1) as f64) / n).round() as u32).max(from);
-          out.push(Word { w: tok.to_string(), from, to });
-        }
-      }
-      if !out.is_empty() { return Some(out); }
-    }
-    Some(resp.text.as_deref().unwrap_or("").split_whitespace()
-      .filter(|t| !t.starts_with("[_"))
-      .map(|t| Word { w: t.to_string(), from: 0, to: 0 }).collect())
-  }
-
-  fn wait_loopback_ready(port: u16, max_wait: Duration) -> bool {
+  // Waits up to `max_wait` for loopback port readiness; kills the child process on timeout.
+  pub(crate) fn wait_loopback_ready_in(
+    mgr: &Mutex<DaemonManager>,
+    port: u16,
+    generation: u64,
+    max_wait: Duration,
+    cancel: Option<&JobCancel>,
+  ) -> ReadyState {
     let (deadline, addr) = (Instant::now() + max_wait, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
-    while Instant::now() < deadline {
-      if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() { return true; }
-      let alive = manager().lock().unwrap_or_else(|e| e.into_inner())
-        .running.as_mut().is_some_and(|d| d.port == port && d.is_alive());
-      if !alive { return false; }
+    loop {
+      if cancel.is_some_and(|c| c.is_cancelled()) {
+        return ReadyState::Cancelled;
+      }
+      if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+        let mut guard = mgr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = guard.running.as_mut().filter(|d| d.generation == generation) {
+          d.ready = true;
+        }
+        return ReadyState::Ready;
+      }
+      let alive = mgr.lock().unwrap_or_else(|e| e.into_inner())
+        .running.as_mut().is_some_and(|d| d.generation == generation && d.port == port && d.is_alive());
+      if !alive {
+        let mut guard = mgr.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.running.as_ref().is_some_and(|d| d.generation == generation) {
+          guard.stop();
+        }
+        return ReadyState::TimedOutOrDead;
+      }
+      if Instant::now() >= deadline {
+        // Startup timed out: kill the hung child so it does not linger in the background.
+        let mut guard = mgr.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.running.as_ref().is_some_and(|d| d.generation == generation) {
+          guard.stop();
+        }
+        return ReadyState::TimedOutOrDead;
+      }
       std::thread::sleep(Duration::from_millis(50));
     }
-    false
   }
 
-  fn run_async<F: std::future::Future>(fut: F) -> F::Output {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() { handle.block_on(fut) }
-    else { tauri::async_runtime::block_on(fut) }
-  }
-
-  pub(crate) fn post_inference_to_endpoint(endpoint: &str, wav_bytes: &[u8], language: Option<&str>) -> Option<Vec<Word>> {
-    let url = format!("{}/inference", endpoint.trim_end_matches('/'));
-    let boundary = format!("lc{}", uuid::Uuid::new_v4().simple());
-    let mut fields = vec![("response_format", "verbose_json"), ("temperature", "0.0"), ("word_timestamps", "true")];
-    if let Some(lang) = language.map(str::trim).filter(|l| !l.is_empty() && *l != "auto") { fields.push(("language", lang)); }
-    let body = form_body(&boundary, &fields, (wav_bytes, "shadow.wav", "audio/wav"));
-    let client = reqwest::Client::builder().no_proxy()
-      .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(30)).build().ok()?;
-    let text = run_async(async move {
-      let res = client.post(&url).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).body(body).send().await.ok()?;
-      res.status().is_success().then(|| res.text())?.await.ok()
-    })?;
-    parse_inference_json(&text)
-  }
-
-  pub(crate) fn try_transcribe_wav(model_path: &Path, wav_path: &Path, language: Option<&str>) -> Option<Vec<Word>> {
-    let server = find_whisper_server()?;
-    if !model_path.is_file() || !wav_path.is_file() { return None; }
-    let (endpoint, port, freshly_spawned) = {
+  pub(crate) fn try_transcribe_wav_cancellable(
+    model_path: &Path,
+    wav_path: &Path,
+    language: Option<&str>,
+    gpu: bool,
+    cancel: Option<&JobCancel>,
+  ) -> DaemonOutcome {
+    if cancel.is_some_and(|c| c.is_cancelled()) { return DaemonOutcome::Cancelled; }
+    let Some(server) = find_whisper_server_for(gpu) else { return DaemonOutcome::Unavailable; };
+    if !model_path.is_file() || !wav_path.is_file() { return DaemonOutcome::Unavailable; }
+    let (endpoint, port, generation, already_ready, started_at) = {
       let mut guard = manager().lock().unwrap_or_else(|e| e.into_inner());
-      let (status, gen_opt) = guard.start_with_paths(Some(server), Some(model_path.to_path_buf()), IDLE_TIMEOUT).ok()?;
-      let port = guard.running.as_ref()?.port;
+      let Ok((status, gen_opt)) = guard.start_with_paths(Some(server), Some(model_path.to_path_buf()), IDLE_TIMEOUT) else {
+        return DaemonOutcome::Unavailable;
+      };
+      let Some(d) = guard.running.as_ref() else { return DaemonOutcome::Unavailable; };
+      let (port, generation, ready, started_at) = (d.port, d.generation, d.ready, d.started_at);
       if let Some(gen) = gen_opt { spawn_watchdog(gen); }
-      (status.endpoint?, port, gen_opt.is_some())
+      let Some(endpoint) = status.endpoint else { return DaemonOutcome::Unavailable; };
+      (endpoint, port, generation, ready && gen_opt.is_none(), started_at)
     };
-    if freshly_spawned && !wait_loopback_ready(port, Duration::from_secs(5)) { return None; }
-    let wav_bytes = std::fs::read(wav_path).ok()?;
-    let words = post_inference_to_endpoint(&endpoint, &wav_bytes, language)?;
-    if let Some(d) = manager().lock().unwrap_or_else(|e| e.into_inner()).running.as_mut() { d.last_used = Instant::now(); }
-    Some(words)
+    if !already_ready {
+      let remaining = STARTUP_WAIT.saturating_sub(started_at.elapsed());
+      match wait_loopback_ready_in(manager(), port, generation, remaining, cancel) {
+        ReadyState::Ready => {}
+        ReadyState::Cancelled => return DaemonOutcome::Cancelled,
+        ReadyState::TimedOutOrDead => return DaemonOutcome::Unavailable,
+      }
+    }
+    let Ok(wav_bytes) = std::fs::read(wav_path) else { return DaemonOutcome::Unavailable; };
+    match post_inference_to_endpoint_cancellable(&endpoint, &wav_bytes, language, cancel) {
+      Err(()) => DaemonOutcome::Cancelled,
+      Ok(None) => DaemonOutcome::Unavailable,
+      Ok(Some(words)) => {
+        if let Some(d) = manager().lock().unwrap_or_else(|e| e.into_inner()).running.as_mut() {
+          d.last_used = Instant::now();
+        }
+        DaemonOutcome::Words(words)
+      }
+    }
   }
 }
 
@@ -376,8 +415,27 @@ pub fn cleanup_stale_on_startup() { desktop::cleanup_stale_on_startup(); }
 pub fn cleanup_stale_on_startup() {}
 
 #[cfg(not(target_os = "android"))]
+pub(crate) fn find_whisper_server_for(gpu: bool) -> Option<std::path::PathBuf> {
+  desktop::find_whisper_server_for(gpu)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn try_transcribe_wav_cancellable(
+  model_path: &std::path::Path,
+  wav_path: &std::path::Path,
+  language: Option<&str>,
+  gpu: bool,
+  cancel: Option<&crate::speak_asr::JobCancel>,
+) -> DaemonOutcome {
+  desktop::try_transcribe_wav_cancellable(model_path, wav_path, language, gpu, cancel)
+}
+
+#[cfg(all(test, not(target_os = "android")))]
 pub(crate) fn try_transcribe_wav(model_path: &std::path::Path, wav_path: &std::path::Path, language: Option<&str>) -> Option<Vec<crate::import::Word>> {
-  desktop::try_transcribe_wav(model_path, wav_path, language)
+  match desktop::try_transcribe_wav_cancellable(model_path, wav_path, language, false, None) {
+    DaemonOutcome::Words(w) => Some(w),
+    DaemonOutcome::Unavailable | DaemonOutcome::Cancelled => None,
+  }
 }
 #[cfg(all(test, not(target_os = "android")))]
 pub(crate) fn parse_inference_json_for_test(body: &str) -> Option<Vec<crate::import::Word>> {
@@ -394,19 +452,19 @@ fn android_unavailable() -> DaemonStatus {
 }
 
 #[tauri::command]
-pub fn whisper_daemon_status(model: Option<String>) -> DaemonStatus {
+pub fn whisper_daemon_status(model: Option<String>, gpu: Option<bool>) -> DaemonStatus {
   #[cfg(not(target_os = "android"))]
-  { desktop::status(model) }
+  { desktop::status(model, gpu.unwrap_or(false)) }
   #[cfg(target_os = "android")]
-  { let _ = model; android_unavailable() }
+  { let _ = (model, gpu); android_unavailable() }
 }
 
 #[tauri::command]
-pub fn whisper_daemon_start(model: Option<String>) -> Result<DaemonStatus, String> {
+pub fn whisper_daemon_start(model: Option<String>, gpu: Option<bool>, gpu_name: Option<String>) -> Result<DaemonStatus, String> {
   #[cfg(not(target_os = "android"))]
-  { desktop::start(model) }
+  { desktop::start(model, gpu.unwrap_or(false), gpu_name) }
   #[cfg(target_os = "android")]
-  { let _ = model; Err("whisper_daemon:desktop_only".into()) }
+  { let _ = (model, gpu, gpu_name); Err("whisper_daemon:desktop_only".into()) }
 }
 
 #[tauri::command]

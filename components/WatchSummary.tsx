@@ -5,6 +5,7 @@ import type { DictLang } from '../utils/dictionary';
 import { Btn, Card } from './ui';
 import { useT } from '../utils/i18n';
 import { formatTimeCode, getSpeakOutput } from '../utils/storage';
+import SpeakDrillEpisodeBtn from './SpeakDrillEpisodeBtn';
 import SpeakOutputModal from './SpeakOutputModal';
 
 export type Looked = { word: string; line: Subtitle };
@@ -109,6 +110,7 @@ const WatchSummary: React.FC<{
           )}
         </div>
         <div className="px-6 pt-4 pb-6 flex flex-wrap items-center justify-end gap-2.5">
+          <SpeakDrillEpisodeBtn videoId={record?.id} title={record?.displayName ?? title} />
           {speakOn && (
             <Btn onClick={() => setSpeakOpen(true)}>
               <MessageSquare size={15} /> {t('speak.btn')}

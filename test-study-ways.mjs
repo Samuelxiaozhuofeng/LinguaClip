@@ -17,7 +17,7 @@ globalThis.localStorage = {
 
 const out = join(tmpdir(), `study-ways-${process.pid}.mjs`);
 await build({
-  stdin: { contents: "export * from './utils/studyWays'; export { lastWayName } from './utils/lastWayCard'; export { stepSpeed, toggleSpeed, SPEEDS } from './utils/speedPref'; export { getVolume, saveVolume } from './utils/volumePref';", resolveDir: '.', loader: 'ts' },
+  stdin: { contents: "export * from './utils/studyWays'; export { lastWayName } from './utils/lastWayCard'; export { stepSpeed, toggleSpeed, speedKeyTarget, SPEEDS } from './utils/speedPref'; export { getVolume, saveVolume } from './utils/volumePref';", resolveDir: '.', loader: 'ts' },
   bundle: true,
   format: 'esm',
   outfile: out,
@@ -34,7 +34,7 @@ await build({
   }],
 });
 
-const { waysForRecord, sectionSubAt, defaultChoiceForNew, replayRate, SLOW_REPLAY_RATE, lastWayName, tallyReplay, replaySpan, NO_REPLAYS, stepSpeed, toggleSpeed, SPEEDS, getVolume, saveVolume } = await import(out);
+const { waysForRecord, sectionSubAt, defaultChoiceForNew, replayRate, SLOW_REPLAY_RATE, lastWayName, tallyReplay, replaySpan, NO_REPLAYS, stepSpeed, toggleSpeed, speedKeyTarget, SPEEDS, getVolume, saveVolume } = await import(out);
 
 // 1. waysForRecord: regular video vs podcast vs no Pro reader.
 const video = { videoPath: '/a.mp4', videoFileName: 'a.mp4' };
@@ -118,6 +118,18 @@ assert.deepEqual(replayRate(1.25, 5, false), { rate: 1.25, slowed: false }, 'dis
   assert.equal(stepSpeed(d, 0.5, -1), 0.5, 'slowest stays'); assert.equal(stepSpeed(d, 2, 1), 2, 'fastest stays');
   assert.equal(stepSpeed(d, 0.6, -1), 0.5, 'off-list steps to the one below'); assert.equal(stepSpeed(d, 0.6, 1), 0.75);
   assert.equal(toggleSpeed(1.5, null), 1); assert.equal(toggleSpeed(1, 1.5), 1.5); assert.equal(toggleSpeed(1, null), 0.75);
+}
+
+// 4c'. Speed keys start from the speed shown: on a slowed line (remembered 1×, replays at 0.75×) ⌘0 is 1×,
+// not the last other speed (the bug: it went to 0.75× and the remembered speed stuck there).
+{
+  const slowed = SLOW_REPLAY_RATE;
+  assert.equal(speedKeyTarget('reset', slowed, null), 1, 'slowed line: ⌘0 back to 1×');
+  assert.equal(speedKeyTarget('reset', slowed, 1.5), 1, 'slowed line: ⌘0 back to 1×, never the last other');
+  assert.equal(speedKeyTarget('faster', slowed, null), 1, 'slowed line: ⌘] one step up from 0.75× is 1×');
+  assert.equal(speedKeyTarget('slower', slowed, null), 0.5);
+  assert.equal(speedKeyTarget('reset', 1, null), 0.75, 'not slowed: ⌘0 at 1× still toggles');
+  assert.equal(speedKeyTarget('slower', 0.5, null), null, 'at the end: no change');
 }
 
 // 4d. Volume: remembered 0–1, anything else full volume.

@@ -8,6 +8,8 @@ import { lookedKey } from '../utils/readLooked';
 import { formatTimeCode, getVocabMarks } from '../utils/storage';
 import { ensureVocabLoaded, getVocabMarkKindAutoSync, useVocabVersion } from '../utils/vocabBrain';
 import { useT } from '../utils/i18n';
+import { aiRouter } from '../utils/aiConfig';
+import { shouldShowLineTrans } from '../utils/transCache';
 import { usePhraseDrag } from '../hooks/usePhraseDrag';
 
 // One subtitle line in the reader: its time, its words (each looks up on a click,
@@ -28,7 +30,8 @@ const ReaderLine: React.FC<{
   looked: Set<string>;
   playing: boolean;
   saved: boolean;
-  hasTrans: boolean; // AI set up: the translation button shows
+  hasTrans: boolean; // AI set up, or ready-made / cached translations exist
+  canTranslate?: boolean; // optional override for whether AI translation is configured
   transOpen: boolean;
   transText: string | null;
   transPending: boolean;
@@ -47,11 +50,17 @@ const ReaderLine: React.FC<{
   onAskTutor?: (line: Subtitle) => void;
   onEditLine?: (line: Subtitle) => void;
 }> = ({
-  line, ja, jaVersion, kana, looked, playing, saved, hasTrans, transOpen, transText, transPending,
+  line, ja, jaVersion, kana, looked, playing, saved, hasTrans, canTranslate, transOpen, transText, transPending,
   onWord, onListen, onView, onTrans, onSave, onPick, marks,
   simplifyOpen, simplifiedText, simplifyPending, simplifyFailed, onSimplify, onAskTutor, onEditLine,
 }) => {
-  const trans = hasTrans ? { open: transOpen, text: transText, pending: transPending } : null;
+  const showTrans = shouldShowLineTrans({
+    hasTrans,
+    transText,
+    transPending,
+    hasAi: canTranslate ?? Boolean(aiRouter('translate')),
+  });
+  const trans = showTrans ? { open: transOpen, text: transText, pending: transPending } : null;
   const t = useT();
   const vocabMarksOn = getVocabMarks();
   const vocabVersion = useVocabVersion();

@@ -28,6 +28,8 @@ export interface UseVideoControllerReturn {
   volume: number;
   playbackSpeed: number;
   slowReplay: boolean;
+  lineSlowed: boolean;
+  speedFlash: number;
   progress: number;
   
   // Playback Controls
@@ -68,6 +70,8 @@ export function useVideoController(params: UseVideoControllerParams): UseVideoCo
     volume,
     playbackSpeed,
     slowReplay,
+    lineSlowed,
+    speedFlash,
     progress,
     setIsPlaying,
     setVolume,
@@ -103,6 +107,8 @@ export function useVideoController(params: UseVideoControllerParams): UseVideoCo
     volume,
     playbackSpeed,
     slowReplay,
+    lineSlowed,
+    speedFlash,
     progress,
     
     // Playback Controls

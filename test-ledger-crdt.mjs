@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
+// The fixtures are dated November 2026; run the clock as if today were 2026-11-20 (still ticking) so results don't depend on the real date.
+{ const realNow = Date.now, shift = realNow() - new Date(2026, 10, 20, 12).getTime(); Date.now = () => realNow() - shift; }
+
 const clone = v => (v === undefined ? undefined : structuredClone(v));
 const makeDeviceEnv = (name, platform, ownDir) => ({ name, platform, ownDir, dbs: new Map(), ls: new Map(), preSnapshots: 0 });
 let activeDev = makeDeviceEnv('init', 'mac', '/Users/test/LinguaClip');

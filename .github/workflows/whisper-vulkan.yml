@@ -35,9 +35,10 @@ jobs:
           git clone -q --depth 1 --branch $env:WHISPER_VERSION https://github.com/ggml-org/whisper.cpp wcpp
           cmake -S wcpp -B build -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_VULKAN=ON `
             -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON `
-            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
-          cmake --build build --config Release -j --target whisper-cli
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON
+          cmake --build build --config Release -j --target whisper-cli whisper-server
           Rename-Item build\bin\Release vulkan
+          if (!(Test-Path build\bin\vulkan\whisper-server.exe)) { throw 'missing whisper-server.exe' }
           Get-ChildItem build\bin\vulkan
 
       - name: Software Vulkan device (lavapipe)

@@ -13,6 +13,7 @@ import { Rating, type Grade } from 'ts-fsrs';
 import { getVideoFromDB } from './fileSystemAccess';
 import { cardHasAudio } from './mediaKind';
 import * as SM from './syncMeta';
+import { purgeSpeakDrillVideo } from './speakDrill/store';
 import type { RevGrade } from './syncTypes';
 import {
   gradeOf, hasAudio, lineCardId, newCard, revertAddedLine, schedule, STUCK, unmastered, withReason, wordCardId,
@@ -318,6 +319,7 @@ export const deleteVideoCards = async (videoId: string, keep = false): Promise<s
     SM.touchCardMetaInTx(m, (cards, tomb) => SM.metaOnDeleteVideo(cards, tomb, videoId, keep, del));
   };
   await finished(t);
+  void purgeSpeakDrillVideo(videoId).catch(console.error);
   changed();
   SM.notifySyncDirty();
   return kept;

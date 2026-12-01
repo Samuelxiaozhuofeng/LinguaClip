@@ -142,7 +142,7 @@ export default function App() {
   const toggleLoopRef = useRef(() => {});
 
   const {
-    videoRef, videoSrc, setVideoSrc, isPlaying, volume, playbackSpeed, slowReplay, progress,
+    videoRef, videoSrc, setVideoSrc, isPlaying, volume, playbackSpeed, slowReplay, lineSlowed, speedFlash, progress,
     setIsPlaying, setVolume, setPlaybackSpeed, togglePlay,
     handleProgressSeek: videoPlayerHandleProgressSeek, handleReplayCurrent,
   } = useVideoController({
@@ -312,7 +312,7 @@ export default function App() {
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
       onAddPodcast={PodcastPicker ? () => { setAppState(AppState.UPLOAD); setPodcastAsked(true); } : undefined}>
       {appState === AppState.SETTINGS ? <Settings /> :
-       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} /> :
+       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => setAppState(AppState.SETTINGS)} /> :
        <Home onResume={handleResume} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
          podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}
@@ -326,7 +326,7 @@ export default function App() {
         showSectionComplete, showComplete, learningMode, blurPlaybackMode, videoName: videoFileName || 'Video',
         watch: custom ? custom.watch : null, practiceRecord, hasReader: !!Reader, hasListen: !!Listen,
       }}
-      video={{ videoRef, videoSrc, isPlaying, volume, playbackSpeed, slowReplay, progress }}
+      video={{ videoRef, videoSrc, isPlaying, volume, playbackSpeed, slowReplay, lineSlowed, speedFlash, progress }}
       saved={{ savedIds, showSavedList, savedItems, isCurrentSaved: savedLinesIsCurrentSaved(currentSub) }}
       anki={{ ankiConfig, ankiStatus }}
       actions={{

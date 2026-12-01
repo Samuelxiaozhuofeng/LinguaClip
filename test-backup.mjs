@@ -281,4 +281,36 @@ assert.deepEqual(B.clipFiles([card(), card({ clip: { kind: 'audio', file: 'b.m4a
   assert.equal('linguaclip_transcribe_config' in Object.fromEntries(keepPlan.set), false);
 }
 
+// --- speaking_* meta (Speak Drill) counts as user asset and passes checkBackup ---
+{
+  assert.equal(
+    B.isEmpty({ videos: [], cards: [], reviewMeta: [{ id: 'speaking_sched', entries: { 'v1|1.00': { box: 1, dueAt: 1, lastAt: 1 } } }] }),
+    false,
+    'speaking_sched meta keeps library non-empty for auto/pre backups',
+  );
+  assert.equal(
+    B.isEmpty({ videos: [], cards: [], reviewMeta: [{ id: 'speaking_ai', items: [] }] }),
+    false,
+    'speaking_ai meta counts as user asset meta',
+  );
+  assert.equal(
+    B.isEmpty({ videos: [], cards: [], reviewMeta: [{ id: 'speaking_excluded', keys: {} }] }),
+    false,
+    'speaking_excluded meta counts as user asset meta',
+  );
+  assert.equal(
+    B.isEmpty({ videos: [], cards: [], reviewMeta: [{ id: 'speaking_notes', notes: {} }] }),
+    false,
+    'speaking_notes meta counts as user asset meta',
+  );
+  const b = make();
+  b.data.reviewMeta.push(
+    { id: 'speaking_sched', entries: { 'v1|1.00': { box: 1, dueAt: 100, lastAt: 50 } } },
+    { id: 'speaking_excluded', keys: { 'v1|2.00': 50 } },
+    { id: 'speaking_ai', items: [{ id: 'a1', lang: 'en', text: 'Could I get the check?', zh: '买单', aiGroup: '点餐', createdAt: 50 }] },
+    { id: 'speaking_notes', notes: {} },
+  );
+  assert.equal(check(b), null, 'backup containing speaking_* meta rows passes checkBackup');
+}
+
 console.log('test-backup: all passed');

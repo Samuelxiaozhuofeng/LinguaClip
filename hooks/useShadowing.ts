@@ -11,6 +11,7 @@ import type { Word } from '../utils/resegment';
 import { isBadKey } from '../utils/aiConfig';
 import { shadowTranscribe, type ShadowTranscribeArgs } from '../utils/desktop';
 import { recordLedgerMetric, recordLedgerTick } from '../utils/growthLedger';
+import { IS_WINDOWS } from '../utils/platform';
 import { holdSkillClockPause } from '../utils/today';
 import { startRecording, type RecordingResult, type ShadowRecorderHandle } from '../utils/recorder';
 import {
@@ -80,13 +81,14 @@ export function resolveDesktopAsr(
   lang: DictLang,
   signal: AbortSignal,
   cfg: TranscribeConfig = getTranscribeConfig(),
+  isWindows = IS_WINDOWS,
 ): ShadowTranscribeArgs | null {
   const ok = (k: string) => {
     const s = k.trim();
     return !!s && !isBadKey(s);
   };
   if (cfg.mode === 'local') {
-    return { wavBytes, lang, engine: 'local', model: cfg.localModel, signal };
+    return { wavBytes, lang, engine: 'local', model: cfg.localModel, gpu: isWindows && cfg.gpu, gpuName: cfg.gpuName || null, signal };
   }
   if (cfg.mode === 'cloud') {
     return ok(cfg.groqKey) ? { wavBytes, lang, engine: 'groq', apiKey: cfg.groqKey.trim(), signal } : null;

@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>LinguaClip 仅在你主动点击跟读录音时使用麦克风，用于与原声对比和词级诊断；录音保存在内存中，不上传除非你手动点击诊断。LinguaClip uses the microphone only while you record shadowing practice for A/B comparison.</string>
+  <string>LinguaClip 仅在你主动进行跟读与开口练习录音时使用麦克风，用于回放对比与语音识别；录音仅保存在内存中，除非你启用云端识别否则不会上传。LinguaClip uses the microphone only while you record shadowing or speaking practice for playback comparison and speech recognition.</string>
 </dict>
 </plist>

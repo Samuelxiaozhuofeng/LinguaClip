@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Field, Group } from './ui';
 import { useT } from '../utils/i18n';
-import { getMasteredBtn, getPracticeConfig, getWordFront, getWordVoice, savePracticeConfig, setPracticeFlag } from '../utils/storage';
+import { getMasteredBtn, getPracticeConfig, getSpeakDrill, getWordFront, getWordVoice, savePracticeConfig, setPracticeFlag, setSpeakDrill } from '../utils/storage';
 import { getAutoAddReview } from '../utils/autoAddReview';
 import type { WordFront } from '../types';
 
@@ -65,8 +65,20 @@ const SettingsCards: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
   const t = useT();
   const [autoAdd, setAutoAdd] = useState(getAutoAddReview);
   const [masteredBtn, setMasteredBtn] = useState(getMasteredBtn);
+  const [speakDrill, setSpeakDrillState] = useState(getSpeakDrill);
   return (
     <Group title={t('settings.group.review')}>
+      <Field label={t('speakDrill.settingTitle')} hint={t('speakDrill.settingHint')}>
+        <label className="flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            checked={speakDrill}
+            className="w-4 h-4 accent-accent"
+            onChange={e => { setSpeakDrillState(e.target.checked); setSpeakDrill(e.target.checked); onSaved(); }}
+          />
+          {t('speakDrill.settingLabel')}
+        </label>
+      </Field>
       <Field label={t('settingsGeneral.autoAddReview')} hint={t('settingsGeneral.autoAddReviewHint')}>
         <label className="flex items-center gap-2 text-sm cursor-pointer">
           <input

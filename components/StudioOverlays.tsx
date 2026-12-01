@@ -7,6 +7,7 @@ import SavedDrawer from './SavedDrawer';
 import DefinitionPanel, { type DefinitionState, type WordToAnki } from './DefinitionPanel';
 import UndoToast from './UndoToast';
 import ReviewSession from './ReviewSession';
+import SpeakDrillEpisodeBtn from './SpeakDrillEpisodeBtn';
 import AiTutorDrawer, { type TutorTarget } from './AiTutorDrawer';
 import { useT } from '../utils/i18n';
 import type { ReviewCard } from '../utils/review';
@@ -193,6 +194,7 @@ export const StudioOverlays: React.FC<{
           ]}
         >
           {retryBtn}
+          <SpeakDrillEpisodeBtn videoId={videoId} title={videoName} />
           <Btn onClick={onRestart}><RotateCcw size={16} /> {t('studio.startOver')}</Btn>
           <Btn tone="accent" onClick={onExit} autoFocus>{t('studio.backToVideosBtn')}</Btn>
         </Overlay>

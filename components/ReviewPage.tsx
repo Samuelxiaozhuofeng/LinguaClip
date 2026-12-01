@@ -1,17 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { VideoRecord } from '../types';
 import { ReviewCard, Deck, getAllCards, subscribeCards, deckCounts, dueQueue, inReview } from '../utils/review';
 import { DeckLang, DECK_LANGS, cardLangs, langName } from '../utils/deckLang';
 import { getAllVideoRecords } from '../utils/videoStorage';
 import { parseSRT } from '../utils/srtParser';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { getLastWay, getStoryStudio, getWatchPos } from '../utils/storage';
+import { getLastWay, getSpeakDrill, getStoryStudio, getWatchPos } from '../utils/storage';
 import { ShelfPos, cardFinished, cardWhere, lastWayName, lastWaySec } from '../utils/lastWayCard';
+import { speakDrill } from '../utils/speakDrill';
+import { recordIdsSignature } from '../utils/speakDrillAlign';
 import { Listen } from '@pro';
 import { Play, Sparkles } from 'lucide-react';
 import { Btn, Seg } from './ui';
 import CardsPage from './CardsPage';
 import ReviewSession from './ReviewSession';
+import SpeakDrill from './SpeakDrill';
+import { MicIcon } from './SpeakDrillHome';
 import StoryStudioModal from './StoryStudioModal';
 import { useT, getLang } from '../utils/i18n';
 
@@ -53,7 +57,7 @@ const loadLang = (): DeckLang | 'all' => {
 };
 
 // Combined review hub: start due lines + words in one queue, switch deck tabs with 7-day forecast below.
-const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord) => void }> = ({ initialDeck = 'line', onResume }) => {
+const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord) => void; onOpenSettings?: () => void }> = ({ initialDeck = 'line', onResume, onOpenSettings }) => {
   const t = useT();
   const cards = useCards();
   const records = useRecords(cards);
@@ -62,6 +66,9 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
   const [session, setSession] = useState<{ cards: ReviewCard[]; deck: Deck | 'all' } | null>(null);
   const [storyOpen, setStoryOpen] = useState(false);
   const storyOn = getStoryStudio();
+  const [speakDrillOpen, setSpeakDrillOpen] = useState(false);
+  const speakDrillOn = getSpeakDrill();
+  const [drillCount, setDrillCount] = useState<number | null>(null);
   const [picked, setPicked] = useState(loadLang);
   const pickLang = (v: DeckLang | 'all') => {
     setPicked(v);
@@ -119,6 +126,36 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
     if (q.length) setSession({ cards: q, deck: d });
   };
 
+  const recordIdsKey = useMemo(() => recordIdsSignature(records), [records]);
+  const sessionOpen = !!session;
+  const sessionOpenRef = useRef(sessionOpen);
+  sessionOpenRef.current = sessionOpen;
+  const drillCountDirtyRef = useRef(false);
+  const [drillRecalcNonce, setDrillRecalcNonce] = useState(0);
+
+  useEffect(() => {
+    if (!sessionOpen && drillCountDirtyRef.current) {
+      drillCountDirtyRef.current = false;
+      setDrillRecalcNonce(n => n + 1);
+    }
+  }, [sessionOpen]);
+
+  // 复习浮层打开期间不整库重扫；只在挂载、语言变化、素材 id 集合增删、开口练浮层关闭时重算
+  useEffect(() => {
+    if (!speakDrillOn) { setDrillCount(null); return; }
+    if (speakDrillOpen || recordIdsKey === null) return;
+    if (sessionOpenRef.current) {
+      drillCountDirtyRef.current = true;
+      return;
+    }
+    let live = true;
+    speakDrill
+      .buildAutoRound({ lang: lang !== 'all' && lang !== 'other' ? lang : undefined })
+      .then(plan => { if (live) setDrillCount(plan.items.length); })
+      .catch(e => { console.error(e); if (live) setDrillCount(null); });
+    return () => { live = false; };
+  }, [speakDrillOn, speakDrillOpen, lang, recordIdsKey, drillRecalcNonce]);
+
   // Current tab's cards (with audio) coming up on each of the next 7 days; today includes overdue.
   const week = Array.from({ length: 7 }, (_, i) => {
     const day = dayStart(now, i), end = dayStart(now, i + 1);
@@ -147,6 +184,12 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
               <Btn size="sm" flat onClick={() => startSession('line')}>{t('review.onlyLines', { n: counts.line.due })}</Btn>
               <Btn size="sm" flat onClick={() => startSession('word')}>{t('review.onlyWords', { n: counts.word.due })}</Btn>
             </>
+          )}
+          {speakDrillOn && (
+            <Btn size="sm" onClick={() => setSpeakDrillOpen(true)}>
+              <MicIcon size={14} className="text-accent" />
+              {drillCount !== null && drillCount > 0 ? t('speakDrill.entryCount', { n: drillCount }) : t('speakDrill.entry')}
+            </Btn>
           )}
           {storyOn && (
             <Btn size="sm" onClick={() => setStoryOpen(true)}>
@@ -197,6 +240,13 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
           initialLang={lang !== 'all' && lang !== 'other' ? lang : undefined}
           onClose={() => setStoryOpen(false)}
           onOpen={onResume ? r => { setStoryOpen(false); onResume(r); } : undefined}
+        />
+      )}
+      {speakDrillOn && speakDrillOpen && (
+        <SpeakDrill
+          initialLang={lang !== 'all' && lang !== 'other' ? lang : undefined}
+          onOpenSettings={onOpenSettings}
+          onClose={() => setSpeakDrillOpen(false)}
         />
       )}
     </div>

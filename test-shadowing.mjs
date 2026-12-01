@@ -453,6 +453,15 @@ const mkCfg = (o) => ({ mode: 'local', localModel: 'standard', gpu: false, gpuNa
 
 const localWithGroq = resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'local', localModel: 'light', groqKey: 'gsk_valid_secret_key_123456' }));
 assert.ok(localWithGroq?.engine === 'local' && localWithGroq?.model === 'light', 'mode=local MUST stay local even when groqKey is set');
+const localWinGpu = resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'local', localModel: 'standard', gpu: true, gpuName: 'NVIDIA RTX 4070' }), true);
+assert.equal(localWinGpu?.gpu, true, 'Windows local shadowing passes gpu=true');
+assert.equal(localWinGpu?.gpuName, 'NVIDIA RTX 4070', 'Windows local shadowing passes gpuName');
+const localWinNoGpu = resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'local', localModel: 'standard', gpu: false, gpuName: '' }), true);
+assert.equal(localWinNoGpu?.gpu, false, 'Windows local shadowing passes gpu=false when disabled');
+assert.equal(localWinNoGpu?.gpuName, null, 'empty gpuName maps to null');
+const localMacGpu = resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'local', localModel: 'standard', gpu: true, gpuName: 'Apple' }), false);
+assert.equal(localMacGpu?.gpu, false, 'non-Windows local shadowing forces gpu=false');
+assert.equal(localMacGpu?.gpuName, 'Apple', 'non-Windows still passes gpuName || null');
 assert.equal(resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'cloud', groqKey: '', bailianKey: 'sk-valid' })), null, 'mode=cloud with missing groqKey returns null');
 assert.equal(resolveDesktopAsr(dummyWav, 'en', sig, mkCfg({ mode: 'cloud', groqKey: 'gsk_live_key_1234' }))?.engine, 'groq', 'mode=cloud uses groq');
 assert.equal(resolveDesktopAsr(dummyWav, 'ja', sig, mkCfg({ mode: 'bailian', bailianKey: 'sk-bailian-1234' }))?.engine, 'bailian', 'mode=bailian uses bailian');

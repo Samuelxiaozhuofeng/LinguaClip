@@ -32,6 +32,8 @@ export interface UseVideoPlayerReturn {
   volume: number;
   playbackSpeed: number;
   slowReplay: boolean;
+  lineSlowed: boolean;
+  speedFlash: number;
   progress: number;
   setIsPlaying: (value: boolean) => void;
   setVolume: (value: number) => void;
@@ -65,6 +67,12 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
   const setVolume = useCallback((v: number) => { setVolumeState(v); saveVolume(v); }, []);
   const [playbackSpeed, setPlaybackSpeed] = useSpeed('dictation');
   const [slowReplay, setSlowReplay] = useState(false);
+  // The last play of this line was a slowed manual replay (and the next one will be too): the speed
+  // button shows 0.75× and the speed keys / picks start from it (docs/phrase.md「听写页底栏」). Any play
+  // at the normal speed (loop, answer feedback, resume) or the answer feedback itself clears it.
+  const [lineSlowed, setLineSlowed] = useState(false);
+  const [speedFlash, setSpeedFlash] = useState(0); // +1 per speed pick that changed what plays: SpeedPill shows it
+  const slowOffRef = useRef(false); // a speed key / pick undid this line's slow-down: no more until the line changes
   const [progress, setProgress] = useState(0);
   const requestRef = useRef<number | undefined>(undefined);
   const blurAutoAdvanceRef = useRef(false);
@@ -87,9 +95,25 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
   }, [playbackSpeed, videoRef]);
   useEffect(() => {
     replaysRef.current = NO_REPLAYS;
+    setLineSlowed(false);
     clearTempSlow();
   }, [currentSubtitleIndex, subtitles, playbackSpeed, clearTempSlow]);
+  useEffect(() => { slowOffRef.current = false; }, [currentSubtitleIndex, subtitles]);
+  // Every speed pick (button, ⌘[ ⌘] ⌘0) goes through here: on a slowed line it first ends the slow-down
+  // for good on this line, so a pick of the speed already remembered still lands at that speed
+  // (and is not stored again: nothing about the remembered speed changed).
+  const pickSpeed = useCallback((s: number) => {
+    if (!lineSlowed && s === playbackSpeed) return;
+    if (lineSlowed) {
+      slowOffRef.current = true;
+      setLineSlowed(false);
+      clearTempSlow();
+    }
+    if (s !== playbackSpeed) setPlaybackSpeed(s);
+    setSpeedFlash(n => n + 1);
+  }, [lineSlowed, playbackSpeed, clearTempSlow, setPlaybackSpeed]);
   useEffect(() => {
+    if (mode === PracticeMode.FEEDBACK) setLineSlowed(false);
     if (mode === PracticeMode.FEEDBACK || !isPlaying) clearTempSlow();
   }, [mode, isPlaying, clearTempSlow]);
 
@@ -198,7 +222,11 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     const video = videoRef.current;
     video?.addEventListener('timeupdate', checkVideoTime);
     video?.addEventListener('pause', clearTempSlow);
+    // A play at the normal speed (loop, feedback replay, resume, shadowing's original): the button stops showing 0.75×.
+    const onPlay = () => { if (!tempSlowRef.current) setLineSlowed(false); };
+    video?.addEventListener('play', onPlay);
     return () => {
+      video?.removeEventListener('play', onPlay);
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
       video?.removeEventListener('timeupdate', checkVideoTime);
       video?.removeEventListener('pause', clearTempSlow);
@@ -254,10 +282,11 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
       const isManualReplay = !fromLoop && !autoAdvanceAfter && modeRef.current !== PracticeMode.FEEDBACK;
       if (isManualReplay) {
         replaysRef.current = tallyReplay(replaysRef.current, replaySpan(fromRatio, toRatio));
-        const { rate, slowed } = replayRate(playbackSpeed, replaysRef.current.slowed ? 2 : 1, getSlowReplay());
+        const { rate, slowed } = replayRate(playbackSpeed, replaysRef.current.slowed ? 2 : 1, getSlowReplay() && !slowOffRef.current);
         videoRef.current.playbackRate = rate;
         tempSlowRef.current = slowed;
         setSlowReplay(slowed);
+        setLineSlowed(slowed);
       } else {
         clearTempSlow();
       }
@@ -336,10 +365,12 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     volume,
     playbackSpeed,
     slowReplay,
+    lineSlowed,
+    speedFlash,
     progress,
     setIsPlaying,
     setVolume,
-    setPlaybackSpeed,
+    setPlaybackSpeed: pickSpeed,
     setProgress,
     togglePlay,
     handleProgressSeek,

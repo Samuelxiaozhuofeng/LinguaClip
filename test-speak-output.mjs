@@ -114,7 +114,7 @@ await build({
           export const ArrowRight = Icon, BookmarkCheck = Icon, BookmarkPlus = Icon, Loader2 = Icon,
             MessageSquare = Icon, Pause = Icon, Play = Icon, RotateCcw = Icon, Volume2 = Icon, X = Icon,
             BookMarked = Icon, BookOpen = Icon, ChevronDown = Icon, Film = Icon, Headphones = Icon,
-            Plus = Icon, Sparkles = Icon, Youtube = Icon, Square = Icon, Check = Icon, Search = Icon,
+            Plus = Icon, Crop = Icon, Keyboard = Icon, Mic = Icon, Star = Icon, Sparkles = Icon, Youtube = Icon, Square = Icon, Check = Icon, Search = Icon,
             SlidersHorizontal = Icon, Trash2 = Icon, ArrowUpRight = Icon, Filter = Icon, MoreHorizontal = Icon,
             Upload = Icon, Send = Icon, Eye = Icon, EyeOff = Icon, ChevronLeft = Icon, ChevronRight = Icon;
         `,
@@ -133,7 +133,7 @@ await build({
       }));
       b.onResolve({ filter: /^@pro$/ }, () => ({ path: 'pro-stub', namespace: 'pro-stub' }));
       b.onLoad({ filter: /.*/, namespace: 'pro-stub' }, () => ({
-        contents: 'export const Listen = null; export const cancelTrans = async () => {};',
+        contents: 'export const Listen = null; export const cancelTrans = async () => {}; export const HomeStarter = null;',
       }));
       b.onResolve({ filter: /^\.\/(CardsPage|ReviewSession|StoryStudioModal|Dialog)$/ }, a =>
         ({ path: a.path, namespace: 'child-stub' }));

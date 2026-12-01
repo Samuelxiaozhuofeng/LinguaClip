@@ -78,6 +78,7 @@ const isUserAssetMetaId = (id: unknown): boolean =>
     id.startsWith('vocab_base:')
     || id.startsWith('vocab_delta:')
     || id.startsWith('vocab_anki:')
+    || id.startsWith('speaking_')
     || id === 'sync_ledger'
   );
 

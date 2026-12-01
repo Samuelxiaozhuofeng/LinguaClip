@@ -30,7 +30,7 @@ pub(crate) struct Asset {
 
 // macOS: built by scripts/build-whisper-cli.sh; links only system frameworks.
 #[cfg(all(not(windows), not(target_arch = "x86_64")))]
-const WHISPER_CLI: Asset = Asset {
+pub(crate) const WHISPER_CLI: Asset = Asset {
   name: "whisper-cli",
   size: 3_055_240,
   sha256: "09d672178dcc7daba8f5b36a2a0bab86a5de9cd8f0bcf699f2fc7f785274a80f",
@@ -41,7 +41,7 @@ const WHISPER_CLI: Asset = Asset {
 };
 // Intel Mac: same script with ARCH=x86_64 (CPU only, no Metal), its own Release.
 #[cfg(all(not(windows), target_arch = "x86_64"))]
-const WHISPER_CLI: Asset = Asset {
+pub(crate) const WHISPER_CLI: Asset = Asset {
   name: "whisper-cli",
   size: 2_787_904,
   sha256: "bf75b0892780cec6435d99f08236f11aa736a62a2383bed53c117beea033cc96",
@@ -55,7 +55,7 @@ const WHISPER_EXE: &str = "whisper-cli";
 
 // Windows: whisper.cpp's own CPU build, unpacked in place (exe + its DLLs).
 #[cfg(windows)]
-const WHISPER_CLI: Asset = Asset {
+pub(crate) const WHISPER_CLI: Asset = Asset {
   name: "whisper-bin-x64.zip",
   size: 4_078_768,
   sha256: "74f973345cb52ef5ba3ec9e7e7af8e48cc8c71722d1528603b80588a11f82e3e",
@@ -69,7 +69,7 @@ const WHISPER_EXE: &str = "Release/whisper-cli.exe";
 // Settings → "Transcribe on the graphics card": the same whisper.cpp built with
 // Vulkan by .github/workflows/whisper-vulkan.yml, unpacked beside the CPU one.
 #[cfg(windows)]
-const WHISPER_VULKAN: Asset = Asset {
+pub(crate) const WHISPER_VULKAN: Asset = Asset {
   name: "whisper-vulkan-x64.zip",
   size: 17_988_352,
   sha256: "11b8f84c9202f83cb6510bba2e92c9520b9c79990d6b25db12ca0cd46caebeaa",
@@ -153,7 +153,7 @@ impl Tier {
 const STALL: Duration = Duration::from_secs(30);
 
 // Two imports that both find the parts missing must not write the same file.
-static INSTALLING: Mutex<()> = Mutex::new(());
+pub(crate) static INSTALLING: Mutex<()> = Mutex::new(());
 
 fn home() -> PathBuf {
   crate::paths::home_dir().unwrap_or_default()
@@ -178,7 +178,7 @@ fn first_file(candidates: Vec<PathBuf>) -> Option<PathBuf> {
   candidates.into_iter().find(|p| p.is_file())
 }
 
-fn find_whisper() -> Option<PathBuf> {
+pub(crate) fn find_whisper() -> Option<PathBuf> {
   first_file(vec![parts_dir().join(WHISPER_EXE)])
     .or_else(|| crate::import::find_bin("whisper-cli").ok())
 }
@@ -187,25 +187,25 @@ fn find_whisper() -> Option<PathBuf> {
 // Vulkan whisper-cli cannot even start (and Windows would pop a "DLL not found"
 // box), so such a machine just keeps the CPU one.
 #[cfg(windows)]
-fn wants_vulkan(gpu: bool) -> bool {
+pub(crate) fn wants_vulkan(gpu: bool) -> bool {
   let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
   gpu && root.join(r"System32\vulkan-1.dll").is_file()
 }
 #[cfg(not(windows))]
-fn wants_vulkan(_gpu: bool) -> bool {
+pub(crate) fn wants_vulkan(_gpu: bool) -> bool {
   false
 }
 
 #[cfg(windows)]
-fn find_vulkan() -> Option<PathBuf> {
+pub(crate) fn find_vulkan() -> Option<PathBuf> {
   first_file(vec![parts_dir().join(WHISPER_VULKAN_EXE)])
 }
 #[cfg(not(windows))]
-fn find_vulkan() -> Option<PathBuf> {
+pub(crate) fn find_vulkan() -> Option<PathBuf> {
   None
 }
 
-fn find_model(tier: Tier) -> Option<PathBuf> {
+pub(crate) fn find_model(tier: Tier) -> Option<PathBuf> {
   let cache = home().join(".cache/whisper.cpp");
   let [a, b] = tier.cached_names();
   first_file(vec![parts_dir().join(tier.asset().name), cache.join(a), cache.join(b)])
@@ -267,15 +267,43 @@ pub fn ensure(tier: Tier, gpu: bool, mut on_pct: impl FnMut(u32)) -> Result<Part
   find(tier, gpu).ok_or_else(|| "setup:parts still missing after download".into())
 }
 
-pub(crate) async fn fetch(asset: &Asset, dir: &Path, mut on_bytes: impl FnMut(u64)) -> Result<(), String> {
+#[cfg(unix)]
+fn is_unix_whisper_bin(name: &str) -> bool {
+  name == WHISPER_CLI.name || name == "whisper-server"
+}
+
+#[cfg(unix)]
+fn chmod_exec(path: &Path) -> Result<(), String> {
+  use std::os::unix::fs::PermissionsExt;
+  std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+    .map_err(|e| format!("setup:{e}"))
+}
+
+pub(crate) async fn fetch(asset: &Asset, dir: &Path, on_bytes: impl FnMut(u64)) -> Result<(), String> {
+  fetch_cancellable(asset, dir, None, on_bytes).await
+}
+
+pub(crate) async fn fetch_cancellable(
+  asset: &Asset,
+  dir: &Path,
+  cancel: Option<&tokio::sync::watch::Receiver<bool>>,
+  mut on_bytes: impl FnMut(u64),
+) -> Result<(), String> {
+  if cancel.is_some_and(|rx| *rx.borrow()) {
+    return Err("cancelled".into());
+  }
   let part = dir.join(format!("{}.part", asset.name));
-  let client = reqwest::Client::builder()
-    .connect_timeout(Duration::from_secs(15))
-    .build()
-    .map_err(|e| format!("setup:{e}"))?;
+  let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
+  if asset.urls.iter().all(|u| u.starts_with("http://127.0.0.1")) {
+    builder = builder.no_proxy();
+  }
+  let client = builder.build().map_err(|e| format!("setup:{e}"))?;
   let mut last_err = String::new();
   for url in asset.urls {
-    match fetch_from(&client, url, &part, asset.size, &mut on_bytes).await {
+    if cancel.is_some_and(|rx| *rx.borrow()) {
+      return Err("cancelled".into());
+    }
+    match fetch_from(&client, url, &part, asset.size, cancel, &mut on_bytes).await {
       Ok(()) if verified(&part, asset) => {
         last_err.clear();
         break;
@@ -286,6 +314,7 @@ pub(crate) async fn fetch(asset: &Asset, dir: &Path, mut on_bytes: impl FnMut(u6
         let _ = std::fs::remove_file(&part);
         last_err = format!("{} checksum mismatch", asset.name);
       }
+      Err(e) if e == "cancelled" => return Err(e),
       Err(e) => last_err = e,
     }
   }
@@ -293,16 +322,21 @@ pub(crate) async fn fetch(asset: &Asset, dir: &Path, mut on_bytes: impl FnMut(u6
     return Err(format!("setup:{last_err}"));
   }
   #[cfg(unix)]
-  if asset.name == WHISPER_CLI.name {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
-      .map_err(|e| format!("setup:{e}"))?;
+  if is_unix_whisper_bin(asset.name) {
+    chmod_exec(&part)?;
   }
   let done = dir.join(asset.name);
   std::fs::rename(&part, &done).map_err(|e| format!("setup:{e}"))?;
   if asset.name.ends_with(".zip") {
     unzip(&done, dir)?;
     let _ = std::fs::remove_file(&done);
+    #[cfg(unix)]
+    for rel in ["whisper-cli", "whisper-server", "Release/whisper-cli", "Release/whisper-server"] {
+      let bin = dir.join(rel);
+      if bin.is_file() {
+        chmod_exec(&bin)?;
+      }
+    }
   }
   Ok(())
 }
@@ -339,6 +373,26 @@ fn verified(path: &Path, asset: &Asset) -> bool {
   len == asset.size && digest == asset.sha256
 }
 
+async fn wait_or_cancel<T>(
+  cancel: Option<&tokio::sync::watch::Receiver<bool>>,
+  dur: Duration,
+  fut: impl std::future::Future<Output = T>,
+) -> Result<T, &'static str> {
+  if let Some(rx) = cancel {
+    if *rx.borrow() {
+      return Err("cancelled");
+    }
+    let mut rx = rx.clone();
+    tokio::select! {
+      biased;
+      _ = rx.wait_for(|&v| v) => Err("cancelled"),
+      res = tokio::time::timeout(dur, fut) => res.map_err(|_| "timeout"),
+    }
+  } else {
+    tokio::time::timeout(dur, fut).await.map_err(|_| "timeout")
+  }
+}
+
 // Resumes from whatever `part` already holds. A stalled connection (no answer or
 // no bytes for 30s) counts as a failure so the next URL gets its turn.
 async fn fetch_from(
@@ -346,8 +400,12 @@ async fn fetch_from(
   url: &str,
   part: &Path,
   size: u64,
+  cancel: Option<&tokio::sync::watch::Receiver<bool>>,
   on_bytes: &mut impl FnMut(u64),
 ) -> Result<(), String> {
+  if cancel.is_some_and(|rx| *rx.borrow()) {
+    return Err("cancelled".into());
+  }
   let mut have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
   if have > size {
     let _ = std::fs::remove_file(part);
@@ -360,9 +418,9 @@ async fn fetch_from(
   if have > 0 {
     req = req.header("Range", format!("bytes={have}-"));
   }
-  let mut res = tokio::time::timeout(STALL, req.send())
+  let mut res = wait_or_cancel(cancel, STALL, req.send())
     .await
-    .map_err(|_| "no response".to_string())?
+    .map_err(|kind| if kind == "cancelled" { "cancelled".to_string() } else { "no response".to_string() })?
     .map_err(|e| e.to_string())?;
   let status = res.status().as_u16();
   let append = match status {
@@ -382,9 +440,9 @@ async fn fetch_from(
     .map_err(|e| e.to_string())?;
   on_bytes(have);
   loop {
-    let chunk = tokio::time::timeout(STALL, res.chunk())
+    let chunk = wait_or_cancel(cancel, STALL, res.chunk())
       .await
-      .map_err(|_| "download stalled".to_string())?
+      .map_err(|kind| if kind == "cancelled" { "cancelled".to_string() } else { "download stalled".to_string() })?
       .map_err(|e| e.to_string())?;
     let Some(chunk) = chunk else { break };
     file.write_all(&chunk).map_err(|e| e.to_string())?;

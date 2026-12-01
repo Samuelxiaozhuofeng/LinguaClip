@@ -8,7 +8,7 @@ import type { ProListen, ProPodcastPicker, ProReader } from '../utils/proStub';
 import type React from 'react';
 
 export const Reader: ProReader | null = ReaderPage;
-export { cancelTrans } from './transPrep';
+export { cancelTrans, mergeTransLines, translateSelectedLines } from './transPrep';
 export const PodcastPicker: ProPodcastPicker | null = PodcastPickerView;
 export const Listen: ProListen | null = ListenPage;
 export { podcastRate } from './ListenCoach';

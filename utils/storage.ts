@@ -105,10 +105,15 @@ export const getRelistenOn = () => getPracticeConfig().relistenOn !== false;
 export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
 export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
 export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
+type SpeakDrillPracticeFields = PracticeConfig & { speakDrill?: boolean; speakDrillTyping?: boolean };
+export const getSpeakDrill = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrill !== false;
+export const setSpeakDrill = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrill: on } as PracticeConfig);
+export const getSpeakDrillTyping = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrillTyping === true;
+export const setSpeakDrillTyping = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrillTyping: on } as PracticeConfig);
 export const setPracticeFlag = (
-  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay',
+  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping',
   on: boolean,
-) => savePracticeConfig({ ...getPracticeConfig(), [key]: on });
+) => savePracticeConfig({ ...getPracticeConfig(), [key]: on } as PracticeConfig);
 
 // --- Audio Padding Config Storage ---
 

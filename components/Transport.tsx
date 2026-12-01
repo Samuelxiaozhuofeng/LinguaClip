@@ -7,6 +7,7 @@ import { formatCombo, matches, useShortcuts } from '../utils/shortcuts';
 import { useLoop, setLoopTimes, LOOP_TIMES } from '../utils/loop';
 import { LearningMode, BlurPlaybackMode } from '../types';
 import { SPEEDS } from '../utils/speedPref';
+import { SLOW_REPLAY_RATE } from '../utils/studyWays';
 import { useMaskMenu } from './SubtitleMask';
 import VolumeControl from './VolumeControl';
 
@@ -18,7 +19,8 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
   const { practice, video, saved, anki, actions } = usePracticeContext();
   const loop = useLoop();
   const noLoop = practice.learningMode === LearningMode.BLUR && practice.blurPlaybackMode === BlurPlaybackMode.CONTINUOUS;
-  const { isPlaying, volume, playbackSpeed } = video;
+  const { isPlaying, volume, playbackSpeed, lineSlowed } = video;
+  const shownSpeed = lineSlowed ? SLOW_REPLAY_RATE : playbackSpeed; // this line's replays are slowed: show 0.75×
   const { isCurrentSaved } = saved;
   const { ankiConfig, ankiStatus } = anki;
 
@@ -39,7 +41,7 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
   const withKey = (label: string, id: string) => `${label} (${formatCombo(combos[`dict.${id}`])})`;
   const maskItems = useMaskMenu(practice.videoId, 'dict.mask');
   const speedItems: MenuItem[] = SPEEDS.dictation.map(s => ({
-    label: <><span className="flex-1 tabular-nums">{s}×</span>{s === playbackSpeed && <Check size={15} className="text-accent" />}</>,
+    label: <><span className="flex-1 tabular-nums">{s}×</span>{s === shownSpeed && <Check size={15} className="text-accent" />}</>,
     onClick: () => actions.onSetPlaybackSpeed(s),
   }));
   const speedKeys = t('transport.speedKeys', { slower: formatCombo(combos['dict.slower']), faster: formatCombo(combos['dict.faster']), reset: formatCombo(combos['dict.speedReset']) });
@@ -76,9 +78,9 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
         <Menu up align="left" className="!min-w-[9rem] w-max" items={speedItems}
           footer={<p className="px-2.5 pt-1.5 pb-1 mt-1 border-t border-line text-xs text-mute whitespace-nowrap">{speedKeys}</p>}
           trigger={(open, toggle) => (
-            <Btn size="sm" disabled={recording} onClick={toggle} title={`${t('transport.speed')} · ${speedKeys}`} aria-label={t('transport.speed')}
-              className={`ml-1 !px-2.5 min-w-[3rem] tabular-nums ${playbackSpeed !== 1 ? '!text-accent' : ''} ${open ? '!bg-line' : ''}`}>
-              {playbackSpeed}×
+            <Btn size="sm" disabled={recording} onClick={toggle} title={`${lineSlowed ? t('studio.slowReplayPill') : t('transport.speed')} · ${speedKeys}`} aria-label={t('transport.speed')}
+              className={`ml-1 !px-2.5 min-w-[3rem] tabular-nums ${shownSpeed !== 1 ? '!text-accent' : ''} ${lineSlowed ? 'underline decoration-dotted underline-offset-4' : ''} ${open ? '!bg-line' : ''}`}>
+              {shownSpeed}×
             </Btn>
           )} />
         {recording && <span className="ml-2 truncate text-xs blink text-accent">{t('transport.recordingBanner')}</span>}

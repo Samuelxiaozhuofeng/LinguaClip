@@ -40,6 +40,13 @@ export function stepSpeed(choices: readonly number[], current: number, dir: -1 |
 export const toggleSpeed = (current: number, lastOther: number | null): number =>
   current !== 1 ? 1 : (lastOther ?? 0.75);
 
+// The dictation speed keys act on the speed shown (docs/phrase.md「听写页底栏」): while this line's
+// replays are slowed that is 0.75×, not the remembered speed, so ⌘0 there goes to 1×. null = no change.
+export function speedKeyTarget(action: 'slower' | 'faster' | 'reset', shown: number, lastOther: number | null): number | null {
+  const next = action === 'reset' ? toggleSpeed(shown, lastOther) : stepSpeed(SPEEDS.dictation, shown, action === 'slower' ? -1 : 1);
+  return next === shown ? null : next;
+}
+
 // Only a pick goes to storage: the Anki recorder sets the element's rate to 1 directly, never through here.
 export function useSpeed(place: SpeedPlace): [number, (speed: number) => void] {
   const [speed, setSpeed] = useState(() => getSpeed(place));

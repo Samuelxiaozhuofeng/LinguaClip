@@ -27,6 +27,7 @@ mod paths;
 mod podcast;
 mod repeat_fix;
 mod shadow;
+mod speak_asr;
 mod sync_audio;
 mod sync_packs;
 mod sync_packs_clips;
@@ -94,6 +95,10 @@ pub fn run() {
       anki::anki_request,
       cache::write_cache,
       shadow::shadow_transcribe,
+      speak_asr::shadow_cancel,
+      speak_asr::speak_base_model_status,
+      speak_asr::install_speak_base_model,
+      speak_asr::cancel_speak_base_model_install,
       tts::tts,
       tts_article::tts_article,
       epub::parse_epub,

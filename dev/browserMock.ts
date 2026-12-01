@@ -276,8 +276,13 @@ const mock = {
   // set to fake tts_article or fetch_article_html in browser dev/e2e tests
   ttsArticle: null as ((args: Args, send: (p: { done: number; total: number }) => void) => Promise<unknown> | unknown) | null,
   fetchArticleHtml: null as ((url: string) => Promise<{ finalUrl: string; html: string } | string> | { finalUrl: string; html: string } | string) | null,
-  // set to (args) => { text, words } to fake blind-ASR shadowing diagnosis in browser dev
-  shadowTranscribe: null as ((args: Args) => unknown) | null,
+  // set to (args, signal) => { text, words } to fake blind-ASR shadowing / speak-drill in browser dev
+  shadowTranscribe: null as ((args: Args, signal?: AbortSignal) => unknown) | null,
+  // speak_base_model_status: false = not installed, true = base installed, or 'turbo' | 'small' | 'base'
+  speakBaseModel: false as boolean | 'turbo' | 'small' | 'base',
+  speakBaseModelFail: null as string | null,
+  // default fixed transcript returned by shadow_transcribe in browser mode
+  speakAsrText: 'Could I have a cup of coffee, please?',
   // set to (args) => EpubBook to customize EPUB parsing in browser dev/e2e
   epubBook: null as ((args: Args) => unknown) | null,
   sync: syncMock,
@@ -285,6 +290,8 @@ const mock = {
 };
 (window as any).__MOCK__ = mock;
 const activeAiStreams = new Map<string, AbortController>();
+const activeShadowJobs = new Map<string, AbortController>();
+const activeBaseInstalls = new Map<string, AbortController>();
 
 let dictFixture: Args | null = null;
 const fixture = async (): Promise<Args> => (dictFixture ??= await (await fetch('/dev/fixtures/dict-sample.json')).json());
@@ -975,13 +982,86 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       }
       return null;
     }
-    case 'shadow_transcribe': {
-      if (mock.shadowTranscribe) return mock.shadowTranscribe(args);
-      const bytes = Array.isArray(args.wavBytes) ? args.wavBytes : [];
-      if (bytes.length < 44 || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) {
-        throw 'shadow:bad_wav';
+    case 'shadow_cancel': {
+      const id = String(args.jobId ?? '');
+      const ac = activeShadowJobs.get(id);
+      if (ac) {
+        activeShadowJobs.delete(id);
+        ac.abort();
       }
-      return { text: '', words: [] };
+      return null;
+    }
+    case 'shadow_transcribe': {
+      const id = String(args.jobId ?? `mock-shadow-${Date.now()}`);
+      const prev = activeShadowJobs.get(id);
+      if (prev) prev.abort();
+      const ac = new AbortController();
+      activeShadowJobs.set(id, ac);
+      try {
+        if (mock.shadowTranscribe) return await mock.shadowTranscribe(args, ac.signal);
+        const bytes = Array.isArray(args.wavBytes) ? args.wavBytes : [];
+        if (bytes.length < 44 || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) {
+          throw 'shadow:bad_wav';
+        }
+        if (ac.signal.aborted) throw 'cancelled';
+        const text = String(mock.speakAsrText ?? '').trim();
+        const words = text
+          ? text.split(/\s+/).map((word, idx) => ({ word, start: idx * 0.25, end: (idx + 1) * 0.25 }))
+          : [];
+        return { text, words };
+      } finally {
+        if (activeShadowJobs.get(id) === ac) activeShadowJobs.delete(id);
+      }
+    }
+    case 'speak_base_model_status': {
+      const dir = `${__DEV_HOME__}/Library/Application Support/com.linguaclip.app/whisper`;
+      const sw = mock.speakBaseModel;
+      if (typeof sw === 'string') {
+        return { ready: true, activeModel: sw, baseInstalled: sw === 'base', binaryInstalled: true, dir, bytes: 0 };
+      }
+      if (mock.tools.whisper) {
+        const activeModel = args.preferred === 'light' ? 'small' : 'turbo';
+        return { ready: true, activeModel, baseInstalled: !!sw, binaryInstalled: true, dir, bytes: sw ? 0 : 59_707_625 };
+      }
+      if (sw) {
+        return { ready: true, activeModel: 'base', baseInstalled: true, binaryInstalled: true, dir, bytes: 0 };
+      }
+      return { ready: false, activeModel: null, baseInstalled: false, binaryInstalled: false, dir, bytes: 59_707_625 };
+    }
+    case 'cancel_speak_base_model_install': {
+      const id = typeof args.jobId === 'string' && args.jobId ? args.jobId : null;
+      if (id) {
+        const ac = activeBaseInstalls.get(id);
+        if (ac) {
+          activeBaseInstalls.delete(id);
+          ac.abort();
+        }
+      } else {
+        for (const ac of activeBaseInstalls.values()) ac.abort();
+        activeBaseInstalls.clear();
+      }
+      return null;
+    }
+    case 'install_speak_base_model': {
+      const id = String(args.jobId ?? `mock-base-${Date.now()}`);
+      const ac = new AbortController();
+      activeBaseInstalls.set(id, ac);
+      try {
+        for (let pct = 0; pct < 100; pct += 20) {
+          if (ac.signal.aborted) throw 'cancelled';
+          await emit('speak-base-model-progress', pct);
+          await new Promise(r => setTimeout(r, 150));
+        }
+        if (ac.signal.aborted) throw 'cancelled';
+        const fail = mock.speakBaseModelFail;
+        mock.speakBaseModelFail = null;
+        if (fail) throw fail;
+        mock.speakBaseModel = true;
+        await emit('speak-base-model-progress', 100);
+        return null;
+      } finally {
+        if (activeBaseInstalls.get(id) === ac) activeBaseInstalls.delete(id);
+      }
     }
     case 'parse_epub': {
       if (mock.epubBook) return await mock.epubBook(args);

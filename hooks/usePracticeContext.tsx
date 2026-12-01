@@ -30,6 +30,8 @@ export interface PracticeContextVideo {
   volume: number;
   playbackSpeed: number;
   slowReplay?: boolean;
+  lineSlowed?: boolean; // this line's replays play at 0.75× (useVideoPlayer)
+  speedFlash?: number; // +1 per speed pick that changed what plays (SpeedPill)
   progress: number;
 }
 

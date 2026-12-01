@@ -289,7 +289,26 @@ fn parse_quality_sizes(json: &serde_json::Value) -> QualitySizes {
   }
 }
 
-pub(crate) fn run_streaming(mut cmd: Command, mut on_line: impl FnMut(&str)) -> Result<(i32, String), String> {
+pub(crate) fn run_streaming(cmd: Command, on_line: impl FnMut(&str)) -> Result<(i32, String), String> {
+  run_streaming_cancellable(
+    cmd,
+    on_line,
+    |child| crate::import_queue::watch(child),
+    || crate::import_queue::unwatch(),
+    || crate::import_queue::check().is_err(),
+  )
+}
+
+pub(crate) fn run_streaming_cancellable(
+  mut cmd: Command,
+  mut on_line: impl FnMut(&str),
+  on_watch: impl FnOnce(&Arc<Mutex<std::process::Child>>),
+  on_unwatch: impl FnOnce(),
+  is_cancelled: impl Fn() -> bool,
+) -> Result<(i32, String), String> {
+  if is_cancelled() {
+    return Err(crate::import_queue::CANCELLED.into());
+  }
   cmd.stdout(Stdio::piped());
   cmd.stderr(Stdio::piped());
   // Its own process group, so a cancel also stops helpers it starts (a
@@ -299,9 +318,9 @@ pub(crate) fn run_streaming(mut cmd: Command, mut on_line: impl FnMut(&str)) -> 
   let mut child = cmd.spawn().map_err(|e| e.to_string())?;
   let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_string())?;
   let stderr = child.stderr.take().ok_or_else(|| "no stderr".to_string())?;
-  // Deleting the card kills it (only when this runs on an import's thread).
+  // Register child so cancellation kills it immediately.
   let child = Arc::new(Mutex::new(child));
-  crate::import_queue::watch(&child);
+  on_watch(&child);
   let (tx, rx) = mpsc::channel::<(bool, String)>();
   let tx_out = tx.clone();
   thread::spawn(move || {
@@ -316,16 +335,20 @@ pub(crate) fn run_streaming(mut cmd: Command, mut on_line: impl FnMut(&str)) -> 
   });
   let mut err_acc = String::new();
   loop {
-    match rx.recv_timeout(Duration::from_millis(200)) {
+    match rx.recv_timeout(Duration::from_millis(100)) {
       Ok((is_err, line)) => {
         on_line(&line);
         if is_err {
           err_acc.push_str(&line);
           err_acc.push('\n');
         }
+        if is_cancelled() {
+          crate::import_queue::kill(&child);
+          break;
+        }
       }
       // Cancelled: don't wait for whatever still holds the pipes.
-      Err(RecvTimeoutError::Timeout) if crate::import_queue::check().is_err() => {
+      Err(RecvTimeoutError::Timeout) if is_cancelled() => {
         crate::import_queue::kill(&child);
         break;
       }
@@ -333,7 +356,7 @@ pub(crate) fn run_streaming(mut cmd: Command, mut on_line: impl FnMut(&str)) -> 
       Err(RecvTimeoutError::Disconnected) => break,
     }
   }
-  // Polled, never held across a wait, so cancel_import can't block on this lock.
+  // Polled, never held across a wait, so cancel can't block on this lock.
   let status = loop {
     match child.lock().unwrap_or_else(PoisonError::into_inner).try_wait() {
       Ok(Some(status)) => break Ok(status),
@@ -342,7 +365,7 @@ pub(crate) fn run_streaming(mut cmd: Command, mut on_line: impl FnMut(&str)) -> 
     }
     thread::sleep(Duration::from_millis(50));
   };
-  crate::import_queue::unwatch();
+  on_unwatch();
   let code = status.map_err(|e| e.to_string())?.code().unwrap_or(-1);
   // yt-dlp puts the useful part at the start of its last "ERROR:" line, so keep
   // the head of that line; other tools get the plain tail.
@@ -538,6 +561,21 @@ pub(crate) fn run_whisper(
   wav: &Path,
   stem: &Path,
 ) -> Result<(Option<(f64, f64)>, crate::dtw::Clock), String> {
+  run_whisper_cancellable(on_pct, whisper, model, vad, extra, dtw, lang, wav, stem, None)
+}
+
+pub(crate) fn run_whisper_cancellable(
+  on_pct: &mut impl FnMut(u32),
+  whisper: &Path,
+  model: &Path,
+  vad: Option<&Path>,
+  extra: &[&str],
+  dtw: &str,
+  lang: &str,
+  wav: &Path,
+  stem: &Path,
+  cancel: Option<&crate::speak_asr::JobCancel>,
+) -> Result<(Option<(f64, f64)>, crate::dtw::Clock), String> {
   let path = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| "transcribe:bad path".to_string());
   let mut cmd = command(whisper);
   cmd.env("PATH", augmented_path());
@@ -581,21 +619,47 @@ pub(crate) fn run_whisper(
   let mut last_pct: Option<u32> = None;
   let (mut speech, mut total) = (0.0, None);
   let mut clock = crate::dtw::Clock { vad: vad.map(|_| Vec::new()), audio_ms: None };
-  let (code, err_tail) = run_streaming(cmd, |line| {
-    if let Some(pct) = parse_whisper_pct(line) {
-      if last_pct != Some(pct) {
-        last_pct = Some(pct);
-        on_pct(pct);
+  let (code, err_tail) = if let Some(tok) = cancel {
+    run_streaming_cancellable(
+      cmd,
+      |line| {
+        if let Some(pct) = parse_whisper_pct(line) {
+          if last_pct != Some(pct) {
+            last_pct = Some(pct);
+            on_pct(pct);
+          }
+        }
+        match parse_vad_line(line) {
+          Some(VadLine::Total(t)) => total = Some(t),
+          Some(VadLine::Segment(d)) => speech += d,
+          None => {}
+        }
+        crate::dtw::read_log_line(&mut clock, line);
+      },
+      |child| tok.watch_child(child),
+      || tok.unwatch_child(),
+      || tok.is_cancelled(),
+    )
+  } else {
+    run_streaming(cmd, |line| {
+      if let Some(pct) = parse_whisper_pct(line) {
+        if last_pct != Some(pct) {
+          last_pct = Some(pct);
+          on_pct(pct);
+        }
       }
-    }
-    match parse_vad_line(line) {
-      Some(VadLine::Total(t)) => total = Some(t),
-      Some(VadLine::Segment(d)) => speech += d,
-      None => {}
-    }
-    crate::dtw::read_log_line(&mut clock, line);
-  })
-  .map_err(|e| format!("transcribe:{e}"))?;
+      match parse_vad_line(line) {
+        Some(VadLine::Total(t)) => total = Some(t),
+        Some(VadLine::Segment(d)) => speech += d,
+        None => {}
+      }
+      crate::dtw::read_log_line(&mut clock, line);
+    })
+  }
+  .map_err(|e| if e == crate::import_queue::CANCELLED { e } else { format!("transcribe:{e}") })?;
+  if cancel.is_some_and(|c| c.is_cancelled()) {
+    return Err(crate::import_queue::CANCELLED.into());
+  }
   if code != 0 {
     return Err(format!("transcribe:{err_tail}"));
   }
