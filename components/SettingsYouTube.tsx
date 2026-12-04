@@ -1,42 +1,46 @@
 import React, { useEffect, useState } from 'react';
 import { Download, FolderOpen, Loader2 } from 'lucide-react';
-import { Btn, Field, Group, Seg } from './ui';
+import { Btn, Field, Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { revealInFolder, youtubeToolStatus, type YouTubeToolStatus } from '../utils/desktop';
 import {
-  YOUTUBE_QUALITIES, downloadYouTubeTool, setYouTubeEntry, setYouTubeQuality, useYouTubeEntry, useYouTubeQuality,
-  useYouTubeToolDownload,
+  YOUTUBE_QUALITIES, downloadYouTubeTool, setYouTubeQuality, useYouTubeQuality, useYouTubeToolDownload,
 } from '../utils/youtube';
+import { highlightCls, SettingControlRow } from './SettingsRows';
 
-// Settings → Import & transcribe → YouTube (docs/youtube.md): the home entry on / off,
-// the quality a pick downloads at, and the parts (yt-dlp, deno, ffmpeg) it needs.
-const SettingsYouTube: React.FC = () => {
+// Settings → Import & transcribe → folded details (docs/youtube.md):
+// Download quality and the local YouTube parts (yt-dlp, deno, ffmpeg); the Home entry lives in General.
+export const YouTubeQualityRow: React.FC<{ onSaved?: () => void; highlighted?: boolean }> = ({ onSaved, highlighted = false }) => {
   const t = useT();
-  const entry = useYouTubeEntry();
   const quality = useYouTubeQuality();
+  return (
+    <SettingControlRow
+      id="s-yt-quality"
+      label={t('youtube.settingQuality')}
+      hint={t('youtube.settingQualityHint')}
+      highlighted={highlighted}
+    >
+      <Seg
+        size="sm"
+        value={quality}
+        onChange={v => { setYouTubeQuality(v); onSaved?.(); }}
+        options={YOUTUBE_QUALITIES.map(q => ({ value: q, label: `${q}p` }))}
+      />
+    </SettingControlRow>
+  );
+};
+
+export const YouTubeToolRow: React.FC<{ highlighted?: boolean }> = ({ highlighted = false }) => {
+  const t = useT();
   const [st, setSt] = useState<YouTubeToolStatus | null>(null);
   const { pct, failed } = useYouTubeToolDownload();
-  const load = () => youtubeToolStatus().then(setSt).catch(err => console.error(err));
   const idle = pct === null;
-  useEffect(() => { load(); }, [idle]); // on open, and again when a download ends
-
-  const install = () => { downloadYouTubeTool(); };
+  useEffect(() => {
+    youtubeToolStatus().then(setSt).catch(err => console.error(err));
+  }, [idle]);
 
   return (
-    <Group title={t('settings.group.youtube')}>
-      <div>
-        <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-          <input type="checkbox" checked={entry} onChange={e => setYouTubeEntry(e.target.checked)} className="w-4 h-4 accent-accent" />
-          {t('youtube.settingEntry')}
-        </label>
-        <span className="block mt-1.5 text-xs text-mute leading-relaxed">{t('youtube.settingEntryHint')}</span>
-      </div>
-
-      <Field label={t('youtube.settingQuality')} hint={t('youtube.settingQualityHint')}>
-        <Seg size="sm" value={quality} onChange={setYouTubeQuality}
-          options={YOUTUBE_QUALITIES.map(q => ({ value: q, label: `${q}p` }))} />
-      </Field>
-
+    <div id="s-yt-tool" className={`py-3 scroll-mt-10 ${highlightCls(highlighted)}`}>
       <Field
         label={t('youtube.settingTool')}
         hint={t('youtube.settingToolHint')}
@@ -54,7 +58,7 @@ const SettingsYouTube: React.FC = () => {
           ) : (
             <div className="flex items-center gap-3">
               {failed && <span className="text-mute">{t('youtube.toolFailed')}</span>}
-              <Btn size="sm" onClick={install} disabled={!st}>
+              <Btn size="sm" onClick={() => { downloadYouTubeTool(); }} disabled={!st}>
                 <Download size={14} />{t('youtube.toolDownload', { size: st ? Math.ceil(st.bytes / 1_000_000) : '…' })}
               </Btn>
             </div>
@@ -62,8 +66,6 @@ const SettingsYouTube: React.FC = () => {
           {st && <p className="text-xs font-mono text-mute break-all">{st.path ?? st.dir}</p>}
         </div>
       </Field>
-    </Group>
+    </div>
   );
 };
-
-export default SettingsYouTube;

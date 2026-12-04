@@ -36,6 +36,15 @@ import {
 } from './scenes';
 import { formatCommentNote } from './schedule';
 import {
+  analyzeEpisodeTopicsData,
+  buildSegmentRoundData,
+  buildTopicRoundData,
+  getEpisodePickInfoData,
+  listDrillEpisodesData,
+  searchEpisodeCustomData,
+  type TopicDeps,
+} from './episodePick';
+import {
   addSpeakExcluded,
   appendSpeakNote,
   purgeSpeakDrillVideo,
@@ -44,7 +53,7 @@ import {
   saveSpeakRating,
 } from './store';
 
-export type SpeakDrillDeps = PickerDeps & SceneSearchDeps & SpeakAiDeps & {
+export type SpeakDrillDeps = PickerDeps & SceneSearchDeps & SpeakAiDeps & TopicDeps & {
   trashFile?: (path: string) => Promise<void>;
   saveCardNote?: typeof setCardNote;
   recordMetric?: typeof recordLedgerMetric;
@@ -58,6 +67,18 @@ export function createSpeakDrillApi(deps: SpeakDrillDeps = {}): SpeakDrillApi {
     buildAutoRound: (opts) => buildAutoRoundData(opts, deps),
 
     buildEpisodeRound: (videoId, size) => buildEpisodeRoundData(videoId, size, deps),
+
+    listDrillEpisodes: (lang) => listDrillEpisodesData(lang, deps),
+
+    getEpisodePickInfo: (videoId) => getEpisodePickInfoData(videoId, deps),
+
+    analyzeEpisodeTopics: (videoId, signal) => analyzeEpisodeTopicsData(videoId, signal, deps),
+
+    searchEpisodeCustom: (videoId, query, signal) => searchEpisodeCustomData(videoId, query, signal, deps),
+
+    buildTopicRound: (videoId, opts) => buildTopicRoundData(videoId, opts, deps),
+
+    buildSegmentRound: (videoId, segments, size) => buildSegmentRoundData(videoId, segments, size, deps),
 
     fillMissingZh: (items, signal) => fillMissingZhImpl(items, signal, deps),
 

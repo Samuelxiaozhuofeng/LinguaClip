@@ -10,10 +10,10 @@ const firstLine = () => 'Alright, so here we are,';
 const btn = (page, name) => page.getByRole('button', { name, exact: true });
 const OUTSIDE = `${os.homedir()}/Desktop`; // where the mock's save dialog puts a backup
 
-// Settings → 数据与通用 → 恢复… → 选备份文件… (the mock's open dialog returns `pick`, else the last one saved).
+// Settings → 数据与同步 → 恢复… → 选备份文件… (the mock's open dialog returns `pick`, else the last one saved).
 const pickRestore = async ({ page, see, nav }, pick) => {
   await nav('设置');
-  await page.getByRole('radio', { name: '数据与通用', exact: true }).click();
+  await page.getByRole('button', { name: '数据与同步', exact: true }).click();
   await btn(page, '恢复…').click();
   const list = page.getByRole('dialog', { name: '恢复备份' });
   await see(list, '「恢复备份」窗口');
@@ -72,8 +72,8 @@ export default [
 
       // Back up.
       await nav('设置');
-      await page.getByRole('radio', { name: '数据与通用', exact: true }).click();
-      await see(page.getByText(/数据备份 · /), '设置「数据与通用」里的「数据备份」那行');
+      await page.getByRole('button', { name: '数据与同步', exact: true }).click();
+      await see(page.getByText(/数据备份 · /), '设置「数据与同步」里的「数据备份」那行');
       await btn(page, '备份…').click();
       const done = page.getByRole('dialog', { name: '已备份' });
       await see(done.getByText('1 个视频的记录、1 张卡。'), '「已备份：1 个视频的记录、1 张卡」');

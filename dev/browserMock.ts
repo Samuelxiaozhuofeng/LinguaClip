@@ -159,7 +159,7 @@ const VALID_SHA = /^[0-9a-f]{64}$/;
 const SAFE_CLIP = /^[A-Za-z0-9._-]+$/;
 const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab']);
 const SYNC_CACHE_KINDS = new Set(['cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases']);
-const REKEY_KINDS = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases'];
+const REKEY_KINDS = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'];
 const checkClipName = (name: string) => {
   if (!name || name.length > 200 || name.startsWith('.') || name.includes('..') || !SAFE_CLIP.test(name)) throw `clip:bad_name:${name}`;
 };

@@ -9,7 +9,7 @@ import { findWord, readKeywords } from '../keywordPrep';
 import { lemmatizeTokens } from '../lemmatize';
 import { getAllCards } from '../review';
 import type { ReviewCard } from '../reviewSchedule';
-import { getAllVideoRecords } from '../videoStorage';
+import { getAllVideoRecords, getVideoRecord } from '../videoStorage';
 import { SCENE_CHIPS, type DrillItem } from './contract';
 import {
   isEligibleLine,
@@ -191,20 +191,38 @@ function matchZhLine(zhText: string | null, zhTerms: string[]): number {
 export async function scanSceneCandidates(
   lang: string,
   terms: { target: string[]; zh: string[] },
-  opts: { label: string; limit: number; hasAi?: boolean },
+  opts: { label: string; limit: number; hasAi?: boolean; videoId?: string },
   deps: SceneSearchDeps = {},
 ): Promise<DrillItem[]> {
   const uiLang = deps.uiLang ?? getLang();
   const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
   const hasAi = opts.hasAi ?? (deps.hasAi ? deps.hasAi() : !!aiRouter('translate'));
 
+  const fetchRecords = async (): Promise<VideoRecord[]> => {
+    if (opts.videoId) {
+      if (deps.getVideo) {
+        const one = await deps.getVideo(opts.videoId);
+        return one ? [one] : [];
+      }
+      if (!deps.listVideos) {
+        const one = await getVideoRecord(opts.videoId);
+        return one ? [one] : [];
+      }
+    }
+    return (deps.listVideos ?? getAllVideoRecords)();
+  };
+
   const [records, cards, excluded] = await Promise.all([
-    (deps.listVideos ?? getAllVideoRecords)(),
+    fetchRecords(),
     (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
     (deps.readExcluded ?? readSpeakExcluded)(),
   ]);
 
-  const langRecords = records.filter(r => isEligibleRecord(r, uiLang) && resolveDrillLang(r) === lang);
+  const langRecords = records.filter(r =>
+    isEligibleRecord(r, uiLang)
+    && resolveDrillLang(r) === lang
+    && (!opts.videoId || r.id === opts.videoId),
+  );
   if (!langRecords.length) return [];
 
   const cardsByVideo = new Map<string, ReviewCard[]>();

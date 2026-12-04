@@ -1,0 +1,125 @@
+import React from 'react';
+import { DEFAULT_PROMPT } from '../utils/aiConfig';
+import { Btn, Field, inputCls } from './ui';
+import SettingsFold from './SettingsFold';
+import { SettingSwitchRow } from './SettingsRows';
+import { useT } from '../utils/i18n';
+import type { AIConfig } from '../types';
+
+// Settings → Look up → Advanced fold: the AI lookup prompt stays folded — most never change it.
+export const AiPrompt: React.FC<{
+  aiReady: boolean;
+  goAI: () => void;
+  prompt: string;
+  setPrompt: (v: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}> = ({ aiReady, goAI, prompt, setPrompt, open, onOpenChange }) => {
+  const t = useT();
+  return (
+    <div className="space-y-2.5">
+      {!aiReady && (
+        <span className="flex items-center gap-2 text-xs text-mute">
+          {t('settings.promptNeedAi')}
+          <Btn type="button" size="sm" flat onClick={goAI}>{t('settings.goAi')}</Btn>
+        </span>
+      )}
+      <SettingsFold title={t('settingsAI.editPrompt')} summary={t('settings.advanced')} open={open} onOpenChange={onOpenChange}>
+        <Field
+          label={t('settingsAI.promptTemplate')}
+          right={<Btn type="button" size="sm" flat onClick={() => setPrompt(DEFAULT_PROMPT)}>{t('settingsAI.reset')}</Btn>}
+          hint={t('settingsAI.promptHint')}
+        >
+          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} className={`${inputCls} min-h-32 font-mono`} placeholder={t('settingsAI.promptPlaceholder')} />
+        </Field>
+      </SettingsFold>
+    </div>
+  );
+};
+
+// Settings → AI → folded "Auto-tidy after import": 6 switches, disabled with a single top hint when AI is not ready.
+export const AiAfterImportFold: React.FC<{
+  aiReady: boolean;
+  config: AIConfig;
+  onPatch: (patch: Partial<AIConfig>) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  highlightId?: string | null;
+}> = ({ aiReady, config, onPatch, open, onOpenChange, highlightId = null }) => {
+  const t = useT();
+  const enabledCount = [
+    !!config.autoBreakdown,
+    !!config.autoCloze,
+    !!config.autoKeywords,
+    !!config.autoPhrases,
+    config.breakdownSounds !== false,
+    !!config.jaSegmentAi,
+  ].filter(Boolean).length;
+
+  return (
+    <SettingsFold
+      id="settings-ai-tidy"
+      title={t('settings.fold.aiImport')}
+      summary={aiReady ? t('settings.fold.aiImportCount', { on: enabledCount, total: 6 }) : t('settings.fold.aiImportNeedAi')}
+      open={open}
+      onOpenChange={onOpenChange}
+    >
+      <div className="space-y-2">
+        <div className="divide-y divide-line">
+          <SettingSwitchRow
+            id="s-ai-auto-breakdown"
+            label={t('settingsAI.autoBreakdown')}
+            hint={aiReady ? t('settingsAI.afterImportHint') : undefined}
+            checked={!!config.autoBreakdown}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-auto-breakdown'}
+            onChange={(v) => onPatch({ autoBreakdown: v })}
+          />
+          <SettingSwitchRow
+            id="s-ai-auto-cloze"
+            label={t('settingsAI.autoCloze')}
+            checked={!!config.autoCloze}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-auto-cloze'}
+            onChange={(v) => onPatch({ autoCloze: v })}
+          />
+          <SettingSwitchRow
+            id="s-ai-auto-keywords"
+            label={t('settingsAI.autoKeywords')}
+            checked={!!config.autoKeywords}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-auto-keywords'}
+            onChange={(v) => onPatch({ autoKeywords: v })}
+          />
+          <SettingSwitchRow
+            id="s-ai-auto-phrases"
+            label={t('settingsAI.autoPhrases')}
+            hint={t('settingsAI.autoPhrasesHint')}
+            checked={!!config.autoPhrases}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-auto-phrases'}
+            onChange={(v) => onPatch({ autoPhrases: v })}
+          />
+          <SettingSwitchRow
+            id="s-ai-breakdown-sounds"
+            label={t('settingsAI.breakdownSounds')}
+            hint={t('settingsAI.breakdownSoundsHint')}
+            checked={config.breakdownSounds !== false}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-breakdown-sounds'}
+            onChange={(v) => onPatch({ breakdownSounds: v })}
+          />
+          <SettingSwitchRow
+            id="s-ai-ja-check"
+            label={t('settingsAI.jaCheck')}
+            hint={t('settingsAI.jaCheckHint')}
+            checked={!!config.jaSegmentAi}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-ja-check'}
+            onChange={(v) => onPatch({ jaSegmentAi: v })}
+          />
+        </div>
+      </div>
+    </SettingsFold>
+  );
+};

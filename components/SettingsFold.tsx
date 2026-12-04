@@ -11,6 +11,7 @@ export interface SettingsFoldProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   id?: string;
+  highlighted?: boolean;
   children: React.ReactNode;
 }
 
@@ -24,6 +25,7 @@ const SettingsFold: React.FC<SettingsFoldProps> = ({
   open,
   onOpenChange,
   id,
+  highlighted = false,
   children,
 }) => {
   const t = useT();
@@ -36,16 +38,16 @@ const SettingsFold: React.FC<SettingsFoldProps> = ({
   };
 
   return (
-    <div id={id} className="bg-page border border-line rounded-2xl">
-      <div className="flex items-center justify-between gap-3 px-5 py-4">
+    <div id={id} className={`bg-page border border-line rounded-2xl scroll-mt-6 ${highlighted ? 'ring-2 ring-accent/55' : ''}`}>
+      <div className="flex items-center justify-between gap-3 px-5 py-3.5">
         <button
           type="button"
           aria-expanded={isOpen}
-          className="flex-1 min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-left cursor-pointer select-none"
+          className="flex-1 min-w-0 text-left cursor-pointer select-none"
           onClick={() => setOpen(!isOpen)}
         >
-          <span className="text-sm font-semibold text-ink">{title}</span>
-          {summary && <span className="text-xs text-mute">{summary}</span>}
+          <div className="text-sm font-semibold text-ink">{title}</div>
+          {summary && <div className="text-xs text-mute mt-0.5 leading-snug">{summary}</div>}
         </button>
         <div className="flex items-center gap-2 shrink-0">
           {action}

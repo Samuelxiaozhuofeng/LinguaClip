@@ -1,31 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Languages, SunMoon } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnkiConfig, AIConfig, AnkiCardTemplateConfig } from '../types';
 import * as Anki from '../utils/anki';
 import * as AI from '../utils/ai';
-import { AI_FEATURES, modelFor, normalizeBaseUrl } from '../utils/aiConfig';
+import { AI_FEATURES, modelFor, normalizeBaseUrl, providerOf } from '../utils/aiConfig';
+import { getTranscribeConfig } from '../utils/transcribeConfig';
+import { IS_WINDOWS } from '../utils/platform';
 import * as Storage from '../utils/storage';
 import { useAnkiConnection } from '../hooks/useAnkiConnection';
-import { useT, useLang, setLang, Lang } from '../utils/i18n';
-import { useThemePref, ThemePref } from '../utils/theme';
-import { Seg, Stamp } from './ui';
+import { useT } from '../utils/i18n';
+import { Stamp } from './ui';
+import { SettingsNav, SettingsSearchResults } from './SettingsNav';
+import { searchSettings, type SettingsIndexItem, type SettingsPageId } from './settingsIndex';
+import { SettingsGeneralPage, SettingsSpeakPage } from './SettingsPages';
 import SettingsPractice from './SettingsPractice';
 import SettingsLookup from './SettingsLookup';
 import SettingsCards from './SettingsCards';
 import SettingsTranscribe from './SettingsTranscribe';
-import SettingsAI, { AiAfterImport, AiPrompt } from './SettingsAI';
+import SettingsAI from './SettingsAI';
+import { AiPrompt } from './SettingsAIImport';
 import SettingsAnki from './SettingsAnki';
 import SettingsData from './SettingsData';
 
 type DeckByLang = NonNullable<AnkiCardTemplateConfig['deckByLang']>;
-
-// Always shown as "中文" / "English" in their own language, regardless of the current UI language.
-const LANG_OPTS: { value: Lang; label: string }[] = [
-  { value: 'zh', label: '中文' },
-  { value: 'en', label: 'English' },
-];
-
-type Layer = 'practice' | 'importAi' | 'data';
 
 type AnkiPatch = {
   url?: string;
@@ -35,10 +31,10 @@ type AnkiPatch = {
   deckByLang?: DeckByLang;
 };
 
-const Settings: React.FC = () => {
+// Desktop Settings shell (docs/settings.md): left directory + single right page, bilingual search,
+// cross-page jumps with fold expansion & brief highlight, and controlled AI/Anki state.
+const Settings: React.FC<{ initialPage?: SettingsPageId }> = ({ initialPage }) => {
   const t = useT();
-  const lang = useLang();
-  const [themePref, setThemePref] = useThemePref();
   const [deckName, setDeckName] = useState('');
   const [modelName, setModelName] = useState('');
   const [fieldMapping, setFieldMapping] = useState<Record<string, string>>({});
@@ -46,13 +42,18 @@ const Settings: React.FC = () => {
 
   const [aiCfg, setAiCfg] = useState<AIConfig>(() => AI.getAIConfig());
   const [cachedModels, setCachedModels] = useState<string[]>(() => AI.getCachedModels());
-
   const [sectionLength, setSectionLength] = useState(Storage.DEFAULT_SECTION_LENGTH);
   const [clipsVer, setClipsVer] = useState(0);
 
-  const [layer, setLayer] = useState<Layer>('practice');
+  const [activePage, setActivePage] = useState<SettingsPageId>(initialPage ?? 'general');
+  const [openFolds, setOpenFolds] = useState<Record<string, boolean>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const flashTimer = useRef<number>(0);
+  const hlTimer = useRef<number>(0);
   const ankiConnection = useAnkiConnection();
 
   const flashSaved = () => {
@@ -61,7 +62,10 @@ const Settings: React.FC = () => {
     flashTimer.current = window.setTimeout(() => setSavedFlash(false), 1500);
   };
 
-  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(flashTimer.current);
+    window.clearTimeout(hlTimer.current);
+  }, []);
 
   useEffect(() => {
     const savedAnki = Anki.getAnkiConfig();
@@ -75,12 +79,48 @@ const Settings: React.FC = () => {
       }
       ankiConnection.connect(savedAnki.url);
     }
-
-    const savedPractice = Storage.getPracticeConfig();
-    setSectionLength(savedPractice.sectionLength);
-
+    setSectionLength(Storage.getPracticeConfig().sectionLength);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const setFoldOpen = (id: string, open: boolean) => setOpenFolds(prev => ({ ...prev, [id]: open }));
+
+  const clearSearch = () => {
+    setSearchQuery('');
+    if (searchInputRef.current) searchInputRef.current.value = '';
+  };
+
+  const selectPage = (page: SettingsPageId) => {
+    clearSearch();
+    setActivePage(page);
+  };
+
+  const jumpTo = (page: SettingsPageId, opts: { foldIds?: string[]; anchorId?: string; highlight?: string } = {}) => {
+    clearSearch();
+    setActivePage(page);
+    if (opts.foldIds?.length) {
+      setOpenFolds(prev => {
+        const next = { ...prev };
+        for (const id of opts.foldIds!) next[id] = true;
+        return next;
+      });
+    }
+    if (opts.highlight) {
+      setHighlightId(opts.highlight);
+      window.clearTimeout(hlTimer.current);
+      hlTimer.current = window.setTimeout(() => setHighlightId(null), 2000);
+    }
+    if (opts.anchorId) {
+      const targetId = opts.anchorId;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }));
+    }
+  };
+
+  const pickSearchResult = (item: SettingsIndexItem) => {
+    jumpTo(item.page, { foldIds: item.foldIds, anchorId: item.anchorId, highlight: item.id });
+  };
 
   const buildAnkiConfig = (patch: AnkiPatch = {}): AnkiConfig => {
     const url = patch.url ?? ankiConnection.url;
@@ -103,7 +143,7 @@ const Settings: React.FC = () => {
     setModelName(card.modelName);
     setFieldMapping(card.fieldMapping);
     saveAnki(card);
-    ankiConnection.connect(); // pick up the new deck / note type in the dropdowns
+    ankiConnection.connect();
     return card;
   };
 
@@ -132,42 +172,42 @@ const Settings: React.FC = () => {
   );
   const lookupAiReady = AI.aiReady();
 
-  const jumpTo = (target: Layer, anchorId: string) => {
-    setLayer(target);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }));
-  };
-  const goAI = () => jumpTo('importAi', 'settings-ai-connect');
-  const goLookup = () => jumpTo('practice', 'settings-lookup');
-  const goImport = () => jumpTo('importAi', 'settings-ai-tidy');
+  const goAI = () => jumpTo('ai', { anchorId: 'settings-ai-connect' });
+
+  const searching = searchQuery.trim().length > 0;
+  const searchResults = useMemo(() => (searching ? searchSettings(searchQuery, {
+    windows: IS_WINDOWS,
+    localTranscribe: getTranscribeConfig().mode === 'local',
+    customAi: providerOf(aiCfg) === 'custom',
+  }) : []), [searching, searchQuery, aiCfg]);
+
+  const ankiSummary =
+    ankiConnection.status === 'success'
+      ? (deckName ? `${t('settings.fold.ankiConnected')} · ${deckName}` : t('settings.fold.ankiConnected'))
+      : ankiConnection.status === 'loading'
+        ? t('settings.fold.ankiLoading')
+        : ankiConnection.status === 'error'
+          ? t('settings.fold.ankiError')
+          : t('settings.fold.ankiIdle');
 
   return (
-    <div>
-      <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
-        <Seg<Layer> className="flex-wrap" value={layer} onChange={setLayer} options={[
-          { value: 'practice', label: t('settings.layerPractice') },
-          { value: 'importAi', label: t('settings.layerImportAi') },
-          { value: 'data', label: t('settings.layerData') },
-        ]} />
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-mute">
-          <div className="flex items-center gap-2" title={t('settings.language')}>
-            <Languages size={16} aria-hidden />
-            <Seg<Lang> size="sm" value={lang} onChange={v => { setLang(v); flashSaved(); }} options={LANG_OPTS} />
-          </div>
-          <div className="flex items-center gap-2" title={`${t('theme.title')}：${t('theme.hint')}`}>
-            <SunMoon size={16} aria-hidden />
-            <Seg<ThemePref> size="sm" value={themePref} onChange={v => { setThemePref(v); flashSaved(); }} options={[
-              { value: 'system', label: t('theme.system') },
-              { value: 'light', label: t('theme.light') },
-              { value: 'dark', label: t('theme.dark') },
-            ]} />
-          </div>
-        </div>
-      </div>
+    <div className="max-w-[940px] mx-auto flex flex-col md:flex-row gap-5 md:gap-8 items-start">
+      <SettingsNav
+        activePage={activePage}
+        searching={searching}
+        aiReady={aiReady}
+        searchInputRef={searchInputRef}
+        onSelectPage={selectPage}
+        onQueryChange={setSearchQuery}
+        onClearSearch={clearSearch}
+      />
 
-      {layer === 'practice' && (
-        <div className="space-y-10">
+      <div className="flex-1 min-w-0 w-full">
+        {searching ? (
+          <SettingsSearchResults query={searchQuery} results={searchResults} onPick={pickSearchResult} />
+        ) : activePage === 'general' ? (
+          <SettingsGeneralPage onSaved={flashSaved} highlightId={highlightId} />
+        ) : activePage === 'practice' ? (
           <SettingsPractice
             sectionLength={sectionLength}
             setSectionLength={(v) => {
@@ -176,84 +216,110 @@ const Settings: React.FC = () => {
               flashSaved();
             }}
             onSaved={flashSaved}
+            detailOpen={!!openFolds['practice-detail']}
+            onDetailOpenChange={v => setFoldOpen('practice-detail', v)}
+            highlightId={highlightId}
           />
-          <SettingsLookup onSaved={flashSaved} aiReady={lookupAiReady} goAI={goAI}>
+        ) : activePage === 'speak' ? (
+          <SettingsSpeakPage onSaved={flashSaved} highlightId={highlightId} />
+        ) : activePage === 'lookup' ? (
+          <SettingsLookup
+            onSaved={flashSaved}
+            aiReady={lookupAiReady}
+            goAI={goAI}
+            advOpen={!!openFolds['lookup-adv']}
+            onAdvOpenChange={v => setFoldOpen('lookup-adv', v)}
+            jaOpen={!!openFolds['lookup-ja']}
+            onJaOpenChange={v => setFoldOpen('lookup-ja', v)}
+            highlightId={highlightId}
+          >
             <AiPrompt
-              aiReady={lookupAiReady /* the same check word lookup makes: needs the lookup/fast model */}
+              aiReady={lookupAiReady}
               goAI={goAI}
               prompt={aiCfg.promptTemplate ?? AI.DEFAULT_PROMPT}
               setPrompt={(v) => patchAI({ promptTemplate: v })}
+              open={!!openFolds['lookup-prompt']}
+              onOpenChange={v => setFoldOpen('lookup-prompt', v)}
             />
           </SettingsLookup>
-          <SettingsCards onSaved={flashSaved} />
-        </div>
-      )}
-
-      {layer === 'importAi' && (
-        <div className="space-y-10">
-          <SettingsTranscribe onSaved={flashSaved}>
-            <AiAfterImport
-              aiReady={aiReady}
-              goAI={goAI}
-              cachedModels={cachedModels}
-              config={aiCfg}
-              onPatch={patchAI}
-            />
-          </SettingsTranscribe>
+        ) : activePage === 'cards' ? (
+          <SettingsCards
+            onSaved={flashSaved}
+            clipsVer={clipsVer}
+            audioOpen={!!openFolds['cards-audio']}
+            onAudioOpenChange={v => setFoldOpen('cards-audio', v)}
+            highlightId={highlightId}
+          />
+        ) : activePage === 'ai' ? (
           <SettingsAI
             config={aiCfg}
             onPatch={patchAI}
             onReplace={saveAI}
             cachedModels={cachedModels}
             onModelsFetched={setCachedModels}
-            goLookup={goLookup}
-            goImport={goImport}
+            advancedOpen={!!openFolds['ai-adv']}
+            onAdvancedOpenChange={v => setFoldOpen('ai-adv', v)}
+            importOpen={!!openFolds['ai-import']}
+            onImportOpenChange={v => setFoldOpen('ai-import', v)}
+            highlightId={highlightId}
           />
-        </div>
-      )}
-
-      {layer === 'data' && (
-        <SettingsData
-          onSaved={flashSaved}
-          clipsVer={clipsVer}
-          onClipsChanged={() => setClipsVer(v => v + 1)}
-          anki={
-            <SettingsAnki
-              url={ankiConnection.url}
-              setUrl={(v) => {
-                ankiConnection.setUrl(v);
-                saveAnki({ url: v });
-              }}
-              status={ankiConnection.status}
-              error={ankiConnection.error}
-              onConnect={() => ankiConnection.connect()}
-              decks={ankiConnection.decks}
-              models={ankiConnection.models}
-              deckName={deckName}
-              setDeckName={(v) => {
-                setDeckName(v);
-                saveAnki({ deckName: v });
-              }}
-              modelName={modelName}
-              setModelName={(v) => {
-                setModelName(v);
-                saveAnki({ modelName: v });
-              }}
-              fieldMapping={fieldMapping}
-              setFieldMapping={setFieldMapping}
-              fetchModelFields={ankiConnection.fetchModelFields}
-              saveAnki={saveAnki}
-              createLinguaClip={createLinguaClip}
-              deckByLang={deckByLang}
-              setDeckByLang={(v) => {
-                setDeckByLang(v);
-                saveAnki({ deckByLang: v });
-              }}
-              refreshDecks={() => ankiConnection.connect()}
-            />
-          }
-        />
-      )}
+        ) : activePage === 'import' ? (
+          <SettingsTranscribe
+            onSaved={flashSaved}
+            compOpen={!!openFolds['import-comp']}
+            onCompOpenChange={v => setFoldOpen('import-comp', v)}
+            highlightId={highlightId}
+          />
+        ) : (
+          <SettingsData
+            onSaved={flashSaved}
+            onClipsChanged={() => setClipsVer(v => v + 1)}
+            ankiSummary={ankiSummary}
+            syncOpen={!!openFolds['data-sync']}
+            onSyncOpenChange={v => setFoldOpen('data-sync', v)}
+            ankiOpen={!!openFolds['data-anki']}
+            onAnkiOpenChange={v => setFoldOpen('data-anki', v)}
+            keysOpen={!!openFolds['data-keys']}
+            onKeysOpenChange={v => setFoldOpen('data-keys', v)}
+            highlightId={highlightId}
+            anki={
+              <SettingsAnki
+                url={ankiConnection.url}
+                setUrl={(v) => {
+                  ankiConnection.setUrl(v);
+                  saveAnki({ url: v });
+                }}
+                status={ankiConnection.status}
+                error={ankiConnection.error}
+                onConnect={() => ankiConnection.connect()}
+                decks={ankiConnection.decks}
+                models={ankiConnection.models}
+                deckName={deckName}
+                setDeckName={(v) => {
+                  setDeckName(v);
+                  saveAnki({ deckName: v });
+                }}
+                modelName={modelName}
+                setModelName={(v) => {
+                  setModelName(v);
+                  saveAnki({ modelName: v });
+                }}
+                fieldMapping={fieldMapping}
+                setFieldMapping={setFieldMapping}
+                fetchModelFields={ankiConnection.fetchModelFields}
+                saveAnki={saveAnki}
+                createLinguaClip={createLinguaClip}
+                deckByLang={deckByLang}
+                setDeckByLang={(v) => {
+                  setDeckByLang(v);
+                  saveAnki({ deckByLang: v });
+                }}
+                refreshDecks={() => ankiConnection.connect()}
+              />
+            }
+          />
+        )}
+      </div>
 
       {savedFlash && (
         <div className="fixed bottom-6 right-6 z-50">

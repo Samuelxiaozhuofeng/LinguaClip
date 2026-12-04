@@ -1,6 +1,6 @@
 // 开口练首屏、补译准备屏与入门材料下载屏，以及共用顶栏外壳（只用 ui.tsx 原语与主题令牌）。
-import React, { useEffect, useRef } from 'react';
-import { ChevronLeft, Loader2, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Loader2, Search } from 'lucide-react';
 import { HomeStarter } from '@pro';
 import type { VideoRecord } from '../types';
 import { subscribeImportJobs } from '../utils/importJob';
@@ -8,12 +8,15 @@ import { getAllVideoRecords } from '../utils/videoStorage';
 import {
   SCENE_CHIPS,
   type DrillAsrState,
+  type DrillEpisodeSummary,
   type DrillReason,
   type DrillRoundPlan,
 } from '../utils/speakDrill/contract';
+import type { SpeakPickTab } from '../hooks/useSpeakDrillPick';
 import { langName, type DeckLang } from '../utils/deckLang';
 import { getLang, useT, type DictKey } from '../utils/i18n';
 import { IS_WINDOWS } from '../utils/platform';
+import VideoCover from './VideoCover';
 import { Btn, Card, Seg, inputCls } from './ui';
 
 // Read at render time (live binding): @pro and this file sit in an import cycle, so a top-level read hits the TDZ.
@@ -57,6 +60,34 @@ export const DrillShell: React.FC<{
   </div>
 );
 
+export function formatEpisodeMeta(ep: DrillEpisodeSummary, t: ReturnType<typeof useT>): string {
+  const kindLabel =
+    ep.kind === 'podcast'
+      ? t('speakDrill.epKindPodcast')
+      : ep.kind === 'article'
+        ? t('speakDrill.epKindArticle')
+        : ep.kind === 'starter'
+          ? t('speakDrill.epKindStarter')
+          : t('speakDrill.epKindVideo');
+  const progLabel =
+    ep.progressPct >= 100
+      ? t('speakDrill.epDone')
+      : ep.progressPct > 0
+        ? t('speakDrill.epProgress', { pct: ep.progressPct })
+        : t('speakDrill.epNotStarted');
+  const parts = [kindLabel, progLabel];
+  if (ep.lastStudiedAt > 0) {
+    const days = Math.floor((Date.now() - ep.lastStudiedAt) / 86_400_000);
+    if (days <= 0) parts.push(t('speakDrill.epTimeToday'));
+    else if (days === 1) parts.push(t('speakDrill.epTimeYesterday'));
+    else if (days < 7) parts.push(t('speakDrill.epTimeDays', { n: days }));
+    else if (days < 14) parts.push(t('speakDrill.epTimeLastWeek'));
+    else parts.push(t('speakDrill.epTimeWeeks', { n: Math.floor(days / 7) }));
+  }
+  parts.push(t('speakDrill.epLineCount', { n: ep.totalLines }));
+  return parts.join(' · ');
+}
+
 function formatAsrStatus(asr: DrillAsrState, t: ReturnType<typeof useT>): string {
   if (asr.engine === 'local') return t('speakDrill.asrLocal', { model: asr.localModel ?? 'base' });
   if (asr.engine === 'cloud') return t('speakDrill.asrCloud');
@@ -71,6 +102,12 @@ export const SpeakDrillHome: React.FC<{
   onSelectLang: (lang: string) => void;
   aiReady: boolean;
   asr: DrillAsrState;
+  pickTab: SpeakPickTab;
+  onPickTabChange: (tab: SpeakPickTab) => void;
+  episodes: DrillEpisodeSummary[];
+  epSearch: string;
+  onEpSearchChange: (v: string) => void;
+  onOpenEpisode: (ep: DrillEpisodeSummary) => void;
   sceneQuery: string;
   onSceneQueryChange: (v: string) => void;
   sceneInputRef: React.RefObject<HTMLInputElement | null>;
@@ -87,6 +124,12 @@ export const SpeakDrillHome: React.FC<{
   onSelectLang,
   aiReady,
   asr,
+  pickTab,
+  onPickTabChange,
+  episodes,
+  epSearch,
+  onEpSearchChange,
+  onOpenEpisode,
   sceneQuery,
   onSceneQueryChange,
   sceneInputRef,
@@ -98,6 +141,12 @@ export const SpeakDrillHome: React.FC<{
 }) => {
   const t = useT();
   const ui = getLang();
+
+  const visibleEpisodes = useMemo(() => {
+    const q = epSearch.trim().toLowerCase();
+    if (!q) return episodes.filter(e => e.studied).slice(0, 5);
+    return episodes.filter(e => e.title.toLowerCase().includes(q));
+  }, [epSearch, episodes]);
 
   const headerRight = (
     <>
@@ -228,30 +277,97 @@ export const SpeakDrillHome: React.FC<{
         )}
 
         <div>
-          <p className="text-xs text-mute mb-2.5">
-            {t(aiReady ? 'speakDrill.scenePrompt' : 'speakDrill.scenePromptNoAi')}
-          </p>
-          <div className="flex items-center gap-2">
-            <input
-              ref={sceneInputRef}
-              type="text"
-              value={sceneQuery}
-              onChange={e => onSceneQueryChange(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && sceneQuery.trim()) { e.preventDefault(); onSearchScene(sceneQuery); } }}
-              placeholder={t(aiReady ? 'speakDrill.scenePlaceholderAi' : 'speakDrill.scenePlaceholderNoAi')}
-              className={inputCls}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <span className="text-sm font-semibold">{t('speakDrill.pickSectionTitle')}</span>
+            <Seg<SpeakPickTab>
+              size="sm"
+              value={pickTab}
+              onChange={onPickTabChange}
+              options={[
+                { value: 'episode', label: t('speakDrill.tabEpisode') },
+                { value: 'scene', label: t('speakDrill.tabScene') },
+              ]}
             />
-            <Btn onClick={() => onSearchScene(sceneQuery)} disabled={!sceneQuery.trim()}>
-              <Search size={15} /> {t('speakDrill.sceneSearchBtn')}
-            </Btn>
           </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {SCENE_CHIPS.map(chip => (
-              <Btn key={chip} size="sm" onClick={() => onSearchScene(chip)}>
-                {t(`speakDrill.chip.${chip}` as DictKey)}
-              </Btn>
-            ))}
-          </div>
+
+          {pickTab === 'episode' ? (
+            <div className="flex flex-col gap-2.5">
+              <input
+                type="text"
+                value={epSearch}
+                onChange={e => onEpSearchChange(e.target.value)}
+                placeholder={t('speakDrill.epSearchPlaceholder')}
+                className={inputCls}
+              />
+              {visibleEpisodes.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {visibleEpisodes.map(ep => (
+                    <button
+                      key={ep.id}
+                      type="button"
+                      onClick={() => onOpenEpisode(ep)}
+                      className="w-full text-left flex items-center gap-3 p-2 rounded-xl border border-transparent hover:bg-shade hover:border-line transition-colors"
+                    >
+                      <VideoCover
+                        path={ep.videoPath}
+                        audio={ep.kind === 'podcast' || ep.kind === 'starter'}
+                        article={ep.kind === 'article'}
+                        image={ep.coverUrl}
+                        className="w-16 h-10 rounded-md shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold truncate">{ep.title}</div>
+                        <div className="mt-0.5 text-[11px] text-mute truncate">{formatEpisodeMeta(ep, t)}</div>
+                        {ep.progressPct > 0 && (
+                          <div className="mt-1.5 h-[3px] w-28 rounded-full bg-line overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-ink/55"
+                              style={{ width: `${Math.min(100, ep.progressPct)}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <ChevronRight size={15} className="text-mute shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-mute py-3 px-2">
+                  {t(epSearch.trim() ? 'speakDrill.epSearchEmpty' : 'speakDrill.epNoStudied')}
+                </p>
+              )}
+              {!epSearch.trim() && visibleEpisodes.length > 0 && (
+                <p className="text-xs text-mute px-2">{t('speakDrill.epRecentHint')}</p>
+              )}
+            </div>
+          ) : (
+            <div>
+              <p className="text-xs text-mute mb-2.5">
+                {t(aiReady ? 'speakDrill.scenePrompt' : 'speakDrill.scenePromptNoAi')}
+              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={sceneInputRef}
+                  type="text"
+                  value={sceneQuery}
+                  onChange={e => onSceneQueryChange(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter' && sceneQuery.trim()) { e.preventDefault(); onSearchScene(sceneQuery); } }}
+                  placeholder={t(aiReady ? 'speakDrill.scenePlaceholderAi' : 'speakDrill.scenePlaceholderNoAi')}
+                  className={inputCls}
+                />
+                <Btn onClick={() => onSearchScene(sceneQuery)} disabled={!sceneQuery.trim()}>
+                  <Search size={15} /> {t('speakDrill.sceneSearchBtn')}
+                </Btn>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {SCENE_CHIPS.map(chip => (
+                  <Btn key={chip} size="sm" onClick={() => onSearchScene(chip)}>
+                    {t(`speakDrill.chip.${chip}` as DictKey)}
+                  </Btn>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="text-xs text-mute leading-relaxed border-t border-line pt-4">

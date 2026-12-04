@@ -38,6 +38,7 @@ export const DEVICE_ONLY = [
   'linguaclip_youtube_entry',
   'linguaclip_youtube_quality',
   'linguaclip_library_filter',
+  'linguaclip_speak_pick_tab',
 ];
 const EXTRA = ['import_lang', 'import_trash_original'];
 

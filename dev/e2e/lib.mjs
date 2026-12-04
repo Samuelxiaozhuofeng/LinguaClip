@@ -42,8 +42,10 @@ const anyPort = () => new Promise(res => { const s = createServer().listen(0, '1
 // port when something else holds it) that `stop` shuts down. Its log goes to `out`/vite.log.
 const startServer = async out => {
   let url = 'http://127.0.0.1:3000/';
-  if (await isOurs(url)) { console.log(`复用已在跑的 dev 服务：${url}`); return { url, stop: () => {} }; }
-  const port = (await portFree(3000)) ? 3000 : await anyPort();
+  // E2E_OWN_PORT=1: never reuse 3000 and never take it (parallel worktrees would serve each other's code).
+  const own = process.env.E2E_OWN_PORT === '1';
+  if (!own && await isOurs(url)) { console.log(`复用已在跑的 dev 服务：${url}`); return { url, stop: () => {} }; }
+  const port = !own && (await portFree(3000)) ? 3000 : await anyPort();
   url = `http://127.0.0.1:${port}/`;
   const log = path.join(out, 'vite.log');
   if (port !== 3000) console.log('3000 端口被别的程序占着（不是 LinguaClip），改用 ' + port);

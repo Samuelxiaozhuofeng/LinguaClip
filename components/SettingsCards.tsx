@@ -1,41 +1,53 @@
-import React, { useState } from 'react';
-import { Field, Group } from './ui';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { FolderOpen, Loader2 } from 'lucide-react';
+import { Btn, Field, Seg } from './ui';
 import { useT } from '../utils/i18n';
-import { getMasteredBtn, getPracticeConfig, getSpeakDrill, getWordFront, getWordVoice, savePracticeConfig, setPracticeFlag, setSpeakDrill } from '../utils/storage';
+import { clipsInfo, revealInFolder } from '../utils/desktop';
+import { getClipProgress, retryClips, subscribeClips } from '../utils/clips';
+import { downloadConvertTool, loadConvertTool, useConvertTool } from '../utils/convertTool';
+import {
+  getAudioPaddingConfig, getMasteredBtn, getPracticeConfig, getWordFront, getWordVoice,
+  saveAudioPaddingConfig, savePracticeConfig, setPracticeFlag,
+} from '../utils/storage';
 import { getAutoAddReview } from '../utils/autoAddReview';
 import type { WordFront } from '../types';
+import ConvertToolRow from './ConvertToolRow';
+import SettingsFold from './SettingsFold';
+import { highlightCls, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
 
-// Two cards, each a small picture of the front it gives.
-const WordFrontPicker: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
+// Two visual preview cards for the word card front.
+const WordFrontPicker: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ onSaved, highlighted }) => {
   const t = useT();
   const [front, setFront] = useState(getWordFront);
   const pick = (v: WordFront) => { setFront(v); savePracticeConfig({ ...getPracticeConfig(), wordFront: v }); onSaved(); };
   const opts: { value: WordFront; label: string; hint: string; face: React.ReactNode }[] = [
-    { value: 'word', label: t('settingsGeneral.wordFrontWord'), hint: t('settingsGeneral.wordFrontWordHint'), face: <span className="font-serif text-[28px] font-semibold">諦める</span> },
-    { value: 'sentence', label: t('settingsGeneral.wordFrontSentence'), hint: t('settingsGeneral.wordFrontSentenceHint'), face: <span className="font-serif text-[17px]">もう<span className="text-accent font-semibold underline decoration-2 underline-offset-4">諦める</span>しかない</span> },
+    { value: 'word', label: t('settingsGeneral.wordFrontWord'), hint: t('settingsGeneral.wordFrontWordHint'), face: <span className="font-serif text-[26px] font-semibold">諦める</span> },
+    { value: 'sentence', label: t('settingsGeneral.wordFrontSentence'), hint: t('settingsGeneral.wordFrontSentenceHint'), face: <span className="font-serif text-[16px]">もう<span className="text-accent font-semibold underline decoration-2 underline-offset-4">諦める</span>しかない</span> },
   ];
   return (
-    <Field label={t('settingsGeneral.wordFront')} hint={t('settingsGeneral.wordFrontHint')}>
-      <div className="grid grid-cols-2 gap-3">
-        {opts.map(o => (
-          <label key={o.value} className={`rounded-2xl p-3 flex flex-col gap-2.5 cursor-pointer ${front === o.value ? 'border-2 border-accent' : 'border border-line m-px'}`}>
-            <span className="h-20 rounded-xl bg-shade flex items-center justify-center">{o.face}</span>
-            <span className="flex items-start gap-2">
-              <input type="radio" name="wordFront" checked={front === o.value} onChange={() => pick(o.value)} className="mt-1 accent-accent" />
-              <span className="flex flex-col gap-0.5">
-                <span className="text-sm font-semibold">{o.label}</span>
-                <span className="text-xs text-mute leading-relaxed">{o.hint}</span>
+    <div id="s-word-front" className={`py-3 first:pt-1 scroll-mt-10 ${highlightCls(highlighted)}`}>
+      <Field label={t('settingsGeneral.wordFront')} hint={t('settingsGeneral.wordFrontHint')}>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {opts.map(o => (
+            <label key={o.value} className={`rounded-2xl p-3 flex flex-col gap-2 cursor-pointer ${front === o.value ? 'border-2 border-accent' : 'border border-line m-px'}`}>
+              <span className="h-16 rounded-xl bg-shade flex items-center justify-center">{o.face}</span>
+              <span className="flex items-start gap-2">
+                <input type="radio" name="wordFront" checked={front === o.value} onChange={() => pick(o.value)} className="mt-1 accent-accent" />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-sm font-semibold">{o.label}</span>
+                  <span className="text-xs text-mute leading-relaxed">{o.hint}</span>
+                </span>
               </span>
-            </span>
-          </label>
-        ))}
-      </div>
-    </Field>
+            </label>
+          ))}
+        </div>
+      </Field>
+    </div>
   );
 };
 
 // Where a word's own sound comes from (docs/word-audio.md).
-const WordVoicePicker: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
+const WordVoicePicker: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ onSaved, highlighted }) => {
   const t = useT();
   const [voice, setVoice] = useState(getWordVoice);
   const pick = (v: 'clip' | 'tts') => { setVoice(v); savePracticeConfig({ ...getPracticeConfig(), wordVoice: v }); onSaved(); };
@@ -44,64 +56,154 @@ const WordVoicePicker: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
     { value: 'clip' as const, label: t('settingsGeneral.wordVoiceClip'), hint: t('settingsGeneral.wordVoiceClipHint') },
   ];
   return (
-    <Field label={t('settingsGeneral.wordVoice')}>
-      <div className="flex flex-col gap-2">
-        {opts.map(o => (
-          <label key={o.value} className="flex items-start gap-2 cursor-pointer">
-            <input type="radio" name="wordVoice" checked={voice === o.value} onChange={() => pick(o.value)} className="mt-1 accent-accent" />
-            <span className="flex flex-col gap-0.5">
-              <span className="text-sm font-semibold">{o.label}</span>
-              <span className="text-xs text-mute leading-relaxed">{o.hint}</span>
-            </span>
-          </label>
-        ))}
-      </div>
-    </Field>
+    <div id="s-word-voice" className={`py-3 scroll-mt-10 ${highlightCls(highlighted)}`}>
+      <Field label={t('settingsGeneral.wordVoice')}>
+        <div className="flex flex-col gap-2">
+          {opts.map(o => (
+            <label key={o.value} className="flex items-start gap-2 cursor-pointer">
+              <input type="radio" name="wordVoice" checked={voice === o.value} onChange={() => pick(o.value)} className="mt-1 accent-accent" />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-sm font-semibold">{o.label}</span>
+                <span className="text-xs text-mute leading-relaxed">{o.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </Field>
+    </div>
   );
 };
 
-// Settings → Practice → review habits: auto-add lines, fast-pass mastered switch, word card front & voice.
-const SettingsCards: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
+// Cards keep their own clip of the line (utils/clips.ts): on / off, which kind, and progress.
+const ClipsRow: React.FC<{ onSaved: () => void; clipsVer: number; highlighted: boolean }> = ({ onSaved, clipsVer, highlighted }) => {
+  const t = useT();
+  const [on, setOn] = useState(() => getPracticeConfig().saveClips ?? false);
+  const [kind, setKind] = useState(() => getPracticeConfig().clipKind ?? 'video');
+  const p = useSyncExternalStore(subscribeClips, getClipProgress);
+  const tool = useConvertTool();
+  useEffect(() => { loadConvertTool(); }, []);
+  useEffect(() => {
+    const cfg = getPracticeConfig();
+    setOn(cfg.saveClips ?? false);
+    setKind(cfg.clipKind ?? 'video');
+  }, [clipsVer]);
+  const [info, setInfo] = useState<{ dir: string; bytes: number } | null>(null);
+  useEffect(() => { clipsInfo().then(setInfo).catch(() => setInfo(null)); }, [p.saved, p.running]);
+  const save = (next: { saveClips?: boolean; clipKind?: 'video' | 'audio' }) => {
+    savePracticeConfig({ ...getPracticeConfig(), ...next });
+    onSaved();
+    if (!(next.saveClips ?? on)) return;
+    loadConvertTool().then(st => st && !st.path ? downloadConvertTool() : true).finally(() => { retryClips(); });
+  };
+  const mb = (b: number) => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
+  return (
+    <div id="s-clips" className={`space-y-3 scroll-mt-10 ${highlightCls(highlighted)}`}>
+      <SettingSwitchRow
+        label={t('settingsGeneral.clips')}
+        hint={t('settingsGeneral.clipsHint')}
+        checked={on}
+        onChange={v => { setOn(v); save({ saveClips: v }); }}
+      />
+      {on && (
+        <div className="space-y-2.5 text-sm pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Seg size="sm" value={kind} onChange={v => { setKind(v); save({ clipKind: v }); }} options={[
+              { value: 'video' as const, label: t('settingsGeneral.clipVideo') },
+              { value: 'audio' as const, label: t('settingsGeneral.clipAudio') },
+            ]} />
+            {info && (
+              <Btn type="button" size="sm" flat onClick={() => revealInFolder(info.dir).catch(console.error)}>
+                <FolderOpen size={14} /> {t('settingsGeneral.clipsShow')}
+              </Btn>
+            )}
+          </div>
+          <p className="text-xs text-mute flex items-center gap-2">
+            {p.running && <Loader2 size={14} className="animate-spin" />}
+            {p.running ? `${t('settingsGeneral.clipsSaving')} ` : ''}{t('settingsGeneral.clipsStatus', { saved: p.saved, total: p.total, size: info ? mb(info.bytes) : '…' })}
+          </p>
+          {p.noVideo > 0 && <p className="text-xs text-mute">{t('settingsGeneral.clipsNoVideo', { n: p.noVideo })}</p>}
+          {p.error && <p className="text-xs text-mute">{t('settingsGeneral.clipsFailed')}<span className="break-all">{p.error}</span></p>}
+        </div>
+      )}
+      {on && tool.status && !tool.status.path && <ConvertToolRow />}
+    </div>
+  );
+};
+
+// Settings → Review cards (docs/settings.md): word front & voice, auto-add & mastered switches,
+// plus folded card audio (clips + start/end padding).
+const SettingsCards: React.FC<{
+  onSaved: () => void;
+  clipsVer: number;
+  audioOpen: boolean;
+  onAudioOpenChange: (open: boolean) => void;
+  highlightId: string | null;
+}> = ({ onSaved, clipsVer, audioOpen, onAudioOpenChange, highlightId }) => {
   const t = useT();
   const [autoAdd, setAutoAdd] = useState(getAutoAddReview);
   const [masteredBtn, setMasteredBtn] = useState(getMasteredBtn);
-  const [speakDrill, setSpeakDrillState] = useState(getSpeakDrill);
+  const [audioPadding, setPadding] = useState(getAudioPaddingConfig);
+  const setAudioPadding = (v: typeof audioPadding) => { setPadding(v); saveAudioPaddingConfig(v); onSaved(); };
+
   return (
-    <Group title={t('settings.group.review')}>
-      <Field label={t('speakDrill.settingTitle')} hint={t('speakDrill.settingHint')}>
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            type="checkbox"
-            checked={speakDrill}
-            className="w-4 h-4 accent-accent"
-            onChange={e => { setSpeakDrillState(e.target.checked); setSpeakDrill(e.target.checked); onSaved(); }}
-          />
-          {t('speakDrill.settingLabel')}
-        </label>
-      </Field>
-      <Field label={t('settingsGeneral.autoAddReview')} hint={t('settingsGeneral.autoAddReviewHint')}>
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            type="checkbox"
+    <div className="space-y-4">
+      <SettingsPageHeader title={t('settings.page.cards')} desc={t('settings.page.cardsDesc')} />
+
+      <SettingsCard>
+        <div className="divide-y divide-line">
+          <WordFrontPicker onSaved={onSaved} highlighted={highlightId === 's-word-front'} />
+          <WordVoicePicker onSaved={onSaved} highlighted={highlightId === 's-word-voice'} />
+          <SettingSwitchRow
+            id="s-auto-add-review"
+            label={t('settingsGeneral.autoAddReviewLabel')}
+            hint={t('settingsGeneral.autoAddReviewHint')}
             checked={autoAdd}
-            onChange={e => { setAutoAdd(e.target.checked); savePracticeConfig({ ...getPracticeConfig(), autoAddReview: e.target.checked }); onSaved(); }}
+            highlighted={highlightId === 's-auto-add-review'}
+            onChange={v => { setAutoAdd(v); savePracticeConfig({ ...getPracticeConfig(), autoAddReview: v }); onSaved(); }}
           />
-          {t('settingsGeneral.autoAddReviewLabel')}
-        </label>
-      </Field>
-      <Field label={t('settingsCards.mastered')} hint={t('settingsCards.masteredHint')}>
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            type="checkbox"
+          <SettingSwitchRow
+            id="s-mastered-btn"
+            label={t('settingsCards.masteredLabel')}
+            hint={t('settingsCards.masteredHint')}
             checked={masteredBtn}
-            onChange={e => { setMasteredBtn(e.target.checked); setPracticeFlag('masteredBtn', e.target.checked); onSaved(); }}
+            highlighted={highlightId === 's-mastered-btn'}
+            onChange={v => { setMasteredBtn(v); setPracticeFlag('masteredBtn', v); onSaved(); }}
           />
-          {t('settingsCards.masteredLabel')}
-        </label>
-      </Field>
-      <WordFrontPicker onSaved={onSaved} />
-      <WordVoicePicker onSaved={onSaved} />
-    </Group>
+        </div>
+      </SettingsCard>
+
+      <SettingsFold
+        id="fold-cards-audio"
+        title={t('settings.fold.cardAudio')}
+        summary={t('settings.fold.cardAudioSum', { start: audioPadding.startPadding, end: audioPadding.endPadding })}
+        open={audioOpen}
+        onOpenChange={onAudioOpenChange}
+      >
+        <div className="space-y-5">
+          <ClipsRow onSaved={onSaved} clipsVer={clipsVer} highlighted={highlightId === 's-clips'} />
+
+          <div id="s-start-padding" className={`scroll-mt-10 ${highlightCls(highlightId === 's-start-padding')}`}>
+            <Field label={t('settingsGeneral.startPadding')} right={`${audioPadding.startPadding}ms`} hint={t('settingsGeneral.startPaddingHint')}>
+              <input
+                type="range" min="0" max="1000" step="50" value={audioPadding.startPadding}
+                onChange={e => setAudioPadding({ ...audioPadding, startPadding: parseInt(e.target.value, 10) })}
+              />
+              <div className="flex justify-between text-xs text-mute font-mono mt-1"><span>0ms</span><span>1000ms</span></div>
+            </Field>
+          </div>
+
+          <div id="s-end-padding" className={`scroll-mt-10 ${highlightCls(highlightId === 's-end-padding')}`}>
+            <Field label={t('settingsGeneral.endPadding')} right={`${audioPadding.endPadding}ms`} hint={t('settingsGeneral.endPaddingHint')}>
+              <input
+                type="range" min="0" max="1000" step="50" value={audioPadding.endPadding}
+                onChange={e => setAudioPadding({ ...audioPadding, endPadding: parseInt(e.target.value, 10) })}
+              />
+              <div className="flex justify-between text-xs text-mute font-mono mt-1"><span>0ms</span><span>1000ms</span></div>
+            </Field>
+          </div>
+        </div>
+      </SettingsFold>
+    </div>
   );
 };
 

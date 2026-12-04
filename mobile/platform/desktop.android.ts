@@ -108,7 +108,7 @@ export async function writeCacheText(id: string, kind: CacheKind, text: string):
 }
 
 export async function deleteCacheTexts(id: string): Promise<void> {
-  const kinds: CacheKind[] = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases'];
+  const kinds: CacheKind[] = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'];
   await Promise.all(kinds.map(async k => {
     try { await remove(await cacheFilePath(id, k)); } catch { /* absent */ }
   }));

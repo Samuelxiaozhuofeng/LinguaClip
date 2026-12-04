@@ -6,15 +6,13 @@ import type { VideoRecord } from '../types';
 import { aiRouter } from '../utils/aiConfig';
 import { getSpeakDrillTyping, setSpeakDrillTyping } from '../utils/storage';
 import { speakDrill } from '../utils/speakDrill';
-import {
-  SCENE_CHIPS,
-  type DrillItem,
-  type DrillRoundPlan,
-  type SceneSearchResult,
-} from '../utils/speakDrill/contract';
+import type { DrillItem, DrillRoundPlan } from '../utils/speakDrill/contract';
 import { useT } from '../utils/i18n';
+import { useSpeakDrillPick } from '../hooks/useSpeakDrillPick';
+import { useSpeakDrillScene } from '../hooks/useSpeakDrillScene';
 import SpeakDrillCard from './SpeakDrillCard';
-import { SpeakDrillHome, SpeakDrillPrep, SpeakDrillStarter, formatChipLabel } from './SpeakDrillHome';
+import { SpeakDrillEpisodePick } from './SpeakDrillEpisodePick';
+import { SpeakDrillHome, SpeakDrillPrep, SpeakDrillStarter } from './SpeakDrillHome';
 import { SpeakDrillAiGen, SpeakDrillSearch, SpeakDrillSummary } from './SpeakDrillScenes';
 import { useSpeakDrillAsr, useSpeakDrillKeys, useSpeakDrillRound, type DrillView } from './SpeakDrillRound';
 import UndoToast from './UndoToast';
@@ -33,8 +31,9 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   const aiReady = Boolean(aiRouter('speak') || aiRouter('translate'));
 
   const [view, setView] = useState<DrillView>(episode ? 'prep' : 'home');
-  const [prepFrom, setPrepFrom] = useState<'home' | 'search' | 'aiGen'>('home');
+  const [prepFrom, setPrepFrom] = useState<'home' | 'episode' | 'search' | 'aiGen'>('home');
   const [prepMissing, setPrepMissing] = useState(0);
+  const roundFromRef = useRef<'home' | 'episode' | 'search' | 'aiGen'>('home');
 
   const [homeLoading, setHomeLoading] = useState(!episode);
   const [langs, setLangs] = useState<{ lang: string; count: number }[]>([]);
@@ -44,14 +43,6 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   const sceneInputRef = useRef<HTMLInputElement | null>(null);
 
   const [typing, setTypingState] = useState<boolean>(getSpeakDrillTyping);
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState(false);
-  const [searchResult, setSearchResult] = useState<SceneSearchResult | null>(null);
-  const [aiGenLoading, setAiGenLoading] = useState(false);
-  const [aiGenError, setAiGenError] = useState(false);
-  const [aiGenItems, setAiGenItems] = useState<DrillItem[]>([]);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -92,8 +83,9 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   );
 
   const launchRound = useCallback(
-    (items: DrillItem[], from: 'home' | 'search' | 'aiGen') => {
+    (items: DrillItem[], from: 'home' | 'episode' | 'search' | 'aiGen') => {
       cancelPending();
+      roundFromRef.current = from;
       const missing = items.filter(it => it.zh === null);
       if (missing.length === 0) {
         if (items.length > 0) enterCardRound(items);
@@ -138,6 +130,16 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
     [aiReady, cancelPending, enterCardRound, episode, t, toast],
   );
 
+  const pick = useSpeakDrillPick({
+    aiReady,
+    onEnterEpisodeView: () => setView('episode'),
+    onLeaveEpisodeView: () => setView('home'),
+    onLaunchItems: items => launchRound(items, 'episode'),
+    onNoItems: () => toast.say(t('speakDrill.noMoreLines')),
+  });
+  const loadEpisodesRef = useRef(pick.loadEpisodes);
+  loadEpisodesRef.current = pick.loadEpisodes;
+
   const loadHome = useCallback(async (preferredLang?: string) => {
     setHomeLoading(true);
     try {
@@ -146,9 +148,11 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
         speakDrill.buildAutoRound({ lang: preferredLang || undefined }),
       ]);
       if (!aliveRef.current) return;
+      const resolvedLang = roundPlan.lang || preferredLang || langList[0]?.lang || 'en';
       setLangs(langList);
       setPlan(roundPlan);
-      setActiveLang(roundPlan.lang || preferredLang || langList[0]?.lang || 'en');
+      setActiveLang(resolvedLang);
+      void loadEpisodesRef.current(resolvedLang);
     } catch (err) {
       console.error(err);
       if (!aliveRef.current) return;
@@ -189,9 +193,10 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   const handleSelectLang = useCallback(
     (lang: string) => {
       setActiveLang(lang);
+      pick.setEpSearch('');
       void loadHome(lang);
     },
-    [loadHome],
+    [loadHome, pick.setEpSearch],
   );
 
   const handleOpenStarter = useCallback(() => setView('starter'), []);
@@ -232,89 +237,33 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
     }
   }, [onOpenSettings, t, toast]);
 
-  const handleSearchScene = useCallback(
-    (raw: string) => {
-      const q = raw.trim();
-      if (!q) return;
-      cancelPending();
-      setSearchQuery(q);
-      setSearchResult(null);
-      setSearchError(false);
-      setSearchLoading(true);
-      setView('search');
-      const ac = new AbortController();
-      abortRef.current = ac;
-      const lang = activeLang || plan?.lang || 'en';
-      speakDrill
-        .searchScene(q, lang, ac.signal)
-        .then(res => {
-          if (!aliveRef.current || ac.signal.aborted) return;
-          setSearchResult(res);
-          setSearchLoading(false);
-        })
-        .catch(err => {
-          if (!aliveRef.current || ac.signal.aborted) return;
-          console.error(err);
-          setSearchError(true);
-          setSearchLoading(false);
-        });
-    },
-    [activeLang, cancelPending, plan?.lang],
-  );
-
-  const handleGenerateAi = useCallback(() => {
-    if (!aiReady || !searchQuery.trim()) return;
-    cancelPending();
-    setAiGenItems([]);
-    setAiGenError(false);
-    setAiGenLoading(true);
-    setView('aiGen');
-    const ac = new AbortController();
-    abortRef.current = ac;
-    const lang = activeLang || plan?.lang || 'en';
-    speakDrill
-      .generateScene(searchQuery, lang, ac.signal)
-      .then(items => {
-        if (!aliveRef.current || ac.signal.aborted) return;
-        setAiGenItems(items);
-        setAiGenLoading(false);
-      })
-      .catch(err => {
-        if (!aliveRef.current || ac.signal.aborted) return;
-        console.error(err);
-        setAiGenError(true);
-        setAiGenLoading(false);
-      });
-  }, [activeLang, aiReady, cancelPending, plan?.lang, searchQuery]);
-
-  const handleClearAiGroup = useCallback(() => {
-    const group = aiGenItems[0]?.aiGroup ?? searchQuery;
-    void speakDrill.clearSceneGroup(group).catch(console.error);
-    setAiGenItems([]);
-    setView('home');
-    toast.say(t('speakDrill.clearedAiToast', { q: formatChipLabel(searchQuery, t) }));
-    void loadHome(activeLang || undefined);
-  }, [activeLang, aiGenItems, loadHome, searchQuery, t, toast]);
-
-  const backToHome = useCallback(
-    (focusQuery?: string) => {
-      cancelPending();
-      setView('home');
-      if (focusQuery !== undefined) {
-        setSceneQuery(SCENE_CHIPS.includes(focusQuery as (typeof SCENE_CHIPS)[number]) ? '' : focusQuery);
-        window.setTimeout(() => { sceneInputRef.current?.focus(); }, 0);
-      }
-    },
-    [cancelPending],
-  );
+  const scene = useSpeakDrillScene({
+    aiReady,
+    activeLang,
+    planLang: plan?.lang,
+    sceneInputRef,
+    aliveRef,
+    abortRef,
+    cancelPending,
+    setView,
+    setSceneQuery,
+    loadHome,
+    sayToast: toast.say,
+    t,
+  });
 
   const handleCardExit = useCallback(() => {
     cardExitTsRef.current = performance.now();
     if (episode) onCloseRef.current();
+    else if (roundFromRef.current === 'episode' && pick.pickEp) setView('episode');
     else { setView('home'); void loadHome(activeLang || undefined); }
-  }, [activeLang, episode, loadHome]);
+  }, [activeLang, episode, loadHome, pick.pickEp]);
 
   const handleSummaryAgain = useCallback(() => {
+    if (!episode && roundFromRef.current === 'episode' && pick.pickEp) {
+      setView('episode');
+      return;
+    }
     const req = episode
       ? speakDrill.buildEpisodeRound(episode.videoId, 5)
       : speakDrill.buildAutoRound({ lang: activeLang || undefined });
@@ -334,36 +283,38 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
         console.error(err);
         if (aliveRef.current) setView(episode ? 'summary' : 'home');
       });
-  }, [activeLang, episode, launchRound, t, toast]);
+  }, [activeLang, episode, launchRound, pick.pickEp, t, toast]);
 
   const handleEscapeView = useCallback(() => {
     if (view === 'home' || view === 'summary') onCloseRef.current();
+    else if (view === 'episode') pick.leaveEpisode();
     else if (view === 'starter') setView('home');
     else if (view === 'prep') {
       cancelPending();
       if (episode) onCloseRef.current();
       else setView(prepFrom);
-    } else if (view === 'search') backToHome();
+    } else if (view === 'search') scene.backToHome();
     else if (view === 'aiGen') {
       cancelPending();
-      setView(searchResult ? 'search' : 'home');
+      setView(scene.searchResult ? 'search' : 'home');
     }
-  }, [backToHome, cancelPending, episode, prepFrom, searchResult, view]);
+  }, [cancelPending, episode, pick.leaveEpisode, prepFrom, scene.backToHome, scene.searchResult, view]);
 
   useSpeakDrillKeys({
     rootRef,
     view,
     homeLoading,
     plan,
-    searchLoading,
-    searchResult,
-    aiGenLoading,
-    aiGenItems,
+    searchLoading: scene.searchLoading,
+    searchResult: scene.searchResult,
+    aiGenLoading: scene.aiGenLoading,
+    aiGenItems: scene.aiGenItems,
     cardExitTsRef,
     onEscapeView: handleEscapeView,
     onCardExit: handleCardExit,
     onOpenStarter: handleOpenStarter,
     onLaunch: launchRound,
+    onEpisodeEnter: pick.triggerEnterStart,
     onSummaryAgain: handleSummaryAgain,
   });
 
@@ -388,16 +339,23 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
           onSelectLang={handleSelectLang}
           aiReady={aiReady}
           asr={asr}
+          pickTab={pick.pickTab}
+          onPickTabChange={pick.setPickTab}
+          episodes={pick.episodes}
+          epSearch={pick.epSearch}
+          onEpSearchChange={pick.setEpSearch}
+          onOpenEpisode={pick.openEpisode}
           sceneQuery={sceneQuery}
           onSceneQueryChange={setSceneQuery}
           sceneInputRef={sceneInputRef}
           onStartAuto={() => { if (plan && plan.items.length > 0) launchRound(plan.items, 'home'); }}
-          onSearchScene={handleSearchScene}
+          onSearchScene={scene.handleSearchScene}
           onOpenStarter={handleOpenStarter}
           onGoConfigAi={handleGoConfigAi}
           onClose={onClose}
         />
       )}
+      {view === 'episode' && <SpeakDrillEpisodePick pick={pick} aiReady={aiReady} />}
       {view === 'starter' && (
         <SpeakDrillStarter
           onOpenRecord={handleStarterOpenRecord}
@@ -408,26 +366,26 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
       {view === 'prep' && <SpeakDrillPrep missingCount={prepMissing} onCancel={handleEscapeView} />}
       {view === 'search' && (
         <SpeakDrillSearch
-          query={searchQuery}
-          loading={searchLoading}
-          error={searchError}
+          query={scene.searchQuery}
+          loading={scene.searchLoading}
+          error={scene.searchError}
           aiReady={aiReady}
-          result={searchResult}
-          onBackHome={backToHome}
+          result={scene.searchResult}
+          onBackHome={scene.backToHome}
           onStartItems={items => launchRound(items, 'search')}
-          onGenerateAi={handleGenerateAi}
+          onGenerateAi={scene.handleGenerateAi}
         />
       )}
       {view === 'aiGen' && (
         <SpeakDrillAiGen
-          query={searchQuery}
-          loading={aiGenLoading}
-          error={aiGenError}
-          items={aiGenItems}
-          onRetry={handleGenerateAi}
+          query={scene.searchQuery}
+          loading={scene.aiGenLoading}
+          error={scene.aiGenError}
+          items={scene.aiGenItems}
+          onRetry={scene.handleGenerateAi}
           onStartItems={items => launchRound(items, 'aiGen')}
-          onClearGroup={handleClearAiGroup}
-          onBack={() => { cancelPending(); setView(searchResult ? 'search' : 'home'); }}
+          onClearGroup={scene.handleClearAiGroup}
+          onBack={() => { cancelPending(); setView(scene.searchResult ? 'search' : 'home'); }}
         />
       )}
       {view === 'card' && currentEntry && (

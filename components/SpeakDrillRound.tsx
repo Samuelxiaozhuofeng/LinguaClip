@@ -48,7 +48,7 @@ export function useSpeakDrillAsr(onInstalled: () => void) {
   return { asr, refreshAsr };
 }
 
-export type DrillView = 'home' | 'starter' | 'prep' | 'card' | 'summary' | 'search' | 'aiGen';
+export type DrillView = 'home' | 'episode' | 'starter' | 'prep' | 'card' | 'summary' | 'search' | 'aiGen';
 
 export interface QueueEntry {
   item: DrillItem;
@@ -156,7 +156,8 @@ export function useSpeakDrillKeys(opts: {
   onEscapeView: () => void;
   onCardExit: () => void;
   onOpenStarter: () => void;
-  onLaunch: (items: DrillItem[], from: 'home' | 'search' | 'aiGen') => void;
+  onLaunch: (items: DrillItem[], from: 'home' | 'episode' | 'search' | 'aiGen') => void;
+  onEpisodeEnter?: () => boolean;
   onSummaryAgain: () => void;
 }) {
   const ref = useRef(opts);
@@ -199,7 +200,12 @@ export function useSpeakDrillKeys(opts: {
         return;
       }
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        if (inside && (isEditable(e.target) || e.target instanceof HTMLButtonElement)) return;
+        const enterStartBtn =
+          cur.view === 'episode'
+          && inside
+          && e.target instanceof HTMLElement
+          && Boolean(e.target.closest('[data-speak-enter-start]'));
+        if (inside && (isEditable(e.target) || (e.target instanceof HTMLButtonElement && !enterStartBtn))) return;
         if (cur.view === 'home' && !cur.homeLoading && cur.plan) {
           if (cur.plan.emptyLibrary && HomeStarterComp) {
             consume(e);
@@ -209,6 +215,11 @@ export function useSpeakDrillKeys(opts: {
           if (cur.plan.items.length > 0) {
             consume(e);
             cur.onLaunch(cur.plan.items, 'home');
+            return;
+          }
+        } else if (cur.view === 'episode') {
+          if (cur.onEpisodeEnter?.() || enterStartBtn) {
+            consume(e);
             return;
           }
         } else if (cur.view === 'search' && !cur.searchLoading && cur.searchResult && cur.searchResult.items.length >= 3) {

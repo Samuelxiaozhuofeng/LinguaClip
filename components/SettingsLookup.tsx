@@ -1,142 +1,220 @@
 import React, { useEffect, useState } from 'react';
-import { Btn, Card, Field, Group, Seg } from './ui';
+import { Btn, Seg } from './ui';
 import { useT, useLang } from '../utils/i18n';
-import { DictLang, DictSources, dictOptions, getDictChoice, getDictSources, saveDictChoice, saveDictSources } from '../utils/dictionary';
+import {
+  DictLang, DictSources, dictOptions, getDictChoice, getDictSources, saveDictChoice, saveDictSources,
+} from '../utils/dictionary';
 import { loadLocalDicts, useLocalDicts } from '../utils/localDict';
+import { getAllVideosFromDB } from '../utils/fileSystemAccess';
+import { videoLang } from '../utils/deckLang';
+import { getCrossAppear, setPracticeFlag } from '../utils/storage';
+import { loadJa, useJaState } from '../utils/japanese';
+import { JaDictRow } from './JaSetup';
 import SettingsLocalDict from './SettingsLocalDict';
 import SettingsFold from './SettingsFold';
+import { highlightCls, SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
 
 type AutoMode = 'off' | 'many' | 'always';
 
-// Settings → Look up (docs/dictionary.md「查词顺序与开关」): the order a clicked
-// word goes through, then one card each — online, local, AI (`children`, the prompt).
-const DictionaryPicker: React.FC<{ onSaved: () => void }> = ({ onSaved }) => {
-  const t = useT();
-  // Each interface language lists and keeps its own dictionaries (docs/dictionary.md).
-  const ui = useLang();
-  const options = dictOptions(ui);
-  const [, redraw] = useState(0);
-  const choice = getDictChoice(ui);
-  return (
-    <Field label={t('settingsGeneral.dictionary')} hint={t('settingsGeneral.dictionaryHint')}>
-      <div className="space-y-2.5">
-        {(Object.keys(options) as DictLang[]).map(lang => (
-          <div key={lang} className="flex items-center gap-4">
-            <span className="w-20 text-sm text-mute">{t(`dict.${lang}`)}</span>
-            <Seg
-              options={options[lang].map(v => ({ value: v, label: t(`dict.${v}`) }))}
-              value={choice[lang]}
-              onChange={v => { saveDictChoice(lang, v, ui); redraw(n => n + 1); onSaved(); }}
-            />
-          </div>
-        ))}
-      </div>
-    </Field>
-  );
-};
-
 const NUM = ['①', '②', '③'];
 
-// One numbered card (n = -1: off, no number); with `on` it has a switch, and switched off it folds to its header.
-const Step: React.FC<{ n: number; title: string; sub: string; on?: boolean; setOn?: (v: boolean) => void; children: React.ReactNode }> = ({
-  n, title, sub, on = true, setOn, children,
-}) => {
-  const t = useT();
-  return (
-    <Card flat className="p-5">
-      <div className="flex items-center gap-3">
-        <h3 className="text-sm font-semibold">{NUM[n] ?? ''} {title}</h3>
-        <span className="flex-1 text-xs text-mute">{on ? sub : t('lookup.offNote')}</span>
-        {setOn && (
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
-            <input type="checkbox" checked={on} onChange={e => setOn(e.target.checked)} />
-            {t('lookup.use')}
-          </label>
-        )}
-      </div>
-      {on && <div className="mt-5 space-y-6">{children}</div>}
-    </Card>
-  );
-};
-
-const SettingsLookup: React.FC<{ onSaved: () => void; aiReady: boolean; goAI: () => void; children: React.ReactNode }> = ({ onSaved, aiReady, goAI, children }) => {
+// Settings → Look up (docs/settings.md, docs/dictionary.md):
+// Main card lists dictionaries for languages present in the library (or all if empty) + past appearances toggle;
+// lookup order / local dicts / AI pick / prompt live in the advanced fold; Japanese splitter has its own fold.
+const SettingsLookup: React.FC<{
+  onSaved: () => void;
+  aiReady: boolean;
+  goAI: () => void;
+  advOpen: boolean;
+  onAdvOpenChange: (open: boolean) => void;
+  jaOpen: boolean;
+  onJaOpenChange: (open: boolean) => void;
+  highlightId: string | null;
+  children: React.ReactNode;
+}> = ({ onSaved, aiReady, goAI, advOpen, onAdvOpenChange, jaOpen, onJaOpenChange, highlightId, children }) => {
   const t = useT();
   const ui = useLang();
   const [src, setSrc] = useState<DictSources>(() => getDictSources(ui));
+  const [crossAppear, setCrossAppear] = useState(getCrossAppear);
+  const [mineLangs, setMineLangs] = useState<DictLang[] | null>(null);
+  const [showAllLangs, setShowAllLangs] = useState(false);
+  const [, redraw] = useState(0);
   const { list: localDicts } = useLocalDicts();
+  const ja = useJaState();
+
   useEffect(() => { loadLocalDicts(); }, []);
-  const set = (patch: Partial<DictSources>) => { saveDictSources(patch); setSrc(getDictSources(ui)); onSaved(); };
+  useEffect(() => { if (ja.installed === null) loadJa(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let alive = true;
+    getAllVideosFromDB()
+      .then(rs => {
+        if (!alive) return;
+        const got = new Set<DictLang>();
+        for (const r of rs) {
+          const l = videoLang(r);
+          if (l !== 'other') got.add(l);
+        }
+        setMineLangs([...got]);
+      })
+      .catch(() => { if (alive) setMineLangs([]); });
+    return () => { alive = false; };
+  }, []);
+
+  const set = (patch: Partial<DictSources>) => {
+    saveDictSources(patch);
+    setSrc(getDictSources(ui));
+    onSaved();
+  };
+
+  const options = dictOptions(ui);
+  const allLangs = Object.keys(options) as DictLang[];
+  const choice = getDictChoice(ui);
+  const present = mineLangs ? allLangs.filter(l => mineLangs.includes(l)) : [];
+  const canFilter = present.length > 0 && present.length < allLangs.length;
+  const visibleLangs = canFilter && !showAllLangs ? present : allLangs;
 
   const order = src.localFirst ? (['local', 'online'] as const) : (['online', 'local'] as const);
   const enabledKeys = order.filter(k => (k === 'online' ? src.online : src.local));
-  // Only what is on gets a number, so the line and the cards count 1, 2, 3 without gaps.
-  const steps = [...enabledKeys, 'ai'];
   const titleOf = (k: 'online' | 'local') => (k === 'online' ? t('lookup.online') : t('localDict.label'));
-  const flow = [...enabledKeys.map(titleOf), 'AI'].map((x, i) => `${NUM[i]} ${x}`);
-
-  const localSummary = src.local
-    ? (localDicts.length > 0 ? `${t('lookup.localSub')} · ${t('localDict.installed')} ${localDicts.length}` : t('lookup.localSub'))
-    : t('lookup.offNote');
+  const flow = [...enabledKeys.map(titleOf), 'AI'].map((x, i) => `${NUM[i]} ${x}`).join(' → ');
+  const advSummary = localDicts.length > 0
+    ? `${flow} · ${t('localDict.installed')} ${localDicts.length}`
+    : flow;
+  const jaSummary = ja.installed ? t('ja.installed') : t('ja.settingLabel');
 
   return (
-    <div id="settings-lookup" className="scroll-mt-6">
-      <Group title={t('settings.group.lookup')}>
-        <div className="space-y-4">
-          <div className="flex items-center gap-4 flex-wrap">
-            <p className="flex-1 text-sm text-mute">{[t('lookup.click'), ...flow].join(' → ')}</p>
-            {/* Up here, not in a card: flipping it swaps the cards below, and it stays put under the mouse. */}
-            <label className="flex items-center gap-2 text-sm cursor-pointer" title={t('lookup.localFirstHint')}>
-              <input type="checkbox" checked={src.localFirst} onChange={e => set({ localFirst: e.target.checked })} />
-              {t('lookup.localFirst')}
-            </label>
-          </div>
-          {!src.online && !src.local && (
-            <p className="flex items-center gap-2 text-sm text-accent">
-              {t(aiReady ? 'lookup.allOff' : 'lookup.allOffNoAi')}
-              {!aiReady && <Btn type="button" size="sm" flat onClick={goAI}>{t('settings.goAi')}</Btn>}
-            </p>
-          )}
-          {order.map(key => {
-            const idx = steps.indexOf(key);
-            if (key === 'online') {
-              return (
-                <Step key="online" n={idx} title={t('lookup.online')} sub={t('lookup.onlineSub')} on={src.online} setOn={v => set({ online: v })}>
-                  <DictionaryPicker onSaved={onSaved} />
-                </Step>
-              );
-            }
-            const prefix = NUM[idx] ? `${NUM[idx]} ` : '';
-            return (
-              <SettingsFold
-                key="local"
-                title={`${prefix}${t('localDict.label')}`}
-                summary={localSummary}
-                action={
-                  <label className="flex items-center gap-2 text-sm cursor-pointer">
-                    <input type="checkbox" checked={src.local} onChange={e => set({ local: e.target.checked })} />
-                    {t('lookup.use')}
-                  </label>
-                }
-              >
-                <SettingsLocalDict />
-              </SettingsFold>
-            );
-          })}
-          <Step n={steps.length - 1} title="AI" sub={t('lookup.aiSub')}>
-            <div className={`space-y-2 text-sm ${aiReady ? '' : 'text-mute'}`}>
-              <div>{t('lookup.autoPick')}</div>
-              <Seg<AutoMode> size="sm" className={aiReady ? '' : 'pointer-events-none opacity-60'} value={!src.autoPick ? 'off' : src.aiAlways ? 'always' : 'many'}
-                onChange={m => set({ autoPick: m !== 'off', aiAlways: m === 'always' })}
-                options={[{ value: 'off', label: t('lookup.autoOff') }, { value: 'many', label: t('lookup.autoMany') }, { value: 'always', label: t('lookup.autoAlways') }]} />
-              <label className={`flex items-center gap-2 ${aiReady ? 'cursor-pointer' : ''}`}>
-                <input type="checkbox" checked={src.aiCulture} disabled={!aiReady} onChange={e => set({ aiCulture: e.target.checked })} />
-                {t('lookup.culture')}
-              </label>
-            </div>
-            {children}
-          </Step>
+    <div id="settings-lookup" className="space-y-4 scroll-mt-6">
+      <SettingsPageHeader title={t('settings.page.lookup')} desc={t('settings.page.lookupDesc')} />
+
+      {!src.online && !src.local && (
+        <div className="rounded-2xl bg-accent-soft border border-accent/25 px-4 py-3 flex items-center justify-between gap-3 text-xs text-accent">
+          <span>{t(aiReady ? 'lookup.allOff' : 'lookup.allOffNoAi')}</span>
+          {!aiReady && <Btn type="button" size="sm" flat onClick={goAI}>{t('settings.goAi')}</Btn>}
         </div>
-      </Group>
+      )}
+
+      <SettingsCard title={t('settings.card.whichDict')}>
+        <div id="s-dict-picker" className={`space-y-2.5 pb-3 scroll-mt-10 ${highlightCls(highlightId === 's-dict-picker')}`}>
+          {visibleLangs.map(lang => (
+            <div key={lang} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1">
+              <span className="text-sm font-medium text-ink w-20 shrink-0">{t(`dict.${lang}`)}</span>
+              <Seg
+                size="sm"
+                className="flex-wrap"
+                options={options[lang].map(v => ({ value: v, label: t(`dict.${v}`) }))}
+                value={choice[lang]}
+                onChange={v => { saveDictChoice(lang, v, ui); redraw(n => n + 1); onSaved(); }}
+              />
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <p className="text-xs text-mute">{t('settingsGeneral.dictionaryHint')}</p>
+            {canFilter && (
+              <button
+                type="button"
+                onClick={() => setShowAllLangs(v => !v)}
+                className="text-xs text-accent hover:underline underline-offset-4 shrink-0"
+              >
+                {showAllLangs ? t('settings.dictShowMine') : t('settings.dictShowAll', { n: allLangs.length })}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="border-t border-line pt-1">
+          <SettingSwitchRow
+            id="s-cross-appear"
+            label={t('settingsGeneral.crossAppear')}
+            hint={t('settingsGeneral.crossAppearHint')}
+            checked={crossAppear}
+            highlighted={highlightId === 's-cross-appear'}
+            onChange={v => { setCrossAppear(v); setPracticeFlag('crossAppear', v); onSaved(); }}
+          />
+        </div>
+      </SettingsCard>
+
+      <SettingsFold
+        id="fold-lookup-adv"
+        title={t('settings.fold.lookupAdv')}
+        summary={advSummary}
+        open={advOpen}
+        onOpenChange={onAdvOpenChange}
+      >
+        <div className="divide-y divide-line">
+          <SettingSwitchRow
+            id="s-local-first"
+            label={t('lookup.localFirst')}
+            hint={t('lookup.localFirstHint')}
+            checked={src.localFirst}
+            highlighted={highlightId === 's-local-first'}
+            onChange={v => set({ localFirst: v })}
+          />
+
+          <SettingSwitchRow
+            id="s-dict-online"
+            label={t('lookup.online')}
+            hint={src.online ? t('lookup.onlineSub') : t('lookup.offNote')}
+            checked={src.online}
+            highlighted={highlightId === 's-dict-online'}
+            onChange={v => set({ online: v })}
+          />
+
+          <div id="s-local-dict" className={`py-3 space-y-3 scroll-mt-10 ${highlightCls(highlightId === 's-local-dict')}`}>
+            <SettingSwitchRow
+              label={t('localDict.label')}
+              hint={src.local ? t('lookup.localSub') : t('lookup.offNote')}
+              checked={src.local}
+              onChange={v => set({ local: v })}
+            />
+            <div className="pt-1">
+              <SettingsLocalDict />
+            </div>
+          </div>
+
+          <SettingControlRow
+            id="s-ai-pick"
+            label={t('lookup.autoPick')}
+            highlighted={highlightId === 's-ai-pick'}
+          >
+            <Seg<AutoMode>
+              size="sm"
+              className={aiReady ? '' : 'pointer-events-none opacity-50'}
+              value={!src.autoPick ? 'off' : src.aiAlways ? 'always' : 'many'}
+              onChange={m => set({ autoPick: m !== 'off', aiAlways: m === 'always' })}
+              options={[
+                { value: 'off', label: t('lookup.autoOff') },
+                { value: 'many', label: t('lookup.autoMany') },
+                { value: 'always', label: t('lookup.autoAlways') },
+              ]}
+            />
+          </SettingControlRow>
+
+          <SettingSwitchRow
+            id="s-ai-culture"
+            label={t('lookup.culture')}
+            checked={src.aiCulture}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-culture'}
+            onChange={v => set({ aiCulture: v })}
+          />
+
+          <div id="s-ai-prompt" className={`pt-3 scroll-mt-10 ${highlightCls(highlightId === 's-ai-prompt')}`}>
+            {children}
+          </div>
+        </div>
+      </SettingsFold>
+
+      <SettingsFold
+        id="fold-lookup-ja"
+        title={t('settings.fold.lookupJa')}
+        summary={jaSummary}
+        open={jaOpen}
+        onOpenChange={onJaOpenChange}
+      >
+        <div id="s-ja-dict" className={`scroll-mt-10 ${highlightCls(highlightId === 's-ja-dict')}`}>
+          <JaDictRow />
+        </div>
+      </SettingsFold>
     </div>
   );
 };

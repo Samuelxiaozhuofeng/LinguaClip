@@ -48,7 +48,13 @@ const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void; disab
   </button>
 );
 
-const SettingsSync: React.FC<{ onClipsChanged?: () => void }> = ({ onClipsChanged }) => {
+const SettingsSync: React.FC<{
+  onClipsChanged?: () => void;
+  id?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  highlighted?: boolean;
+}> = ({ onClipsChanged, id, open, onOpenChange, highlighted }) => {
   const t = useT();
   const lang = useLang();
   const status = useSyncExternalStore(subscribeSyncStatus, getSyncRuntimeStatus);
@@ -261,9 +267,13 @@ const SettingsSync: React.FC<{ onClipsChanged?: () => void }> = ({ onClipsChange
   return (
     <div>
       <SettingsFold
+        id={id}
         title={t('settings.group.sync')}
         summary={renderStatus()}
         action={quickActions}
+        open={open}
+        onOpenChange={onOpenChange}
+        highlighted={highlighted}
       >
         <div className="space-y-3 text-xs text-mute">
           {!cfg.enabled ? (

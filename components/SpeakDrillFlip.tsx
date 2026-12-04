@@ -136,6 +136,9 @@ const SpeakDrillFlip: React.FC<SpeakDrillFlipProps> = ({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {item.zh && <span className="text-[15px] text-mute leading-snug">{item.zh}</span>}
           <Stamp tone={item.kind === 'ai' ? 'accent-soft' : 'shade'}>{sourceLabel}</Stamp>
+          {item.topicLabel && (
+            <Stamp tone="accent-soft">{t('speakDrillCard.topicBadge', { topic: item.topicLabel })}</Stamp>
+          )}
           {retry && <Stamp tone="accent-soft">{t('speakDrillCard.retry')}</Stamp>}
         </div>
         {sourceMissing && (

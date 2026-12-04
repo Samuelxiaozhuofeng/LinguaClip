@@ -227,7 +227,7 @@ pub(crate) fn validate_rel_path(rel_path: &str) -> Result<(), String> {
     Some(("caches", rest)) => rest
       .strip_suffix(".json.gz")
       .and_then(|s| s.split_once('.'))
-      .is_some_and(|(id, kind)| valid_id(id) && valid_kind(kind) && kind != "words"),
+      .is_some_and(|(id, kind)| valid_id(id) && valid_kind(kind) && kind != "words" && kind != "topics"),
     Some(("clip-packs", rest)) => rest.strip_suffix(".zip").is_some_and(|name| {
       !name.is_empty()
         && name.len() <= 196

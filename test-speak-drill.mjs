@@ -94,6 +94,9 @@ await build({
       export * from './utils/speakDrill/store';
       export * from './utils/speakDrill/picker';
       export * from './utils/speakDrill/scenes';
+      export * from './utils/speakDrill/topics';
+      export * from './utils/speakDrill/episodePick';
+      export { AiError } from './utils/aiClient';
       export * as Backup from './utils/backup';
       export * as Review from './utils/review';
       export * as Ledger from './utils/growthLedger';
@@ -570,6 +573,355 @@ function makeRec(id, lines, over = {}) {
 // 9. Backup recognizes speaking_* meta
 {
   assert.equal(M.Backup.isEmpty({ videos: [], cards: [], reviewMeta: [{ id: 'speaking_sched', entries: {} }] }), false);
+}
+
+// 10. Short episode threshold & 3-segment time split (no-AI mode)
+{
+  assert.equal(M.isShortEpisode(0), true);
+  assert.equal(M.isShortEpisode(24), true);
+  assert.equal(M.isShortEpisode(25), false);
+  assert.equal(M.isShortEpisode(80), false);
+
+  // 30 lines spanning 0..300s (each 10s): 0-99s -> seg 0 (10), 100-199s -> seg 1 (10), 200-299s -> seg 2 (10)
+  const lines = Array.from({ length: 30 }, (_, i) => ({
+    id: i + 1,
+    startTime: i * 10,
+    endTime: i * 10 + 9,
+    text: `Could you help me check sentence number ${i + 1} today?`,
+  }));
+  const eligible = lines.map((_, i) => i).filter(i => i % 2 === 0); // 15 eligible lines: 5 per segment
+  const segs = M.computeTimeSegments(lines, eligible);
+  assert.equal(segs.length, 3);
+  assert.deepEqual(segs.map(s => s.index), [0, 1, 2]);
+  assert.deepEqual(segs.map(s => s.eligibleCount), [5, 5, 5]);
+  assert.ok(segs[0].startSec === 0 && segs[0].endSec <= segs[1].startSec + 1 && segs[2].endSec >= 298);
+}
+
+// 11. Topic AI response validation (bad JSON, out-of-range, filtered lines, <2 lines dropped, max 5, all empty = throw)
+{
+  const lines = Array.from({ length: 20 }, (_, i) => ({
+    id: i + 1,
+    startTime: i * 5 + 1,
+    endTime: i * 5 + 4,
+    text: `Could you please help me check item ${i + 1} today?`,
+  }));
+  // Lines 0, 1 are filtered out (not in eligibleSet)
+  const eligibleSet = new Set(Array.from({ length: 18 }, (_, i) => i + 2));
+
+  assert.throws(() => M.parseTopicsResponse('not json at all', lines, eligibleSet), 'bad JSON throws');
+  assert.throws(() => M.parseTopicsResponse('{"summary":"ok","topics":"bad"}', lines, eligibleSet), 'bad shape throws');
+  assert.throws(
+    () => M.parseTopicsResponse(JSON.stringify({
+      summary: '一集关于做饭的视频。',
+      topics: [
+        { title: '全越界', desc: '无效', lines: [-1, 99, 0, 1] },
+        { title: '只剩一句', desc: '不够两句', lines: [2, 2, 999, 1.5] },
+      ],
+    }), lines, eligibleSet),
+    'all topics dropped -> throws as failure',
+  );
+
+  // 6 valid topics -> capped at 5; bad/filtered/duplicate lines dropped; <2-line topic dropped; zh collected
+  const validJson = JSON.stringify({
+    summary: '主厨带着团队准备晚宴。',
+    topics: [
+      { title: '太短丢弃', desc: '只有1句有效', lines: [0, 2, 2, 99], zh: { '2': '会被丢弃的话题' } },
+      { title: '话题一', desc: '说明一', lines: [-1, 1, 2, 4, 4, 25], zh: { '2': '第二句中文', '4': '第四句中文', '1': '被过滤不采用' } },
+      { title: '话题二', desc: '说明二', lines: [6, 8], zh: { '6': '第六句中文', '8': '第八句中文' } },
+      { title: '话题三', desc: '说明三', lines: [10, 12], zh: { '10': '第十句中文', '12': '第十二句中文' } },
+      { title: '话题四', desc: '说明四', lines: [14, 16], zh: { '14': '第十四句', '16': '第十六句' } },
+      { title: '话题五', desc: '说明五', lines: [17, 18], zh: { '17': '第十七句', '18': '第十八句' } },
+      { title: '话题六超出', desc: '应截断', lines: [18, 19], zh: { '18': '不进', '19': '不进' } },
+    ],
+  });
+  const parsed = M.parseTopicsResponse(validJson, lines, eligibleSet);
+  assert.equal(parsed.summary, '主厨带着团队准备晚宴。');
+  assert.equal(parsed.topics.length, 5, 'capped at max 5 topics');
+  assert.deepEqual(parsed.topics.map(t => t.title), ['话题一', '话题二', '话题三', '话题四', '话题五']);
+  assert.deepEqual(parsed.topics[0].lines.map(l => l.line), [2, 4], 'filtered, out-of-range, and duplicate lines removed');
+  assert.equal(parsed.zhByLine[2], '第二句中文');
+  assert.equal(parsed.zhByLine[1], undefined, 'filtered line zh is not adopted');
+  assert.equal(parsed.zhByLine[19], undefined, '6th topic zh ignored');
+
+  // Missing zh on lines with no local trans -> dropped; topic with <2 remaining dropped; existingTrans keeps line
+  const partialZhJson = JSON.stringify({
+    summary: '部分行缺少译文。',
+    topics: [
+      { title: '全缺译文', desc: '应丢弃', lines: [2, 4, 6], zh: { '2': '只给了一句' } },
+      { title: '靠本地译文补齐', desc: '应保留', lines: [8, 10, 12], zh: { '10': 'AI给的第十句' } },
+    ],
+  });
+  const localTrans = lines.map((_, i) => (i === 8 ? '本地已有第八句' : null));
+  const parsedPartial = M.parseTopicsResponse(partialZhJson, lines, eligibleSet, localTrans);
+  assert.equal(parsedPartial.topics.length, 1, 'topic with <2 translated lines is dropped');
+  assert.equal(parsedPartial.topics[0].title, '靠本地译文补齐');
+  assert.deepEqual(parsedPartial.topics[0].lines.map(l => l.line), [8, 10], 'line 12 with neither local trans nor AI zh is stripped');
+
+  // All topics missing zh and no local trans -> throws TopicsParseError
+  assert.throws(
+    () => M.parseTopicsResponse(JSON.stringify({
+      summary: '没给译文。',
+      topics: [{ title: '无译文话题', desc: '缺zh', lines: [2, 4, 6] }],
+    }), lines, eligibleSet, null),
+    err => err instanceof M.TopicsParseError,
+    'all topics without zh/local trans throws TopicsParseError',
+  );
+}
+
+// 12. Topics cache: srt hash mismatch / lang mismatch / corrupt / timestamp drift returns null; valid returns cache
+{
+  const lines = Array.from({ length: 6 }, (_, i) => ({
+    id: i + 1,
+    startTime: i * 5 + 1,
+    endTime: i * 5 + 4,
+    text: `Can we talk about topic line ${i + 1} right now?`,
+  }));
+  const srt = M.srtHashOf(lines);
+  const goodCache = JSON.stringify({
+    v: 1,
+    srt,
+    lang: 'zh',
+    summary: '摘要',
+    topics: [{ title: '点咖啡', desc: '怎么点单', lines: [{ line: 0, start: 1 }, { line: 2, start: 11 }] }],
+  });
+  const hit = M.parseTopicsCache(goodCache, lines, undefined, 'zh');
+  assert.ok(hit && hit.topics.length === 1 && hit.topics[0].lines.length === 2);
+  assert.equal(M.parseTopicsCache(goodCache, lines, undefined, 'en'), null, 'lang mismatch treated as cache miss');
+
+  // Hash mismatch when subtitle changed
+  const changedLines = lines.map((l, i) => (i === 0 ? { ...l, text: 'Something completely different here today.' } : l));
+  assert.equal(M.parseTopicsCache(goodCache, changedLines), null, 'srt hash mismatch treated as cache miss');
+  assert.equal(M.parseTopicsCache('{broken', lines), null, 'corrupt JSON treated as cache miss');
+
+  // Hydrate samples: prefer existing trans.json over AI fallback
+  const hydrated = M.hydrateTopicsWithSamples(hit, ['现有译文0', null, null], { 0: 'AI译文0', 2: 'AI译文2' });
+  assert.deepEqual(hydrated.topics[0].samples, ['现有译文0', 'AI译文2']);
+}
+
+// 13. pickTopicLines: round-robin across topics, non-adjacent, top-up from episode rest, size cap
+{
+  const allEligible = Array.from({ length: 16 }, (_, i) => ({
+    lineIndex: i,
+    text: `Could you check distinct sentence number ${i + 1} please?`,
+    tier: 3,
+    score: 40 - i,
+    reason: 'recent',
+    hasZh: true,
+  }));
+  const res = M.pickTopicLines({
+    topics: [
+      { title: '话题A', lineIndices: [0, 1, 4, 8] }, // 1 is adjacent to 0 -> must be skipped
+      { title: '话题B', lineIndices: [2, 6] },
+    ],
+    allEligible,
+    size: 6,
+    hasAi: true,
+  });
+  assert.equal(res.picked.length, 6, 'capped & topped up to requested size 6');
+  // Round-robin: A(0), B(2), A(4), B(6), A(8), then top-up from rest of episode (no topicLabel)
+  assert.deepEqual(res.picked.slice(0, 5), [
+    { lineIndex: 0, topicLabel: '话题A' },
+    { lineIndex: 2, topicLabel: '话题B' },
+    { lineIndex: 4, topicLabel: '话题A' },
+    { lineIndex: 6, topicLabel: '话题B' },
+    { lineIndex: 8, topicLabel: '话题A' },
+  ]);
+  assert.equal(res.picked[5].topicLabel, undefined, '6th line topped up from episode rest without topicLabel');
+  const sortedIdx = res.picked.map(p => p.lineIndex).sort((a, b) => a - b);
+  for (let k = 1; k < sortedIdx.length; k++) {
+    assert.ok(sortedIdx[k] - sortedIdx[k - 1] > 1, 'all picked lines non-adjacent');
+  }
+
+  // Size limit strictly enforced when topics have more lines than size
+  const capped = M.pickTopicLines({
+    topics: [
+      { title: 'A', lineIndices: [0, 4, 8, 12] },
+      { title: 'B', lineIndices: [2, 6, 10, 14] },
+    ],
+    allEligible,
+    size: 5,
+    hasAi: true,
+  });
+  assert.equal(capped.picked.length, 5);
+  assert.deepEqual(capped.picked.map(p => p.topicLabel), ['A', 'B', 'A', 'B', 'A']);
+}
+
+// 14. End-to-end episodePick API: analyzeEpisodeTopics (retry + cache + non-overwriting trans merge), buildTopicRound, buildSegmentRound, searchEpisodeCustom
+{
+  resetEnv();
+  const linesA = Array.from({ length: 30 }, (_, i) =>
+    i % 3 === 0
+      ? `Could you pass me pan number ${i + 1} right now?`
+      : i % 3 === 1
+        ? `Let us taste sauce number ${i + 1} and add lemon.`
+        : `We need to talk with supplier number ${i + 1} soon.`,
+  );
+  const linesB = Array.from({ length: 10 }, (_, i) => `Could you pass me another pan ${i + 1} in the other show?`);
+  const recA = makeRec('epA', linesA, { displayName: 'Chef Show', totalPracticeTime: 200, lastPracticed: NOW - DAY });
+  const recB = makeRec('epB', linesB, { displayName: 'Other Show', totalPracticeTime: 10, lastPracticed: NOW - 3 * DAY });
+  const topicsStore = new Map();
+  const transStore = new Map([['epA', linesA.map((_, i) => (i === 0 ? '已有译文第0句' : null))]]);
+  let chatCalls = 0;
+
+  const api = M.createSpeakDrillApi({
+    now: () => NOW, uiLang: 'zh', hasAi: () => true, overCap: () => false,
+    listVideos: async () => [recA, recB],
+    getVideo: async id => (id === 'epA' ? recA : id === 'epB' ? recB : null),
+    getCards: async () => [], readSched: async () => ({}), readExcluded: async () => ({}),
+    readLevels: async () => null, readPhrases: async () => [], readKeywordsSummary: async () => '',
+    readTrans: async id => transStore.get(id) ?? null,
+    mergeTrans: async (id, texts, _to, patch) => {
+      const cur = transStore.get(id) ?? texts.map(() => null);
+      const next = cur.map((v, idx) => (v ?? (typeof patch[idx] === 'string' ? patch[idx] : null)));
+      transStore.set(id, next);
+      return next;
+    },
+    readTopicsRaw: async id => topicsStore.get(id) ?? null,
+    writeTopicsRaw: async (id, text) => { topicsStore.set(id, text); },
+    getWatchPos: () => 50, getReadPos: () => 0, getCustomPos: () => 0, getLooked: () => [],
+    runChat: async opts => {
+      chatCalls++;
+      const body = opts.messages[0].content;
+      if (body.includes('整理这集里能练的')) {
+        if (chatCalls === 1) return { content: 'broken json', usage: { input: 20, output: 5, est: false } };
+        return {
+          content: JSON.stringify({
+            summary: '主厨团队备餐与试味。',
+            topics: [
+              { title: '厨房指挥', desc: '递东西催进度', lines: [0, 6, 12], zh: { '0': 'AI不该覆盖第0句', '6': '把锅递给我7', '12': '把锅递给我13' } },
+              { title: '调酱试味', desc: '品尝与调味', lines: [2, 8, 14], zh: { '2': '尝尝酱汁3', '8': '尝尝酱汁9', '14': '尝尝酱汁15' } },
+            ],
+          }),
+          usage: { input: 80, output: 60, est: false },
+        };
+      }
+      if (body.includes('目标语言代码')) {
+        return { content: '{"target":["supplier","talk"],"zh":["供应商"]}', usage: { input: 30, output: 20, est: false } };
+      }
+      return { content: '{"indices":[0,1,2]}', usage: { input: 30, output: 10, est: false } };
+    },
+  });
+
+  const epList = await api.listDrillEpisodes('en');
+  assert.equal(epList.length, 2);
+  assert.equal(epList[0].id, 'epA');
+  assert.equal(epList[0].studied, true);
+
+  const infoBefore = await api.getEpisodePickInfo('epA');
+  assert.ok(infoBefore && !infoBefore.isShort && infoBefore.cachedTopics === null);
+  assert.equal(chatCalls, 0, 'opening episode page never calls AI');
+
+  const shortInfo = await api.getEpisodePickInfo('epB');
+  assert.ok(shortInfo && shortInfo.isShort === true);
+
+  // First analyze: retries bad JSON once, succeeds on 2nd call, merges zh only on null lines
+  const analyzed = await api.analyzeEpisodeTopics('epA');
+  assert.equal(chatCalls, 2, 'retried bad JSON once');
+  assert.equal(analyzed.topics.length, 2);
+  assert.deepEqual(analyzed.topics[0].samples, ['已有译文第0句', '把锅递给我7'], 'existing trans preserved over AI zh');
+  assert.equal(transStore.get('epA')[0], '已有译文第0句', 'mergeTrans never overwrites existing line');
+  assert.equal(transStore.get('epA')[6], '把锅递给我7', 'mergeTrans filled previously null line');
+
+  // Re-opening episode returns cached topics instantly with zero extra AI calls
+  const callsAfterAnalyze = chatCalls;
+  const infoAfter = await api.getEpisodePickInfo('epA');
+  assert.ok(infoAfter?.cachedTopics && infoAfter.cachedTopics.topics.length === 2);
+  const analyzedAgain = await api.analyzeEpisodeTopics('epA');
+  assert.equal(chatCalls, callsAfterAnalyze, 'cached topics do not call AI again');
+  assert.equal(analyzedAgain.summary, '主厨团队备餐与试味。');
+
+  // Topic round: all topic lines have zh already + topicLabel set + topped up to 5
+  const topicPlan = await api.buildTopicRound('epA', {
+    topics: analyzed.topics.map(t => ({ title: t.title, lineIndices: t.lines.map(l => l.line) })),
+    size: 5,
+  });
+  assert.equal(topicPlan.items.length, 5);
+  assert.equal(topicPlan.items.filter(i => i.topicLabel).length, 5);
+  assert.equal(topicPlan.missingZh, 0, 'all topic lines already have zh from analyze');
+
+  // Custom search scoped strictly to epA
+  const customHits = await api.searchEpisodeCustom('epA', '和供应商沟通');
+  assert.ok(customHits.length > 0);
+  assert.ok(customHits.every(it => it.videoId === 'epA' && it.topicLabel === '和供应商沟通'));
+
+  // Segment round (only segment 2 = ending)
+  const segPlan = await api.buildSegmentRound('epA', [2], 5);
+  assert.ok(segPlan.items.length >= 4 && segPlan.items.length <= 5, 'picks maximal non-adjacent lines in segment 2');
+  assert.ok(segPlan.items.every(it => it.lineIndex >= 20), 'segment 2 only picks lines from final third');
+}
+
+// 15. analyzeEpisodeTopics outer retry policy (only parse error & empty retry once; timeout/network fail immediately) & cache lang isolation
+{
+  resetEnv();
+  const jaLines = Array.from({ length: 28 }, (_, i) => `すみません、おすすめの料理を教えてもらえますか、その${i + 1}番です。`);
+  const recJa = makeRec('epJa', jaLines, { displayName: 'Tokyo Food', lang: 'ja', totalPracticeTime: 100 });
+  const topicsStore = new Map();
+
+  const makeRetryApi = (runChat, uiLang = 'zh') => M.createSpeakDrillApi({
+    now: () => NOW, uiLang, hasAi: () => true, overCap: () => false,
+    listVideos: async () => [recJa],
+    getVideo: async id => (id === 'epJa' ? recJa : null),
+    getCards: async () => [], readSched: async () => ({}), readExcluded: async () => ({}),
+    readLevels: async () => null, readPhrases: async () => [], readTrans: async () => null,
+    readTopicsRaw: async id => topicsStore.get(id) ?? null,
+    writeTopicsRaw: async (id, text) => { topicsStore.set(id, text); },
+    mergeTrans: async () => jaLines.map(() => null),
+    runChat,
+  });
+
+  // timeout -> NO outer retry (called once)
+  let timeoutCalls = 0;
+  const timeoutApi = makeRetryApi(async () => {
+    timeoutCalls++;
+    throw new M.AiError('timeout', 'timed out');
+  });
+  await assert.rejects(() => timeoutApi.analyzeEpisodeTopics('epJa'), err => err instanceof M.AiError && err.code === 'timeout');
+  assert.equal(timeoutCalls, 1, 'timeout does not trigger outer retry');
+
+  // network -> NO outer retry (called once)
+  let netCalls = 0;
+  const netApi = makeRetryApi(async () => {
+    netCalls++;
+    throw new M.AiError('network', 'offline');
+  });
+  await assert.rejects(() => netApi.analyzeEpisodeTopics('epJa'), err => err instanceof M.AiError && err.code === 'network');
+  assert.equal(netCalls, 1, 'network error does not trigger outer retry');
+
+  // empty -> retries ONCE and succeeds on 2nd call
+  let emptyCalls = 0;
+  const emptyApi = makeRetryApi(async () => {
+    emptyCalls++;
+    if (emptyCalls === 1) throw new M.AiError('empty', 'empty body');
+    return {
+      content: JSON.stringify({
+        summary: '东京美食探店。',
+        topics: [{ title: '点菜提问', desc: '问招牌菜', lines: [0, 4, 8], zh: { '0': '译0', '4': '译4', '8': '译8' } }],
+      }),
+      usage: { input: 40, output: 30, est: false },
+    };
+  }, 'zh');
+  const zhRes = await emptyApi.analyzeEpisodeTopics('epJa');
+  assert.equal(emptyCalls, 2, 'empty error triggers 1 outer retry');
+  assert.equal(zhRes.lang, 'zh');
+
+  // Switching UI lang to 'en' treats 'zh' cache as miss and allows re-analysis
+  let enCalls = 0;
+  const enApi = makeRetryApi(async () => {
+    enCalls++;
+    return {
+      content: JSON.stringify({
+        summary: 'Exploring Tokyo food spots.',
+        topics: [{ title: 'Ordering food', desc: 'Ask for recommendations', lines: [0, 4, 8], zh: { '0': 'Tr0', '4': 'Tr4', '8': 'Tr8' } }],
+      }),
+      usage: { input: 40, output: 30, est: false },
+    };
+  }, 'en');
+  const enInfo = await enApi.getEpisodePickInfo('epJa');
+  assert.equal(enInfo?.cachedTopics, null, 'zh cache ignored when uiLang is en');
+  const enRes = await enApi.analyzeEpisodeTopics('epJa');
+  assert.equal(enCalls, 1, 're-analyzes in en when cached lang was zh');
+  assert.equal(enRes.lang, 'en');
+  assert.equal(enRes.topics[0].title, 'Ordering food');
 }
 
 console.log('test-speak-drill: all passed');

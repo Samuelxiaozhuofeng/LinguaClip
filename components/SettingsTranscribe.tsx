@@ -3,25 +3,24 @@ import { ExternalLink, FolderOpen } from 'lucide-react';
 import { isBadKey } from '../utils/aiConfig';
 import { listGpus, openExternal, revealInFolder, transcribeLocation } from '../utils/desktop';
 import {
-  CLOUD,
-  LocalModel,
-  TranscribeConfig,
-  TranscribeMode,
-  getTranscribeConfig,
-  saveTranscribeConfig,
+  CLOUD, LocalModel, TranscribeConfig, TranscribeMode, getTranscribeConfig, saveTranscribeConfig,
 } from '../utils/transcribeConfig';
 import { useT } from '../utils/i18n';
 import { IS_WINDOWS } from '../utils/platform';
-import { Btn, Field, Group, Seg, inputCls } from './ui';
+import { Btn, Field, Seg, inputCls } from './ui';
 import ConvertToolRow from './ConvertToolRow';
-import SettingsYouTube from './SettingsYouTube';
+import { YouTubeQualityRow, YouTubeToolRow } from './SettingsYouTube';
 import SettingsFold from './SettingsFold';
+import { highlightCls, SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
 
-// Settings → Import & transcribe: this machine (standard / light model, graphics card
-// on Windows, where its parts live) or a cloud service (link to get a key, the key itself),
-// splitting over-long lines of subtitles the user brings, the video converter; `children` is
-// what the AI does with the transcript.
-const SettingsTranscribe: React.FC<{ onSaved: () => void; children: React.ReactNode }> = ({ onSaved, children }) => {
+// Settings → Import & transcribe (docs/settings.md, docs/import.md):
+// Speech transcription card on top; split-long, GPU, YouTube quality, and all local paths/tools inside one fold.
+const SettingsTranscribe: React.FC<{
+  onSaved: () => void;
+  compOpen: boolean;
+  onCompOpenChange: (open: boolean) => void;
+  highlightId: string | null;
+}> = ({ onSaved, compOpen, onCompOpenChange, highlightId }) => {
   const t = useT();
   const [config, setConfig] = useState<TranscribeConfig>(getTranscribeConfig);
   const [location, setLocation] = useState<{ dir: string; model: string | null } | null>(null);
@@ -57,24 +56,40 @@ const SettingsTranscribe: React.FC<{ onSaved: () => void; children: React.ReactN
   }, [showGpus]);
 
   return (
-    <div className="space-y-10">
-      <Group title={t('settings.group.transcribe')}>
-        <Field label={t('transcribe.mode')} hint={t(config.mode === 'cloud' ? 'transcribe.cloudHint' : config.mode === 'bailian' ? 'transcribe.bailianHint' : 'transcribe.localHint')}>
-          <Seg<TranscribeMode>
-            value={config.mode}
-            onChange={mode => update({ mode })}
-            options={[
-              { value: 'local', label: t('transcribe.local') },
-              { value: 'cloud', label: t('transcribe.cloud') },
-              { value: 'bailian', label: t('transcribe.bailian') },
-            ]}
-          />
-        </Field>
+    <div className="space-y-4">
+      <SettingsPageHeader title={t('settings.page.import')} desc={t('settings.page.importDesc')} />
 
-        {config.mode === 'local' && (
-          <>
-            <Field label={t('transcribe.model')} hint={t('transcribe.modelHint')}>
+      <SettingsCard title={t('settings.card.speechTranscribe')}>
+        <div className="divide-y divide-line">
+          <SettingControlRow
+            id="s-transcribe-mode"
+            label={t('transcribe.mode')}
+            hint={t(config.mode === 'cloud' ? 'transcribe.cloudHint' : config.mode === 'bailian' ? 'transcribe.bailianHint' : 'transcribe.localHint')}
+            highlighted={highlightId === 's-transcribe-mode'}
+          >
+            <Seg<TranscribeMode>
+              size="sm"
+              value={config.mode}
+              onChange={mode => update({ mode })}
+              options={[
+                { value: 'local', label: t('transcribe.local') },
+                { value: 'cloud', label: t('transcribe.cloud') },
+                { value: 'bailian', label: t('transcribe.bailian') },
+              ]}
+            />
+          </SettingControlRow>
+
+          {config.mode === 'local' && (
+            <SettingControlRow
+              id="s-transcribe-model"
+              label={t('transcribe.model')}
+              hint={t('transcribe.modelHint')}
+              highlighted={highlightId === 's-transcribe-model'}
+              stacked
+            >
               <Seg<LocalModel>
+                size="sm"
+                className="flex-wrap"
                 value={config.localModel}
                 onChange={localModel => update({ localModel })}
                 options={[
@@ -82,94 +97,103 @@ const SettingsTranscribe: React.FC<{ onSaved: () => void; children: React.ReactN
                   { value: 'light', label: t('transcribe.light') },
                 ]}
               />
-            </Field>
+            </SettingControlRow>
+          )}
 
-            {(IS_WINDOWS || location) && (
-              <SettingsFold title={t('settings.advanced')}>
-                <div className="space-y-6">
-                  {IS_WINDOWS && (
-                    <Field label={t('transcribe.gpu')} hint={t('transcribe.gpuHint')}>
-                      <label className="flex items-center gap-2 text-sm cursor-pointer">
-                        <input type="checkbox" checked={config.gpu} onChange={e => update({ gpu: e.target.checked })} className="w-4 h-4 accent-accent" />
-                        {t('transcribe.gpuLabel')}
-                      </label>
-                    </Field>
-                  )}
-
-                  {showGpus && (
-                    <Field label={t('transcribe.gpuWhich')}>
-                      {/* A saved card that is not there now runs as automatic (gpus.rs), so it shows as that. */}
-                      <select
-                        value={gpus.some(g => g.name === config.gpuName) ? config.gpuName : ''}
-                        onChange={e => update({ gpuName: e.target.value })}
-                        className={inputCls}
-                      >
-                        <option value="">{t('transcribe.gpuAuto')}</option>
-                        {gpus.map((g, i) => (
-                          <option key={i} value={g.name}>
-                            {g.name}{t(g.discrete ? 'transcribe.gpuDiscrete' : 'transcribe.gpuIntegrated')}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                  )}
-
-                  {location && (
-                    <Field
-                      label={t('transcribe.location')}
-                      right={location.model && (
-                        <Btn type="button" size="sm" flat onClick={() => revealInFolder(location.model!).catch(err => console.error(err))}>
-                          <FolderOpen size={14} /> {t('transcribe.reveal')}
-                        </Btn>
-                      )}
-                      hint={location.model ? undefined : t('transcribe.notDownloaded')}
-                    >
-                      <p className="text-xs font-mono text-mute break-all">{location.model ?? location.dir}</p>
-                    </Field>
-                  )}
-                </div>
-              </SettingsFold>
-            )}
-          </>
-        )}
-
-        {cloud && (
-          <Field
-            key={config.mode}
-            label={t('transcribe.cloudKey', { name: t(cloud.name) })}
-            right={
-              <Btn type="button" size="sm" flat onClick={() => openExternal(cloud.keysUrl).catch(err => console.error(err))}>
-                <ExternalLink size={14} /> {t(config.mode === 'cloud' ? 'transcribe.getKey' : 'transcribe.getBailianKey')}
-              </Btn>
-            }
-            hint={badKey ? <span className="text-ink">{t('settingsAI.apiKeyBad')}</span> : t(config.mode === 'cloud' ? 'transcribe.groqKeyHint' : 'transcribe.bailianKeyHint')}
-          >
-            <input
-              type="password"
-              value={key}
-              onChange={e => update({ [cloud.keyField]: e.target.value })}
-              className={`${inputCls} font-mono`}
-              placeholder={cloud.placeholder}
-            />
-          </Field>
-        )}
-
-        <div>
-          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-            <input type="checkbox" checked={config.splitLong} onChange={e => update({ splitLong: e.target.checked })} className="w-4 h-4 accent-accent" />
-            {t('transcribe.splitLong')}
-          </label>
-          <span className="block mt-1.5 text-xs text-mute leading-relaxed">{t('transcribe.splitLongHint')}</span>
+          {cloud && (
+            <div id="s-transcribe-key" className="py-3 last:pb-1 scroll-mt-10">
+              <Field
+                key={config.mode}
+                label={t('transcribe.cloudKey', { name: t(cloud.name) })}
+                right={
+                  <Btn type="button" size="sm" flat onClick={() => openExternal(cloud.keysUrl).catch(err => console.error(err))}>
+                    <ExternalLink size={14} /> {t(config.mode === 'cloud' ? 'transcribe.getKey' : 'transcribe.getBailianKey')}
+                  </Btn>
+                }
+                hint={badKey ? <span className="text-accent">{t('settingsAI.apiKeyBad')}</span> : t(config.mode === 'cloud' ? 'transcribe.groqKeyHint' : 'transcribe.bailianKeyHint')}
+              >
+                <input
+                  type="password"
+                  value={key}
+                  onChange={e => update({ [cloud.keyField]: e.target.value })}
+                  className={`${inputCls} font-mono`}
+                  placeholder={cloud.placeholder}
+                />
+              </Field>
+            </div>
+          )}
         </div>
-      </Group>
+      </SettingsCard>
 
-      <Group title={t('settings.group.videoFormat')}>
-        <ConvertToolRow />
-      </Group>
+      <SettingsFold
+        id="fold-import-comp"
+        title={t('settings.fold.importComp')}
+        summary={t('settings.fold.importCompSum')}
+        open={compOpen}
+        onOpenChange={onCompOpenChange}
+      >
+        <div className="divide-y divide-line">
+          <SettingSwitchRow
+            id="s-split-long"
+            label={t('transcribe.splitLong')}
+            hint={t('transcribe.splitLongHint')}
+            checked={config.splitLong}
+            highlighted={highlightId === 's-split-long'}
+            onChange={v => update({ splitLong: v })}
+          />
 
-      <SettingsYouTube />
+          {IS_WINDOWS && config.mode === 'local' && (
+            <div id="s-transcribe-gpu" className={`py-3 space-y-4 scroll-mt-10 ${highlightCls(highlightId === 's-transcribe-gpu')}`}>
+              <SettingSwitchRow
+                label={t('transcribe.gpu')}
+                hint={t('transcribe.gpuHint')}
+                checked={config.gpu}
+                onChange={v => update({ gpu: v })}
+              />
+              {showGpus && (
+                <Field label={t('transcribe.gpuWhich')}>
+                  <select
+                    value={gpus.some(g => g.name === config.gpuName) ? config.gpuName : ''}
+                    onChange={e => update({ gpuName: e.target.value })}
+                    className={inputCls}
+                  >
+                    <option value="">{t('transcribe.gpuAuto')}</option>
+                    {gpus.map((g, i) => (
+                      <option key={i} value={g.name}>
+                        {g.name}{t(g.discrete ? 'transcribe.gpuDiscrete' : 'transcribe.gpuIntegrated')}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </div>
+          )}
 
-      {children}
+          {config.mode === 'local' && location && (
+            <div id="s-transcribe-loc" className="py-3 scroll-mt-10">
+              <Field
+                label={t('transcribe.location')}
+                right={location.model && (
+                  <Btn type="button" size="sm" flat onClick={() => revealInFolder(location.model!).catch(err => console.error(err))}>
+                    <FolderOpen size={14} /> {t('transcribe.reveal')}
+                  </Btn>
+                )}
+                hint={location.model ? undefined : t('transcribe.notDownloaded')}
+              >
+                <p className="text-xs font-mono text-mute break-all">{location.model ?? location.dir}</p>
+              </Field>
+            </div>
+          )}
+
+          <YouTubeQualityRow onSaved={onSaved} highlighted={highlightId === 's-yt-quality'} />
+
+          <div id="s-convert-tool" className={`py-3 scroll-mt-10 ${highlightCls(highlightId === 's-convert-tool')}`}>
+            <ConvertToolRow />
+          </div>
+
+          <YouTubeToolRow highlighted={highlightId === 's-yt-tool'} />
+        </div>
+      </SettingsFold>
     </div>
   );
 };

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { AppState, PracticeMode, VideoRecord, LearningMode, BlurPlaybackMode } from './types';
 import ReviewPage from './components/ReviewPage';
 import Settings from './components/Settings';
+import type { SettingsPageId } from './components/settingsIndex';
 import Home from './components/Home';
 import Shell from './components/Shell';
 import Studio from './components/Studio';
@@ -74,6 +75,7 @@ export default function App() {
   // video's lines with the other's custom session.
   const launchRef = useRef(0);
   const [appState, setAppState] = useState<AppState>(AppState.UPLOAD);
+  const [settingsPage, setSettingsPage] = useState<SettingsPageId | undefined>(undefined);
   const goHome = () => { ++launchRef.current; setAppState(AppState.UPLOAD); };
   const [homeEmpty, setHomeEmpty] = useState(false); // library is empty: the top bar drops its add menu
   const [addAsked, setAddAsked] = useState(false); // top bar "+ Add → local file": Home opens AddVideo
@@ -308,11 +310,11 @@ export default function App() {
         if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });
       }} />
   ) : appState !== AppState.PRACTICE ? (
-    <Shell active={appState} onNav={setAppState} hideAdd={isLearn && homeEmpty}
+    <Shell active={appState} onNav={s => { setSettingsPage(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
       onAddPodcast={PodcastPicker ? () => { setAppState(AppState.UPLOAD); setPodcastAsked(true); } : undefined}>
-      {appState === AppState.SETTINGS ? <Settings /> :
-       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => setAppState(AppState.SETTINGS)} /> :
+      {appState === AppState.SETTINGS ? <Settings initialPage={settingsPage} /> :
+       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => { setSettingsPage('ai'); setAppState(AppState.SETTINGS); }} /> :
        <Home onResume={handleResume} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
          podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}

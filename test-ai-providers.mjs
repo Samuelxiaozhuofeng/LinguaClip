@@ -201,7 +201,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
   await build({
     stdin: {
       contents: `
-        export { default as SettingsAI, AiAfterImport } from './components/SettingsAI.tsx';
+        export { default as SettingsAI } from './components/SettingsAI.tsx';
         export { AiSection } from './mobile/settings/AiSection.tsx';
         export { getAIConfig, modelFor } from './utils/aiConfig.ts';
         export { t } from './utils/i18n.ts';
@@ -242,7 +242,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
         }));
         b.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'lucide', namespace: 'lucide-shim' }));
         b.onLoad({ filter: /.*/, namespace: 'lucide-shim' }, () => ({
-          contents: `export const ExternalLink = () => null; export const ChevronDown = () => null; export const ChevronRight = () => null;`,
+          contents: `export const ExternalLink = () => null; export const ChevronDown = () => null; export const ChevronRight = () => null; export const CheckCircle2 = () => null;`,
         }));
         b.onResolve({ filter: /^@tauri-apps\// }, a => ({ path: a.path, namespace: 'tauri-stub' }));
         b.onLoad({ filter: /.*/, namespace: 'tauri-stub' }, () => ({
@@ -278,16 +278,17 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     return next;
   };
 
-  // (a) AiAfterImport: changing line-splitting model migrates legacy segmentModel into empty tiers.tutor & tiers.batch.
+  // (a) SettingsAI (advanced fold): changing line-splitting model migrates legacy segmentModel into empty tiers.tutor & tiers.batch.
   setCfg({ baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-o', model: 'gpt-4o', segmentModel: 'gpt-4o-mini' });
-  const importTree = renderTree(UI.AiAfterImport({
-    aiReady: true, goAI: () => {}, cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini'],
-    config: UI.getAIConfig(), onPatch: applyPatch,
+  const segTree = renderTree(UI.SettingsAI({
+    config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
+    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini'], advancedOpen: true,
   }));
-  const [segSelect] = findAll(importTree, n => n.type === 'select');
-  assert.equal(segSelect.props.value, 'gpt-4o-mini', 'AiAfterImport surfaces legacy segmentModel');
+  // Order in SettingsAI when advanced fold is open: [0]=tiers.fast, [1]=tiers.tutor, [2]=tiers.batch, [3]=segmentModel
+  const segSelect = findAll(segTree, n => n.type === 'select')[3];
+  assert.equal(segSelect.props.value, 'gpt-4o-mini', 'SettingsAI segmentModel picker surfaces legacy segmentModel');
   segSelect.props.onChange({ target: { value: 'gpt-4.1-mini' } });
-  assert.equal(UI.getAIConfig().segmentModel, '', 'changing AiAfterImport line-splitting model clears legacy segmentModel');
+  assert.equal(UI.getAIConfig().segmentModel, '', 'changing line-splitting model clears legacy segmentModel');
   assert.equal(UI.modelFor('segment'), 'gpt-4.1-mini', 'segment uses newly selected model');
   assert.equal(UI.modelFor('breakdown'), 'gpt-4o-mini', 'breakdown keeps legacy segmentModel via migrated tiers.tutor');
   assert.equal(UI.modelFor('translate'), 'gpt-4o-mini', 'translate keeps legacy segmentModel via migrated tiers.batch');
@@ -298,10 +299,10 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
   setCfg({ baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-o', model: 'gpt-4o', segmentModel: 'gpt-4o-mini' });
   const aiTree = renderTree(UI.SettingsAI({
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
-    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini', 'o3-mini'], goLookup: () => {}, goImport: () => {},
+    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini', 'o3-mini'], advancedOpen: true,
   }));
   const selects = findAll(aiTree, n => n.type === 'select');
-  // Order in SettingsAI Connect group: [0]=tiers.fast, [1]=tiers.tutor, [2]=tiers.batch
+  // Order in SettingsAI (with advanced fold open): [0]=tiers.fast, [1]=tiers.tutor, [2]=tiers.batch
   assert.equal(selects[0].props.value, 'gpt-4o');
   assert.equal(selects[2].props.value, 'gpt-4o-mini', 'tiers.batch picker surfaces legacy segmentModel to match modelFor');
   selects[2].props.onChange({ target: { value: 'gpt-4.1-mini' } });
@@ -314,7 +315,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
   setCfg({ baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-o', model: 'gpt-4o', segmentModel: 'gpt-4o-mini' });
   const aiTree2 = renderTree(UI.SettingsAI({
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
-    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], goLookup: () => {}, goImport: () => {},
+    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], advancedOpen: true,
   }));
   const selects2 = findAll(aiTree2, n => n.type === 'select');
   selects2[1].props.onChange({ target: { value: 'o3-mini' } });
@@ -323,7 +324,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
   assert.equal(UI.modelFor('translate'), 'gpt-4o-mini', 'setting tiers.tutor preserves batch jobs via migrated tiers.batch');
   const aiTree3 = renderTree(UI.SettingsAI({
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
-    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], goLookup: () => {}, goImport: () => {},
+    cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], advancedOpen: true,
   }));
   findAll(aiTree3, n => n.type === 'select')[1].props.onChange({ target: { value: '' } });
   assert.equal(UI.modelFor('breakdown'), 'gpt-4o', 'clearing tiers.tutor falls back to main model, never legacy segmentModel');

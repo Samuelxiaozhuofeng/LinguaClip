@@ -50,7 +50,7 @@ export const useLookup = (dictLang: DictLang | null, currentContext: string, cur
       return;
     }
     if (!ai) {
-      const error = t(offline ? 'definition.dictOffline' : off === 'all' ? 'definition.dictsOff' : off === 'noLocal' ? 'definition.noLocalDict' : dictLang ? 'definition.notFound' : 'definition.noDictLang');
+      const error = t(offline ? 'definition.dictOffline' : off === 'all' ? 'definition.dictsOffDesk' : off === 'noLocal' ? 'definition.noLocalDictDesk' : dictLang ? 'definition.notFound' : 'definition.noDictLang');
       return setDef({ ...emptyDefinition, word, anchor, failed: true, error });
     }
     try {

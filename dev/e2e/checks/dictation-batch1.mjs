@@ -186,15 +186,17 @@ try {
   await page.mouse.move(300, 30);
   await page.getByRole('button', { name: '回到你的视频列表' }).click();
   await nav('设置');
+  await page.getByRole('button', { name: '练习', exact: true }).click();
+  await page.getByRole('button', { name: /听写与精听细节/ }).click();
   const box = page.getByRole('checkbox', { name: '宽松判对' });
   await see(box, '设置 → 练习「宽松判对」');
   ok(!(await box.isChecked()), '关掉后开关显示为关');
   await box.check();
   ok(JSON.parse(await page.evaluate(() => localStorage.getItem('linguaclip_practice_config'))).looseJudge === true, '打开后写回 looseJudge: true');
   await shot('S1-settings-practice');
-  await page.getByRole('radio', { name: '数据与通用', exact: true }).click();
+  await page.getByRole('button', { name: '数据与同步', exact: true }).click();
   await page.getByRole('button', { name: /快捷键/ }).click();
-  await see(page.getByText('收藏这句'), '设置 → 数据与通用 → 快捷键「听写」页有「收藏这句」');
+  await see(page.getByText('收藏这句'), '设置 → 数据与同步 → 快捷键「听写」页有「收藏这句」');
   await shot('S2-settings-keys');
 
   console.log('B1 乱序填词：跳过已填对的格 + 补齐最后一处空缺自动过关 + 200ms 内回车立即过关');

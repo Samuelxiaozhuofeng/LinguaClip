@@ -96,7 +96,7 @@ const C = await import(out);
     const src = readFileSync(file, 'utf8');
     assert.ok(src.includes('getCrossAppear()'), `C8: ${file} must gate CrossAppearRow on getCrossAppear()`);
   }
-  for (const file of ['components/SettingsPractice.tsx', 'mobile/settings/PracticeSection.tsx']) {
+  for (const file of ['components/SettingsLookup.tsx', 'mobile/settings/PracticeSection.tsx']) {
     const src = readFileSync(file, 'utf8');
     assert.ok(src.includes("setPracticeFlag('crossAppear'"), `C8: ${file} must expose crossAppear toggle`);
   }

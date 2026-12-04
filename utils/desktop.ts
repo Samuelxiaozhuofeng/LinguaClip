@@ -187,7 +187,7 @@ export async function listenDragDrop(handler: DragDropHandler): Promise<Unlisten
   });
 }
 
-export type CacheKind = 'words' | 'cloze' | 'breakdown' | 'segments' | 'levels' | 'trans' | 'keywords' | 'phrases';
+export type CacheKind = 'words' | 'cloze' | 'breakdown' | 'segments' | 'levels' | 'trans' | 'keywords' | 'phrases' | 'topics';
 
 // ~/Movies/LinguaClip on macOS, ~/Videos/LinguaClip on Windows; must match
 // own_dir() in src-tauri/src/paths.rs.
@@ -230,7 +230,7 @@ export async function cacheFilePaths(id: string): Promise<string[]> {
   return existing(await cachePaths(id));
 }
 
-const cachePaths = (id: string) => Promise.all((['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases'] as const).map(k => cacheFilePath(id, k)));
+const cachePaths = (id: string) => Promise.all((['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'] as const).map(k => cacheFilePath(id, k)));
 
 async function existing(paths: string[]): Promise<string[]> {
   const unique = [...new Set(paths)];

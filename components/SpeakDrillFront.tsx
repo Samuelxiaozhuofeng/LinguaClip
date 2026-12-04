@@ -78,6 +78,9 @@ export const SpeakDrillAsk: React.FC<SpeakDrillAskProps> = ({
           </>
         )}
         <Stamp tone={item.kind === 'ai' ? 'accent-soft' : 'shade'}>{sourceLabel}</Stamp>
+        {item.topicLabel && (
+          <Stamp tone="accent-soft">{t('speakDrillCard.topicBadge', { topic: item.topicLabel })}</Stamp>
+        )}
         {retry && <Stamp tone="accent-soft">{t('speakDrillCard.retry')}</Stamp>}
       </div>
 
@@ -216,6 +219,9 @@ export const SpeakDrillRecording: React.FC<SpeakDrillRecordingProps> = ({
               </>
             )}
             <Stamp tone={item.kind === 'ai' ? 'accent-soft' : 'shade'}>{sourceLabel}</Stamp>
+            {item.topicLabel && (
+              <Stamp tone="accent-soft">{t('speakDrillCard.topicBadge', { topic: item.topicLabel })}</Stamp>
+            )}
           </>
         )}
       </div>

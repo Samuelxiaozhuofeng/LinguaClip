@@ -25,8 +25,8 @@ const MERGE_SUBS_TOTAL_MAX: u64 = 256 * 1024 * 1024;
 const MERGE_VOCAB_TOTAL_MAX: u64 = 64 * 1024 * 1024;
 const MERGE_CLIP_MAX_FILE: u64 = 50 * 1024 * 1024;
 const MERGE_CLIP_MAX_TOTAL: u64 = 500 * 1024 * 1024;
-const REKEY_CACHE_KINDS: [&str; 8] = [
-  "words", "cloze", "breakdown", "segments", "levels", "trans", "keywords", "phrases",
+const REKEY_CACHE_KINDS: [&str; 9] = [
+  "words", "cloze", "breakdown", "segments", "levels", "trans", "keywords", "phrases", "topics",
 ];
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
