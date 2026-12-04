@@ -96,6 +96,9 @@ await build({
       export * from './utils/speakDrill/scenes';
       export * from './utils/speakDrill/topics';
       export * from './utils/speakDrill/episodePick';
+      export * from './utils/speakDrill/level';
+      export * as Storage from './utils/storage';
+      export * as SyncSettings from './utils/syncSettingsApply';
       export { AiError } from './utils/aiClient';
       export * as Backup from './utils/backup';
       export * as Review from './utils/review';
@@ -922,6 +925,396 @@ function makeRec(id, lines, over = {}) {
   assert.equal(enCalls, 1, 're-analyzes in en when cached lang was zh');
   assert.equal(enRes.lang, 'en');
   assert.equal(enRes.topics[0].title, 'Ordering food');
+}
+
+// 16. User level & Speak Drill band: targetLevelsFor, storage sync, level filtering (auto/episode/topic/segment), exemptions, levels.json > topics.json, mode display
+{
+  resetEnv();
+  // 16a. Band computation edge cases
+  assert.equal(M.targetLevelsFor(null, 'below'), null);
+  assert.equal(M.targetLevelsFor(null, 'above'), null);
+  assert.deepEqual(M.targetLevelsFor('A1', 'below'), ['A1'], 'A1 below = only A1');
+  assert.deepEqual(M.targetLevelsFor('C2', 'above'), ['C2'], 'C2 above = only C2');
+  assert.deepEqual(M.targetLevelsFor('B2', 'below'), ['B1', 'B2']);
+  assert.deepEqual(M.targetLevelsFor('B2', 'same'), ['B2']);
+  assert.deepEqual(M.targetLevelsFor('B2', 'above'), ['B2', 'C1']);
+  assert.deepEqual(M.targetLevelsFor('A1', 'above'), ['A1', 'A2']);
+  assert.deepEqual(M.targetLevelsFor('C2', 'below'), ['C1', 'C2']);
+
+  // 16b. Storage: my level shares practice_config.custom.level; speakDrillBand defaults to 'below' and persists
+  assert.equal(M.Storage.getUserLevel(), null);
+  assert.equal(M.Storage.getSpeakDrillBand(), 'below');
+  M.Storage.setUserLevel('B2');
+  assert.equal(M.Storage.getCustomConfig().level, 'B2', 'setUserLevel syncs with custom.level');
+  M.Storage.saveCustomConfig({ ...M.Storage.getCustomConfig(), level: 'C1' });
+  assert.equal(M.Storage.getUserLevel(), 'C1', 'saveCustomConfig syncs back to getUserLevel');
+  M.Storage.setSpeakDrillBand('above');
+  assert.equal(M.Storage.getSpeakDrillBand(), 'above');
+  assert.equal(M.Storage.getPracticeConfig().speakDrillBand, 'above');
+  M.Storage.setUserLevel(null);
+  M.Storage.setSpeakDrillBand('below');
+
+  // 16c. Mode (dominantTopicLevel) & mergeLineLevels (levels.json > topics.json)
+  assert.equal(M.dominantTopicLevel([]), null);
+  assert.equal(M.dominantTopicLevel([null, undefined, 'x']), null);
+  assert.equal(M.dominantTopicLevel(['B1', 'B2', 'B1', null]), 'B1');
+  assert.equal(M.dominantTopicLevel(['B2', 'B1']), 'B1', 'tie breaks deterministically to lower level');
+  assert.deepEqual(
+    M.mergeLineLevels(4, ['A1', null, 'x', null], { 0: 'C2', 1: 'B1', 2: 'B2' }),
+    ['A1', 'B1', 'x', null],
+    'levels.json takes precedence over topics.json including x, null falls back to topics.json',
+  );
+
+  // 16d. Topics response with levels & old cache without levels
+  const tLines = Array.from({ length: 12 }, (_, i) => ({
+    id: i + 1,
+    startTime: i * 5 + 1,
+    endTime: i * 5 + 4,
+    text: `Could you help me practice level sentence number ${i + 1} today?`,
+  }));
+  const tEligible = new Set(tLines.map((_, i) => i));
+  const withLevelsJson = JSON.stringify({
+    summary: '关于工作与生活的对话。',
+    topics: [
+      {
+        title: '日常寒暄',
+        desc: '打招呼与近况',
+        lines: [0, 2, 4, 6],
+        zh: { '0': '句0', '2': '句2', '4': '句4', '6': '句6' },
+        levels: { '0': 'B1', '2': 'B1', '4': 'B2', '6': 'BAD' },
+      },
+      {
+        title: '高阶讨论',
+        desc: '深度议题',
+        lines: [8, 10],
+        zh: { '8': '句8', '10': '句10' },
+        levels: { '8': 'C1', '10': 'C2' },
+      },
+    ],
+  });
+  const parsedWithLv = M.parseTopicsResponse(withLevelsJson, tLines, tEligible);
+  assert.deepEqual(
+    parsedWithLv.topics[0].lines.map(l => l.level ?? null),
+    ['B1', 'B1', 'B2', null],
+    'valid CEFR levels kept, invalid level omitted without dropping line',
+  );
+  const srtHash = M.srtHashOf(tLines);
+  const savedCacheStr = JSON.stringify({ v: 1, srt: srtHash, lang: 'zh', summary: parsedWithLv.summary, topics: parsedWithLv.topics });
+  const reloadedCache = M.parseTopicsCache(savedCacheStr, tLines, tEligible, 'zh');
+  assert.ok(reloadedCache);
+  assert.equal(reloadedCache.topics[0].lines[0].level, 'B1');
+  const hydratedNew = M.hydrateTopicsWithSamples(reloadedCache, null, parsedWithLv.zhByLine);
+  assert.equal(hydratedNew.topics[0].dominantLevel, 'B1');
+  assert.equal(hydratedNew.topics[1].dominantLevel, 'C1');
+
+  // Old cache (no level field anywhere) parses cleanly without version bump, dominantLevel omitted
+  const oldCacheStr = JSON.stringify({
+    v: 1,
+    srt: srtHash,
+    lang: 'zh',
+    summary: '旧缓存摘要',
+    topics: [{ title: '旧话题', desc: '无等级', lines: [{ line: 0, start: 1 }, { line: 2, start: 11 }] }],
+  });
+  const oldHit = M.parseTopicsCache(oldCacheStr, tLines, tEligible, 'zh');
+  assert.ok(oldHit && oldHit.topics.length === 1);
+  assert.equal(oldHit.topics[0].lines[0].level, undefined);
+  const oldHydrated = M.hydrateTopicsWithSamples(oldHit, tLines.map((_, i) => `旧译${i}`));
+  assert.equal(oldHydrated.topics[0].dominantLevel, undefined);
+
+  // 16e. End-to-end level filtering: in-band first, unknown second, out-of-band dropped, due/saved/word exempt, band switching, topics.json fallback
+  // Use even indices (0, 2, 4, 6, 8, 10, 12, 14, 16, 18) spaced apart so adjacency never interferes with level priority checks.
+  const lvLines = Array.from({ length: 20 }, (_, i) => `Could you explain chapter detail number ${i + 1} clearly please?`);
+  const lvRec = makeRec('lvEp', lvLines, { displayName: 'Level Ep', totalPracticeTime: 180, lastPracticed: NOW - DAY });
+  // Line levels:
+  // 0: A1 (due -> EXEMPT!)
+  // 2: C2 (saved -> EXEMPT!)
+  // 4: C2 (word -> EXEMPT!)
+  // 6: B1 (in for B2 below; out for B2 above)
+  // 8: B2 (in for B2 below/same/above)
+  // 10: C1 (out for B2 below; in for B2 above)
+  // 12: C2 (out for B2 below/same/above)
+  // 14: null (unknown -> fallback after in-band)
+  // 16: null (unknown, will be given 'B1' via topics.json fallback in second check!)
+  // 18: A2 (out for B2 below/same/above)
+  // Odd lines: all C2 (out-of-band) so only our controlled even lines are candidates.
+  const levelsArr = lvLines.map((_, i) => {
+    const map = { 0: 'A1', 2: 'C2', 4: 'C2', 6: 'B1', 8: 'B2', 10: 'C1', 12: 'C2', 14: null, 16: null, 18: 'A2' };
+    return i in map ? map[i] : 'C2';
+  });
+  const lvTrans = lvLines.map((_, i) => `译文-${i}`);
+  const lvCards = [
+    { id: 'lvEp|11.00', deck: 'line', videoId: 'lvEp', start: 11, saved: true, mastered: false },   // line 2 (start = 2*5+1 = 11)
+    { id: 'lvEp|21.00|w|detail', deck: 'word', videoId: 'lvEp', start: 21, word: 'detail', mastered: false }, // line 4 (start = 4*5+1 = 21)
+  ];
+  const lvSched = {
+    [M.lineDrillKey('lvEp', 1)]: { box: 0, dueAt: NOW - DAY, lastAt: NOW - 2 * DAY }, // line 0 (start = 1)
+  };
+  let curLevel = 'B2';
+  let curBand = 'below';
+  let lvTopicsRaw = null;
+
+  const lvApi = M.createSpeakDrillApi({
+    now: () => NOW, uiLang: 'zh', hasAi: () => true,
+    listVideos: async () => [lvRec],
+    getVideo: async id => (id === 'lvEp' ? lvRec : null),
+    getCards: async () => lvCards,
+    readSched: async () => lvSched,
+    readExcluded: async () => ({}),
+    readAiItems: async () => [],
+    readTrans: async () => lvTrans,
+    readLevels: async () => levelsArr,
+    readTopicsRaw: async () => lvTopicsRaw,
+    readPhrases: async () => [],
+    getWatchPos: () => 100, getReadPos: () => 0, getCustomPos: () => 0, getLooked: () => [],
+    getUserLevel: () => curLevel,
+    getSpeakDrillBand: () => curBand,
+  });
+
+  // B2 + below (B1-B2): auto round picks due(0/A1), saved(2/C2), word(4/C2), then B1(6)/B2(8), then unknown(14,16); NEVER picks C1(10)/C2(12)/A2(18)!
+  const autoBelow = await lvApi.buildAutoRound({ lang: 'en', size: 10 });
+  const autoBelowIdx = autoBelow.items.map(i => i.lineIndex);
+  assert.ok(autoBelowIdx.includes(0), 'due A1 line exempt');
+  assert.ok(autoBelowIdx.includes(2), 'saved C2 line exempt');
+  assert.ok(autoBelowIdx.includes(4), 'word C2 line exempt');
+  assert.ok(autoBelowIdx.includes(6) && autoBelowIdx.includes(8), 'B1 & B2 in-band lines included');
+  assert.ok(autoBelowIdx.includes(14) && autoBelowIdx.includes(16), 'unknown lines included after in-band');
+  for (const outIdx of [10, 12, 18]) {
+    assert.ok(!autoBelowIdx.includes(outIdx), `out-of-band line ${outIdx} must not be picked`);
+  }
+  // In-band (6, 8) must come BEFORE unknown (14, 16)
+  assert.ok(
+    Math.max(autoBelowIdx.indexOf(6), autoBelowIdx.indexOf(8)) < Math.min(autoBelowIdx.indexOf(14), autoBelowIdx.indexOf(16)),
+    'in-band lines precede unknown lines in auto round',
+  );
+
+  // Episode direct round with size=5: picks 0(due), 2(saved), 4(word), 6(B1), 8(B2) — in-band beats unknown!
+  const epBelow5 = await lvApi.buildEpisodeRound('lvEp', 5);
+  assert.deepEqual(epBelow5.items.map(i => i.lineIndex).sort((a, b) => a - b), [0, 2, 4, 6, 8]);
+
+  // Switch to B2 + above (B2-C1): now 8(B2) & 10(C1) are in-band, 6(B1) is OUT!
+  curBand = 'above';
+  const epAbove = await lvApi.buildEpisodeRound('lvEp', 10);
+  const epAboveIdx = epAbove.items.map(i => i.lineIndex);
+  assert.ok(epAboveIdx.includes(8) && epAboveIdx.includes(10), 'B2 & C1 in-band for B2 above');
+  assert.ok(!epAboveIdx.includes(6), 'B1 excluded for B2 above');
+  assert.ok(!epAboveIdx.includes(12) && !epAboveIdx.includes(18), 'C2 & A2 excluded for B2 above');
+  assert.ok(epAboveIdx.includes(0) && epAboveIdx.includes(2) && epAboveIdx.includes(4), 'exempt lines still kept');
+
+  // Switch to null ("不限"): out-of-band lines (e.g. 6, 10, 12, 18) are all allowed again!
+  curLevel = null;
+  const epAny = await lvApi.buildEpisodeRound('lvEp', 10);
+  assert.equal(epAny.items.length, 10, 'unlimited level restores full 10 lines');
+
+  // Topics fallback & topic round + segment round filtering
+  curLevel = 'B2';
+  curBand = 'below';
+  const lvSubs = lvLines.map((text, i) => ({ id: i + 1, startTime: i * 5 + 1, endTime: i * 5 + 4, text }));
+  lvTopicsRaw = JSON.stringify({
+    v: 1,
+    srt: M.srtHashOf(lvSubs),
+    lang: 'zh',
+    summary: '测试分级话题',
+    topics: [
+      {
+        title: '话题甲',
+        desc: '混合等级',
+        // line 14 unknown, line 16 gets C2 from topics.json (should be dropped!), line 6 is B1 (in-band, must beat unknown 14!), line 10 is C1 (out)
+        lines: [
+          { line: 14, start: 14 * 5 + 1 },
+          { line: 16, start: 16 * 5 + 1, level: 'C2' },
+          { line: 6, start: 6 * 5 + 1, level: 'B1' },
+          { line: 10, start: 10 * 5 + 1, level: 'C1' },
+        ],
+      },
+    ],
+  });
+  const pickInfo = await lvApi.getEpisodePickInfo('lvEp');
+  assert.ok(pickInfo?.cachedTopics);
+  // Line 16 was null in levels.json -> got C2 from topics.json -> excluded from pickable!
+  assert.deepEqual(
+    pickInfo.cachedTopics.topics[0].lines.map(l => l.line),
+    [14, 6],
+    'topic card hides out-of-band lines (including line 16 graded via topics.json fallback)',
+  );
+  // Topic round: line 6 (in-band B1) must be picked BEFORE line 14 (unknown), and 10(C1) & 16(C2 via topics.json) must NEVER be picked
+  const tPlan = await lvApi.buildTopicRound('lvEp', {
+    topics: [{ title: '话题甲', lineIndices: [14, 16, 6, 10] }],
+    size: 2,
+  });
+  assert.deepEqual(tPlan.items.map(i => i.lineIndex), [6, 14], 'topic round picks in-band before unknown and drops out-of-band');
+
+  // Segment round (ending segment 2 = lines 14..19): only line 14 (unknown) is pickable; 16 is C2 via topics.json, 18 is A2, odd are C2
+  const sPlan = await lvApi.buildSegmentRound('lvEp', [2], 5);
+  assert.deepEqual(sPlan.items.map(i => i.lineIndex), [14], 'segment round filters out known out-of-band lines including topics.json fallback');
+}
+
+// 17. Due short sentences (e.g. from "我的生词") bypass length filter in auto round & episode round, while respecting blacklist
+{
+  resetEnv();
+  const shortLines = [
+    'Nice catch!',                                          // 0: 2 words, due -> must be picked
+    'Good call!',                                           // 1: 2 words, due + blacklisted -> must be excluded
+    'No way!',                                              // 2: 2 words, NOT due -> filtered by length
+    'Could you tell me where the nearest coffee shop is?',  // 3: normal length
+  ];
+  const ep = makeRec('vShortDue', shortLines, { totalPracticeTime: 60, lastPracticed: NOW - DAY });
+  const dueSched = {
+    [M.lineDrillKey('vShortDue', 1)]: { box: 0, dueAt: NOW - DAY, lastAt: NOW - 2 * DAY },
+    [M.lineDrillKey('vShortDue', 6)]: { box: 0, dueAt: NOW - DAY, lastAt: NOW - 2 * DAY },
+  };
+  const excl = {
+    [M.lineDrillKey('vShortDue', 6)]: NOW - 1000,
+  };
+  const api = M.createSpeakDrillApi({
+    now: () => NOW, uiLang: 'zh', hasAi: () => false,
+    listVideos: async () => [ep],
+    getVideo: async id => (id === 'vShortDue' ? ep : null),
+    getCards: async () => [],
+    readSched: async () => dueSched,
+    readExcluded: async () => excl,
+    readAiItems: async () => [],
+    readTrans: async () => ['好眼力！', '好判断！', '不可能！', '请问最近的咖啡店在哪？'],
+    readLevels: async () => null,
+    readPhrases: async () => [],
+    getWatchPos: () => 20, getReadPos: () => 0, getCustomPos: () => 0, getLooked: () => [],
+  });
+
+  assert.equal(M.isEligibleLine({ text: 'Nice catch!', lang: 'en', lineIndex: 0, totalLines: 4, sourceKind: 'video' }), false);
+  assert.equal(M.isEligibleLine({ text: 'Nice catch!', lang: 'en', lineIndex: 0, totalLines: 4, sourceKind: 'video', skipLength: true }), true);
+  assert.equal(M.isEligibleLine({ text: 'Good call!', lang: 'en', lineIndex: 1, totalLines: 4, sourceKind: 'video', excluded: true, skipLength: true }), false);
+
+  const autoPlan = await api.buildAutoRound({ lang: 'en', size: 5 });
+  assert.deepEqual(autoPlan.items.map(i => i.lineIndex), [0, 3], 'auto round includes due short line and skips blacklisted/non-due short lines');
+  assert.equal(autoPlan.items[0].reason, 'due');
+
+  const epPlan = await api.buildEpisodeRound('vShortDue', 5);
+  assert.deepEqual(epPlan.items.map(i => i.lineIndex), [0, 3], 'episode direct round includes due short line');
+
+  const info = await api.getEpisodePickInfo('vShortDue');
+  assert.equal(info?.summary.eligibleLines, 2, 'episode pick info counts due short line in eligibleLines');
+}
+
+// 18. Episode pick target count includes exempt "自己说" custom lines even when whole episode is out-of-band
+{
+  resetEnv();
+  assert.equal(
+    M.computeEpisodeTopicTargetCount({
+      eligibleLines: 0,
+      pickableLines: [],
+      customSelected: true,
+      customLineIndices: [2, 6, 10],
+      roundSize: 10,
+    }),
+    3,
+    'selected custom lines make button enabled with count 3 when eligibleLines is 0',
+  );
+  assert.equal(
+    M.computeEpisodeTopicTargetCount({
+      eligibleLines: 0,
+      pickableLines: [],
+      customSelected: false,
+      customLineIndices: [2, 6, 10],
+      roundSize: 10,
+    }),
+    0,
+    'unselected custom lines do not inflate count',
+  );
+  assert.equal(
+    M.computeEpisodeTopicTargetCount({
+      eligibleLines: 2,
+      pickableLines: [0, 4],
+      customSelected: true,
+      customLineIndices: [4, 8],
+      roundSize: 10,
+    }),
+    3,
+    'overlapping custom line is deduplicated against pickableLines',
+  );
+  assert.equal(
+    M.computeEpisodeTopicTargetCount({
+      eligibleLines: 0,
+      pickableLines: [],
+      customSelected: true,
+      customLineIndices: [0, 2, 4, 6, 8, 10],
+      roundSize: 5,
+    }),
+    5,
+    'capped by roundSize',
+  );
+
+  // End-to-end: all lines are C2 (out-of-band for B1 below), custom exempt lines still build a round
+  const c2Lines = Array.from({ length: 8 }, (_, i) => `Could you elucidate theoretical paradigm number ${i + 1} concisely?`);
+  const c2Rec = makeRec('epC2', c2Lines, { totalPracticeTime: 100 });
+  const c2Api = M.createSpeakDrillApi({
+    now: () => NOW, uiLang: 'zh', hasAi: () => false,
+    listVideos: async () => [c2Rec],
+    getVideo: async id => (id === 'epC2' ? c2Rec : null),
+    getCards: async () => [],
+    readSched: async () => ({}),
+    readExcluded: async () => ({}),
+    readTrans: async () => c2Lines.map((_, i) => `译文 ${i}`),
+    readLevels: async () => c2Lines.map(() => 'C2'),
+    readTopicsRaw: async () => null,
+    readPhrases: async () => [],
+    getUserLevel: () => 'B1',
+    getSpeakDrillBand: () => 'below',
+  });
+  const c2Info = await c2Api.getEpisodePickInfo('epC2');
+  assert.equal(c2Info?.summary.eligibleLines, 0);
+  assert.deepEqual(c2Info?.pickableLines, []);
+  const customPlan = await c2Api.buildTopicRound('epC2', {
+    topics: [{ title: '学术表达', lineIndices: [1, 5], exemptLevel: true }],
+    size: 10,
+  });
+  assert.deepEqual(customPlan.items.map(i => i.lineIndex), [1, 5]);
+}
+
+// 19. Sync consistency: both user level (custom) and speakDrillBand stay device-local (never synced or overwritten)
+{
+  resetEnv();
+  // Fresh device: setting level & band produces nothing to sync
+  M.Storage.setUserLevel('B2');
+  M.Storage.setSpeakDrillBand('above');
+  assert.deepEqual(M.SyncSettings.collectSafeSettings({}, 'dev1', NOW), {}, 'fresh device local level/band never creates sync payload');
+
+  // Existing synced settings: custom & speakDrillBand stripped from collectSafeSettings
+  localStorage.setItem('linguaclip_practice_config', JSON.stringify({ sectionLength: 4, clozeLevel: 'easy' }));
+  const before = M.SyncSettings.collectSafeSettings({}, 'dev1', NOW);
+  M.Storage.setUserLevel('C1');
+  M.Storage.setSpeakDrillBand('same');
+  const after = M.SyncSettings.collectSafeSettings({}, 'dev1', NOW);
+  assert.deepEqual(after, before, 'changing level/band leaves synced practice config and timestamps untouched');
+  const exported = JSON.parse(after.linguaclip_practice_config.value);
+  assert.equal('custom' in exported, false, 'custom never leaks into synced settings');
+  assert.equal('speakDrillBand' in exported, false, 'speakDrillBand never leaks into synced settings');
+
+  // Incoming remote settings carrying custom/speakDrillBand must NOT overwrite local values
+  await M.SyncSettings.applyLiveLocalStorageMerge({
+    result: {
+      snapshot: {
+        devId: 'dev2',
+        tombstones: { videos: {} },
+        positions: { watch: {}, custom: {}, read: {}, lastWay: {} },
+        posAt: {},
+        readLooked: {},
+        readGloss: {},
+        settings: {
+          linguaclip_practice_config: {
+            value: JSON.stringify({ sectionLength: 8, clozeLevel: 'medium', custom: { on: true, minutes: 5, level: 'A1', others: 'skip' }, speakDrillBand: 'below' }),
+            at: NOW + 1000,
+            by: 'dev2',
+          },
+        },
+      },
+      keptOrphans: [],
+    },
+    devId: 'dev1',
+    liveVideoIds: new Set(),
+    readyRekeys: [],
+  });
+  assert.equal(M.Storage.getPracticeConfig().sectionLength, 8, 'synced field sectionLength applied');
+  assert.equal(M.Storage.getUserLevel(), 'C1', 'local user level preserved across remote merge');
+  assert.equal(M.Storage.getSpeakDrillBand(), 'same', 'local speakDrillBand preserved across remote merge');
 }
 
 console.log('test-speak-drill: all passed');

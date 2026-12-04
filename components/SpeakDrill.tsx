@@ -10,11 +10,12 @@ import type { DrillItem, DrillRoundPlan } from '../utils/speakDrill/contract';
 import { useT } from '../utils/i18n';
 import { useSpeakDrillPick } from '../hooks/useSpeakDrillPick';
 import { useSpeakDrillScene } from '../hooks/useSpeakDrillScene';
+import { useSpeakDrillWords } from '../hooks/useSpeakDrillWords';
 import SpeakDrillCard from './SpeakDrillCard';
 import { SpeakDrillEpisodePick } from './SpeakDrillEpisodePick';
 import { SpeakDrillHome, SpeakDrillPrep, SpeakDrillStarter } from './SpeakDrillHome';
 import { SpeakDrillAiGen, SpeakDrillSearch, SpeakDrillSummary } from './SpeakDrillScenes';
-import { useSpeakDrillAsr, useSpeakDrillKeys, useSpeakDrillRound, type DrillView } from './SpeakDrillRound';
+import { useSpeakDrillAsr, useSpeakDrillKeys, useSpeakDrillRound, type DrillLaunchFrom, type DrillView } from './SpeakDrillRound';
 import UndoToast from './UndoToast';
 import { useToast } from './ui';
 
@@ -31,9 +32,9 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   const aiReady = Boolean(aiRouter('speak') || aiRouter('translate'));
 
   const [view, setView] = useState<DrillView>(episode ? 'prep' : 'home');
-  const [prepFrom, setPrepFrom] = useState<'home' | 'episode' | 'search' | 'aiGen'>('home');
+  const [prepFrom, setPrepFrom] = useState<DrillLaunchFrom>('home');
   const [prepMissing, setPrepMissing] = useState(0);
-  const roundFromRef = useRef<'home' | 'episode' | 'search' | 'aiGen'>('home');
+  const roundFromRef = useRef<DrillLaunchFrom>('home');
 
   const [homeLoading, setHomeLoading] = useState(!episode);
   const [langs, setLangs] = useState<{ lang: string; count: number }[]>([]);
@@ -46,6 +47,8 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const homeSeqRef = useRef(0);
+  const invalidateWordsLaunchRef = useRef<() => void>(() => {});
   const aliveRef = useRef(true);
   const cardExitTsRef = useRef(0);
   const onCloseRef = useRef(onClose);
@@ -83,9 +86,11 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   );
 
   const launchRound = useCallback(
-    (items: DrillItem[], from: 'home' | 'episode' | 'search' | 'aiGen') => {
+    (items: DrillItem[], from: DrillLaunchFrom) => {
       cancelPending();
+      if (from !== 'words') invalidateWordsLaunchRef.current();
       roundFromRef.current = from;
+      const returnView: DrillView = from === 'words' ? 'home' : from;
       const missing = items.filter(it => it.zh === null);
       if (missing.length === 0) {
         if (items.length > 0) enterCardRound(items);
@@ -98,7 +103,7 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
         else {
           toast.say(t('speakDrill.prepFailed'));
           if (episode) onCloseRef.current();
-          else setView(from);
+          else setView(returnView);
         }
         return;
       }
@@ -116,7 +121,7 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
           else {
             toast.say(t('speakDrill.prepFailed'));
             if (episode) onCloseRef.current();
-            else setView(from);
+            else setView(returnView);
           }
         })
         .catch(err => {
@@ -124,7 +129,7 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
           console.error(err);
           toast.say(t('speakDrill.prepFailed'));
           if (episode) onCloseRef.current();
-          else setView(from);
+          else setView(returnView);
         });
     },
     [aiReady, cancelPending, enterCardRound, episode, t, toast],
@@ -132,7 +137,10 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
 
   const pick = useSpeakDrillPick({
     aiReady,
-    onEnterEpisodeView: () => setView('episode'),
+    onEnterEpisodeView: () => {
+      invalidateWordsLaunchRef.current();
+      setView('episode');
+    },
     onLeaveEpisodeView: () => setView('home'),
     onLaunchItems: items => launchRound(items, 'episode'),
     onNoItems: () => toast.say(t('speakDrill.noMoreLines')),
@@ -140,25 +148,36 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
   const loadEpisodesRef = useRef(pick.loadEpisodes);
   loadEpisodesRef.current = pick.loadEpisodes;
 
+  const words = useSpeakDrillWords({
+    onLaunchItems: items => launchRound(items, 'words'),
+    onNoItems: () => toast.say(t('speakDrill.noMoreLines')),
+    onNoZh: () => toast.say(t('speakDrill.wordsNoZhNoAi')),
+  });
+  const loadWordsRef = useRef(words.loadWords);
+  loadWordsRef.current = words.loadWords;
+  invalidateWordsLaunchRef.current = words.invalidateLaunch;
+
   const loadHome = useCallback(async (preferredLang?: string) => {
+    const seq = ++homeSeqRef.current;
     setHomeLoading(true);
     try {
       const [langList, roundPlan] = await Promise.all([
         speakDrill.listDrillLangs().catch(() => [] as { lang: string; count: number }[]),
         speakDrill.buildAutoRound({ lang: preferredLang || undefined }),
       ]);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== homeSeqRef.current) return;
       const resolvedLang = roundPlan.lang || preferredLang || langList[0]?.lang || 'en';
       setLangs(langList);
       setPlan(roundPlan);
       setActiveLang(resolvedLang);
       void loadEpisodesRef.current(resolvedLang);
+      void loadWordsRef.current(resolvedLang);
     } catch (err) {
       console.error(err);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== homeSeqRef.current) return;
       setPlan({ lang: preferredLang || 'en', items: [], breakdown: {}, missingZh: 0, skippedNoZh: 0, emptyLibrary: false });
     } finally {
-      if (aliveRef.current) setHomeLoading(false);
+      if (aliveRef.current && seq === homeSeqRef.current) setHomeLoading(false);
     }
   }, []);
 
@@ -194,12 +213,16 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
     (lang: string) => {
       setActiveLang(lang);
       pick.setEpSearch('');
+      words.resetForLang();
       void loadHome(lang);
     },
-    [loadHome, pick.setEpSearch],
+    [loadHome, pick.setEpSearch, words.resetForLang],
   );
 
-  const handleOpenStarter = useCallback(() => setView('starter'), []);
+  const handleOpenStarter = useCallback(() => {
+    invalidateWordsLaunchRef.current();
+    setView('starter');
+  }, []);
 
   const handleStarterDownloaded = useCallback(
     (fresh: VideoRecord) => {
@@ -264,6 +287,11 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
       setView('episode');
       return;
     }
+    if (!episode && roundFromRef.current === 'words') {
+      setView('home');
+      void loadHome(activeLang || undefined);
+      return;
+    }
     const req = episode
       ? speakDrill.buildEpisodeRound(episode.videoId, 5)
       : speakDrill.buildAutoRound({ lang: activeLang || undefined });
@@ -292,7 +320,7 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
     else if (view === 'prep') {
       cancelPending();
       if (episode) onCloseRef.current();
-      else setView(prepFrom);
+      else setView(prepFrom === 'words' ? 'home' : prepFrom);
     } else if (view === 'search') scene.backToHome();
     else if (view === 'aiGen') {
       cancelPending();
@@ -314,6 +342,7 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
     onCardExit: handleCardExit,
     onOpenStarter: handleOpenStarter,
     onLaunch: launchRound,
+    onHomeWordsEnter: words.triggerEnterStart,
     onEpisodeEnter: pick.triggerEnterStart,
     onSummaryAgain: handleSummaryAgain,
   });
@@ -339,23 +368,24 @@ const SpeakDrill: React.FC<SpeakDrillProps> = ({ initialLang, episode, onOpenSet
           onSelectLang={handleSelectLang}
           aiReady={aiReady}
           asr={asr}
-          pickTab={pick.pickTab}
-          onPickTabChange={pick.setPickTab}
+          pickTab={words.pickTab}
+          onPickTabChange={words.setPickTab}
           episodes={pick.episodes}
           epSearch={pick.epSearch}
           onEpSearchChange={pick.setEpSearch}
           onOpenEpisode={pick.openEpisode}
+          wordsCtrl={words}
           sceneQuery={sceneQuery}
           onSceneQueryChange={setSceneQuery}
           sceneInputRef={sceneInputRef}
           onStartAuto={() => { if (plan && plan.items.length > 0) launchRound(plan.items, 'home'); }}
-          onSearchScene={scene.handleSearchScene}
+          onSearchScene={q => { invalidateWordsLaunchRef.current(); scene.handleSearchScene(q); }}
           onOpenStarter={handleOpenStarter}
           onGoConfigAi={handleGoConfigAi}
           onClose={onClose}
         />
       )}
-      {view === 'episode' && <SpeakDrillEpisodePick pick={pick} aiReady={aiReady} />}
+      {view === 'episode' && <SpeakDrillEpisodePick pick={pick} aiReady={aiReady} onOpenSettings={handleGoConfigAi} />}
       {view === 'starter' && (
         <SpeakDrillStarter
           onOpenRecord={handleStarterOpenRecord}

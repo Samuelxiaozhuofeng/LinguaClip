@@ -44,6 +44,7 @@ import {
   searchEpisodeCustomData,
   type TopicDeps,
 } from './episodePick';
+import { buildWordsRoundData, listDrillWordsData } from './wordsPick';
 import {
   addSpeakExcluded,
   appendSpeakNote,
@@ -79,6 +80,10 @@ export function createSpeakDrillApi(deps: SpeakDrillDeps = {}): SpeakDrillApi {
     buildTopicRound: (videoId, opts) => buildTopicRoundData(videoId, opts, deps),
 
     buildSegmentRound: (videoId, segments, size) => buildSegmentRoundData(videoId, segments, size, deps),
+
+    listDrillWords: (lang) => listDrillWordsData(lang, deps),
+
+    buildWordsRound: (lang, opts) => buildWordsRoundData(lang, opts, deps),
 
     fillMissingZh: (items, signal) => fillMissingZhImpl(items, signal, deps),
 

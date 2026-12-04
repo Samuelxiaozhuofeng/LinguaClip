@@ -49,6 +49,7 @@ export function useSpeakDrillAsr(onInstalled: () => void) {
 }
 
 export type DrillView = 'home' | 'episode' | 'starter' | 'prep' | 'card' | 'summary' | 'search' | 'aiGen';
+export type DrillLaunchFrom = 'home' | 'episode' | 'words' | 'search' | 'aiGen';
 
 export interface QueueEntry {
   item: DrillItem;
@@ -156,7 +157,8 @@ export function useSpeakDrillKeys(opts: {
   onEscapeView: () => void;
   onCardExit: () => void;
   onOpenStarter: () => void;
-  onLaunch: (items: DrillItem[], from: 'home' | 'episode' | 'search' | 'aiGen') => void;
+  onLaunch: (items: DrillItem[], from: DrillLaunchFrom) => void;
+  onHomeWordsEnter?: () => boolean;
   onEpisodeEnter?: () => boolean;
   onSummaryAgain: () => void;
 }) {
@@ -200,16 +202,27 @@ export function useSpeakDrillKeys(opts: {
         return;
       }
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        const enterStartBtn =
+        const wordsEnterStart =
+          cur.view === 'home'
+          && inside
+          && e.target instanceof HTMLElement
+          && Boolean(e.target.closest('[data-speak-words-panel] [data-speak-enter-start]'));
+        const epEnterStart =
           cur.view === 'episode'
           && inside
           && e.target instanceof HTMLElement
           && Boolean(e.target.closest('[data-speak-enter-start]'));
+        const enterStartBtn = wordsEnterStart || epEnterStart;
         if (inside && (isEditable(e.target) || (e.target instanceof HTMLButtonElement && !enterStartBtn))) return;
         if (cur.view === 'home' && !cur.homeLoading && cur.plan) {
           if (cur.plan.emptyLibrary && HomeStarterComp) {
             consume(e);
             cur.onOpenStarter();
+            return;
+          }
+          if (wordsEnterStart) {
+            cur.onHomeWordsEnter?.();
+            consume(e);
             return;
           }
           if (cur.plan.items.length > 0) {
@@ -218,7 +231,7 @@ export function useSpeakDrillKeys(opts: {
             return;
           }
         } else if (cur.view === 'episode') {
-          if (cur.onEpisodeEnter?.() || enterStartBtn) {
+          if (cur.onEpisodeEnter?.() || epEnterStart) {
             consume(e);
             return;
           }

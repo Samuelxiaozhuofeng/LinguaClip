@@ -69,6 +69,8 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 开口说 ---
   { id: 's-shadowing', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.shadowing', hintKey: 'settingsGeneral.shadowingHint', anchorId: 's-shadowing', extra: 'shadowing 录音' },
   { id: 's-speak-drill', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.settingTitle', hintKey: 'speakDrill.settingHint', anchorId: 's-speak-drill', extra: '口语' },
+  { id: 's-user-level', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelSettingTitle', hintKey: 'speakDrill.levelSettingHint', anchorId: 's-user-level', extra: 'CEFR A1 A2 B1 B2 C1 C2 难度 difficulty level' },
+  { id: 's-speak-band', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelBandTitle', hintKey: 'speakDrill.levelBandHint', anchorId: 's-speak-band', extra: '难度 difficulty' },
   { id: 's-speak-output', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.speakOutput', hintKey: 'settingsGeneral.speakOutputHint', anchorId: 's-speak-output' },
   { id: 's-story-studio', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.storyStudio', hintKey: 'settingsGeneral.storyStudioHint', anchorId: 's-story-studio', extra: 'AI 故事 播客' },
 

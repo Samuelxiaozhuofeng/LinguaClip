@@ -8,6 +8,7 @@ import type {
   EpisodeTopicsData,
 } from './contract';
 import { normalizeTextForDedup } from './filter';
+import { dominantTopicLevel, isCefrLevel, type Level } from './level';
 
 export const SHORT_EPISODE_THRESHOLD = 25;
 export const MAX_TOPICS = 5;
@@ -18,7 +19,7 @@ const RE_CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 export interface StoredTopic {
   title: string;
   desc: string;
-  lines: { line: number; start: number }[];
+  lines: { line: number; start: number; level?: Level }[];
 }
 
 export interface StoredTopicsCache {
@@ -43,6 +44,8 @@ export interface EligibleCandidate {
   reason: DrillReason;
   reasonLabel?: string;
   hasZh: boolean;
+  /** 0 = 档内或豁免（优先），1 = 等级未知（其次）。 */
+  levelRank?: 0 | 1;
 }
 
 export const isShortEpisode = (eligibleCount: number): boolean => eligibleCount < SHORT_EPISODE_THRESHOLD;
@@ -142,8 +145,9 @@ export function buildTopicsPrompt(
    - desc：一句大白话说明这个话题练什么表达（用${out}，30 字以内）。
    - lines：4–10 个最适合拿来开口复述的句子序号整数（必须来自下面列表，不要编造）。
    - zh：对象，键是 lines 里每个序号的字符串形式，值是该句自然准确的${out}翻译（每一句都要给）。
+   - levels：对象，键是 lines 里每个序号的字符串形式，值是该句口语 CEFR 难度（只能是 "A1" "A2" "B1" "B2" "C1" "C2" 之一）。
 
-只输出 JSON：{"summary":"…","topics":[{"title":"…","desc":"…","lines":[12,40],"zh":{"12":"…","40":"…"}}]}
+只输出 JSON：{"summary":"…","topics":[{"title":"…","desc":"…","lines":[12,40],"zh":{"12":"…","40":"…"},"levels":{"12":"B1","40":"B2"}}]}
 JSON 以外不要输出任何文字。
 
 ${rows.join('\n')}`;
@@ -174,11 +178,20 @@ export function parseTopicsResponse(
     const rawZh = item.zh && typeof item.zh === 'object' && !Array.isArray(item.zh)
       ? (item.zh as Record<string, unknown>)
       : null;
+    const rawLevels = item.levels && typeof item.levels === 'object' && !Array.isArray(item.levels)
+      ? (item.levels as Record<string, unknown>)
+      : null;
 
     const seen = new Set<number>();
-    const valid: number[] = [];
+    const valid: { line: number; level?: Level }[] = [];
     const topicZh: Record<number, string> = {};
-    for (const n of item.lines) {
+    for (const rawLine of item.lines) {
+      let n: unknown = rawLine;
+      let inlineLevel: unknown;
+      if (rawLine && typeof rawLine === 'object' && !Array.isArray(rawLine)) {
+        n = (rawLine as { line?: unknown }).line;
+        inlineLevel = (rawLine as { level?: unknown }).level;
+      }
       if (typeof n !== 'number' || !Number.isInteger(n)) continue;
       if (n < 0 || n >= lines.length || !eligibleSet.has(n) || seen.has(n)) continue;
       const existing = existingTrans?.[n]?.trim() || '';
@@ -186,7 +199,9 @@ export function parseTopicsResponse(
       const alreadyZh = zhByLine[n] || '';
       if (!existing && !aiTranslated && !alreadyZh) continue;
       seen.add(n);
-      valid.push(n);
+      const rawLv = isCefrLevel(inlineLevel) ? inlineLevel : rawLevels?.[String(n)];
+      const level = isCefrLevel(rawLv) ? rawLv : undefined;
+      valid.push(level ? { line: n, level } : { line: n });
       if (aiTranslated && !zhByLine[n]) topicZh[n] = aiTranslated;
     }
     if (valid.length < MIN_LINES_PER_TOPIC) continue;
@@ -199,7 +214,11 @@ export function parseTopicsResponse(
     topics.push({
       title,
       desc,
-      lines: valid.map(idx => ({ line: idx, start: lines[idx].startTime })),
+      lines: valid.map(({ line: idx, level }) => ({
+        line: idx,
+        start: lines[idx].startTime,
+        ...(level ? { level } : {}),
+      })),
     });
   }
 
@@ -236,7 +255,7 @@ export function parseTopicsCache(
         continue;
       }
       const seen = new Set<number>();
-      const validLines: { line: number; start: number }[] = [];
+      const validLines: { line: number; start: number; level?: Level }[] = [];
       for (const entry of t.lines) {
         if (
           !entry
@@ -250,7 +269,11 @@ export function parseTopicsCache(
         if (Math.abs(lines[entry.line].startTime - entry.start) >= 0.01) continue;
         if (eligibleSet && !eligibleSet.has(entry.line)) continue;
         seen.add(entry.line);
-        validLines.push({ line: entry.line, start: entry.start });
+        validLines.push({
+          line: entry.line,
+          start: entry.start,
+          ...(isCefrLevel(entry.level) ? { level: entry.level } : {}),
+        });
       }
       if (validLines.length < MIN_LINES_PER_TOPIC) continue;
       topics.push({
@@ -266,15 +289,35 @@ export function parseTopicsCache(
   }
 }
 
-/** 给缓存的话题补上 2 句界面语言示例（优先现有 trans.json，其次 AI 带回的 zh）。 */
+/** 给缓存的话题补上 2 句界面语言示例、话题众数等级（levels.json 优先于 topics.json），并在设了水平时按可练集合筛出每话题句数。 */
 export function hydrateTopicsWithSamples(
   cache: StoredTopicsCache,
   trans: readonly (string | null)[] | null,
   aiZh?: Readonly<Record<number, string>>,
+  opts?: {
+    mergedLevels?: readonly (string | null)[] | null;
+    pickableSet?: ReadonlySet<number> | null;
+  },
 ): EpisodeTopicsData {
   const topics: EpisodeTopic[] = cache.topics.map(t => {
+    const resolvedLines = t.lines.map(entry => {
+      const fromMerged = opts?.mergedLevels?.[entry.line];
+      const level = isCefrLevel(fromMerged) ? fromMerged : entry.level;
+      return level ? { line: entry.line, start: entry.start, level } : { line: entry.line, start: entry.start };
+    });
+    const dominantLevel = dominantTopicLevel(resolvedLines.map(e => e.level));
+    const visibleLines = opts?.pickableSet
+      ? resolvedLines.filter(e => opts.pickableSet!.has(e.line))
+      : resolvedLines;
+
     const samples: string[] = [];
-    for (const entry of t.lines) {
+    const seenSampleLine = new Set<number>();
+    const sampleOrder = opts?.pickableSet
+      ? [...visibleLines, ...resolvedLines.filter(e => !opts.pickableSet!.has(e.line))]
+      : resolvedLines;
+    for (const entry of sampleOrder) {
+      if (seenSampleLine.has(entry.line)) continue;
+      seenSampleLine.add(entry.line);
       const existing = trans?.[entry.line]?.trim();
       const fallback = aiZh?.[entry.line]?.trim();
       const text = existing || fallback;
@@ -283,7 +326,13 @@ export function hydrateTopicsWithSamples(
         if (samples.length >= 2) break;
       }
     }
-    return { ...t, samples };
+    return {
+      title: t.title,
+      desc: t.desc,
+      lines: visibleLines,
+      samples,
+      ...(dominantLevel ? { dominantLevel } : {}),
+    };
   });
   return { ...cache, topics };
 }
@@ -326,11 +375,11 @@ export function pickTopicLines(opts: {
     pickedTexts.add(normalizeTextForDedup(cand.text));
   };
 
-  const queues = opts.topics.map(t => ({
-    title: t.title,
-    lines: [...new Set(t.lineIndices)],
-    cursor: 0,
-  }));
+  const queues = opts.topics.map(t => {
+    const uniq = [...new Set(t.lineIndices)];
+    uniq.sort((a, b) => (byLine.get(a)?.levelRank ?? 0) - (byLine.get(b)?.levelRank ?? 0));
+    return { title: t.title, lines: uniq, cursor: 0 };
+  });
   let progressed = true;
   while (picked.length < limit && progressed) {
     progressed = false;
@@ -374,4 +423,26 @@ export function pickTopicLines(opts: {
   }
 
   return { picked, skippedNoZh: skippedNoZh.size };
+}
+
+/** 计算单集页「开始练 X 句」的可练上限：合并全局可练句与已选「自己说」豁免句，供按钮文案与禁用共用。 */
+export function computeEpisodeTopicTargetCount(opts: {
+  eligibleLines: number;
+  pickableLines?: readonly number[];
+  customSelected: boolean;
+  customLineIndices?: readonly number[];
+  roundSize: number;
+}): number {
+  const customIndices = opts.customSelected
+    ? (opts.customLineIndices ?? []).filter((n): n is number => Number.isInteger(n) && n >= 0)
+    : [];
+  let available: number;
+  if (opts.pickableLines) {
+    const union = new Set<number>(opts.pickableLines);
+    for (const idx of customIndices) union.add(idx);
+    available = union.size;
+  } else {
+    available = Math.max(opts.eligibleLines, new Set(customIndices).size);
+  }
+  return Math.min(Math.max(1, opts.roundSize), available);
 }

@@ -39,7 +39,7 @@ function buildSourceLabel(item: DrillItem, t: ReturnType<typeof useT>): string {
   if (item.reason === 'due') parts.push(t('speakDrillCard.reasonDue'));
   else if (item.reason === 'saved') parts.push(t('speakDrillCard.reasonSaved'));
   else if (item.reason === 'word') {
-    parts.push(item.reasonLabel ? `${t('speakDrillCard.reasonWord')} ${item.reasonLabel}` : t('speakDrillCard.reasonWord'));
+    parts.push(item.reasonLabel ? `${t('speakDrillCard.reasonWord')} · ${item.reasonLabel}` : t('speakDrillCard.reasonWord'));
   } else if (item.reason === 'phrase') {
     parts.push(item.reasonLabel ? `${t('speakDrillCard.reasonPhrase')} ${item.reasonLabel}` : t('speakDrillCard.reasonPhrase'));
   } else if (item.reason === 'recent') parts.push(t('speakDrillCard.reasonRecent'));

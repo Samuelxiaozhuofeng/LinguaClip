@@ -1,5 +1,5 @@
 import { Subtitle, PracticeConfig, AudioPaddingConfig, ClozeLevel, WordFront, HomeLayout } from '../types';
-import { CustomConfig, parseCustomConfig } from './customPick';
+import { CustomConfig, Level, parseCustomConfig } from './customPick';
 import { forgetPosAt, notifySyncDirty, touchPosAt, touchSyncSetting } from './syncMeta';
 
 const STORAGE_KEY_PRACTICE = 'linguaclip_practice_config';
@@ -86,14 +86,15 @@ export const normalizeHomeLayout = (value: unknown): HomeLayout =>
   value === 'grouped' || value === 'gallery' || value === 'workbench' || value === 'cover' ? value : 'grouped';
 export const getHomeLayout = (): HomeLayout => normalizeHomeLayout(getPracticeConfig().homeLayout);
 // Local-only (LOCAL_PRACTICE_FIELDS): patch just this field in the raw stored config, never touch the sync
-// timestamp or fill in defaults — otherwise a layout click could overwrite another device's practice settings.
-export const setHomeLayout = (layout: HomeLayout) => {
+// timestamp or fill in defaults — otherwise a local-only click could overwrite another device's practice settings.
+const patchLocalPracticeField = (field: string, value: unknown) => {
   try {
     let raw: Record<string, unknown> = {};
     try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_PRACTICE) || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed; } catch { /* corrupt: start fresh */ }
-    localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify({ ...raw, homeLayout: layout }));
+    localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify({ ...raw, [field]: value }));
   } catch { /* stays for this session only */ }
 };
+export const setHomeLayout = (layout: HomeLayout) => patchLocalPracticeField('homeLayout', layout);
 export const getLooseJudge = () => getPracticeConfig().looseJudge !== false;
 export const getSubtitleMaskOn = () => getPracticeConfig().subtitleMask !== false;
 export const getSlowReplay = () => getPracticeConfig().slowReplay !== false;
@@ -105,11 +106,24 @@ export const getRelistenOn = () => getPracticeConfig().relistenOn !== false;
 export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
 export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
 export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
-type SpeakDrillPracticeFields = PracticeConfig & { speakDrill?: boolean; speakDrillTyping?: boolean };
+export type SpeakDrillBand = 'below' | 'same' | 'above';
+type SpeakDrillPracticeFields = PracticeConfig & {
+  speakDrill?: boolean;
+  speakDrillTyping?: boolean;
+  speakDrillBand?: SpeakDrillBand;
+};
 export const getSpeakDrill = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrill !== false;
 export const setSpeakDrill = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrill: on } as PracticeConfig);
 export const getSpeakDrillTyping = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrillTyping === true;
 export const setSpeakDrillTyping = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrillTyping: on } as PracticeConfig);
+export const getSpeakDrillBand = (): SpeakDrillBand => {
+  const v = (getPracticeConfig() as SpeakDrillPracticeFields).speakDrillBand;
+  return v === 'same' || v === 'above' ? v : 'below';
+};
+export const setSpeakDrillBand = (band: SpeakDrillBand) =>
+  patchLocalPracticeField('speakDrillBand', band);
+export const getUserLevel = (): Level | null => getCustomConfig().level;
+export const setUserLevel = (level: Level | null) => saveCustomConfig({ ...getCustomConfig(), level });
 export const setPracticeFlag = (
   key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping',
   on: boolean,
@@ -136,7 +150,7 @@ export const saveAudioPaddingConfig = (config: AudioPaddingConfig) => {
 export const getCustomConfig = (): CustomConfig => parseCustomConfig(getPracticeConfig().custom);
 
 export const saveCustomConfig = (custom: CustomConfig) => {
-  savePracticeConfig({ ...getPracticeConfig(), custom });
+  patchLocalPracticeField('custom', custom);
 };
 
 // Where each video's next custom session starts, in seconds. Kept apart from the

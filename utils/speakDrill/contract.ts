@@ -2,6 +2,8 @@
 // 实现分在：utils/speakDrill/*（选句、排期、场景、AI）、pro/transPrep.ts（只补挑中的译文）、
 // utils/speakAsr.ts（识别）、components/SpeakDrill*.tsx（界面）。改签名要同时改所有调用方。
 
+import type { Level } from '../customPick';
+
 /** 句子来自哪类素材：决定画面区放什么、原声怎么取。 */
 export type DrillSourceKind = 'video' | 'podcast' | 'article' | 'starter' | 'ai';
 
@@ -83,6 +85,7 @@ export interface DrillEpisodeSummary {
 export interface EpisodeTopicLine {
   line: number;
   start: number;
+  level?: Level;
 }
 
 export interface EpisodeTopic {
@@ -91,6 +94,8 @@ export interface EpisodeTopic {
   lines: EpisodeTopicLine[];
   /** 2 句界面语言示例（优先现有 trans.json，其次 AI 带回）。 */
   samples: string[];
+  /** 话题内各句等级的众数（无已知等级时省略）。 */
+  dominantLevel?: Level;
 }
 
 export interface EpisodeTopicsData {
@@ -113,6 +118,29 @@ export interface EpisodePickInfo {
   isShort: boolean;
   segments: EpisodeTimeSegment[];
   cachedTopics: EpisodeTopicsData | null;
+  /** 通过过滤与当前水平档位（含豁免）的可练行号，用于与「自己说」豁免句求并集。 */
+  pickableLines?: number[];
+}
+
+/** 首屏「自己挑」三项页签，存 localStorage linguaclip_speak_pick_tab。 */
+export type SpeakPickTab = 'episode' | 'words' | 'scene';
+
+/** 首屏「我的生词」列表中的一条单词卡摘要（只读视图，不写回复习库）。 */
+export interface DrillWordEntry {
+  id: string;
+  word: string;
+  text: string;
+  videoId: string;
+  start: number;
+  sourceTitle: string;
+  createdAt: number;
+  mastered: boolean;
+  /** 找不到对应素材记录时为 true：列表灰掉写「原视频已删」，开练跳过。 */
+  videoMissing: boolean;
+  /** 原视频仍在，但原句在改过的字幕里找不到时为 true：列表灰掉写「原句在字幕里找不到了」，开练跳过。 */
+  lineMissing: boolean;
+  /** 同一句去重键：`${videoId}|${start.toFixed(2)}`。 */
+  sentenceKey: string;
 }
 
 /** 内置 6 个场景（中文显示名；词表在 utils/speakDrill/scenes.ts）。 */
@@ -135,10 +163,14 @@ export interface SpeakDrillApi {
   /** 按选中的话题（+ 自己说）挑句：话题轮流、不相邻、不够用本集其它可练句补齐。 */
   buildTopicRound(
     videoId: string,
-    opts: { topics: { title: string; lineIndices: number[] }[]; size: number },
+    opts: { topics: { title: string; lineIndices: number[]; exemptLevel?: boolean }[]; size: number },
   ): Promise<DrillRoundPlan>;
   /** 没配 AI 时按选中的时间片段（开头 / 中段 / 结尾）挑句。 */
   buildSegmentRound(videoId: string, segments: (0 | 1 | 2)[], size?: number): Promise<DrillRoundPlan>;
+  /** 首屏「我的生词」：当前语言复习库里的单词卡（新→旧，未掌握在前、已掌握在后）。 */
+  listDrillWords(lang: string): Promise<DrillWordEntry[]>;
+  /** 按勾选的单词卡（或没勾时取列表顶部最近 X 个）出题：同句去重合并角标，不按难度/长度过滤，仍去黑名单。 */
+  buildWordsRound(lang: string, opts?: { cardIds?: string[]; size?: number }): Promise<DrillRoundPlan>;
   /** 只给缺中文的句子补译（调 pro/transPrep 的 translateSelectedLines），返回补好后的 items；失败的句子被剔除。 */
   fillMissingZh(items: DrillItem[], signal?: AbortSignal): Promise<DrillItem[]>;
   searchScene(query: string, lang: string, signal?: AbortSignal): Promise<SceneSearchResult>;

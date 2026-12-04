@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Seg } from './ui';
+import { LEVELS, type Level } from '../utils/customPick';
 import { useLang, setLang, useT, type Lang } from '../utils/i18n';
 import { useThemePref, type ThemePref } from '../utils/theme';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
   getHomeLayout, getRelistenOn, getShadowing, getSpeakDrill, getSpeakOutput, getStoryStudio,
-  getTodayBar, getVocabPct, getWeekStats, setHomeLayout, setPracticeFlag, setSpeakDrill,
-  type HomeLayout,
+  getSpeakDrillBand, getTodayBar, getUserLevel, getVocabPct, getWeekStats, setHomeLayout, setPracticeFlag,
+  setSpeakDrill, setSpeakDrillBand, setUserLevel, type HomeLayout, type SpeakDrillBand,
 } from '../utils/storage';
 import { setYouTubeEntry, useYouTubeEntry } from '../utils/youtube';
 import { SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
@@ -122,6 +123,8 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
   const [speakDrill, setSpeakDrillState] = useState(getSpeakDrill);
   const [speakOutput, setSpeakOutput] = useState(getSpeakOutput);
   const [storyStudio, setStoryStudio] = useState(getStoryStudio);
+  const [userLevel, setUserLevelState] = useState<Level | null>(getUserLevel);
+  const [band, setBandState] = useState<SpeakDrillBand>(getSpeakDrillBand);
 
   return (
     <div className="space-y-4">
@@ -145,6 +148,42 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
             highlighted={highlightId === 's-speak-drill'}
             onChange={v => { setSpeakDrillState(v); setSpeakDrill(v); onSaved(); }}
           />
+          <SettingControlRow
+            id="s-user-level"
+            label={t('speakDrill.levelSettingTitle')}
+            hint={t(speakDrill ? 'speakDrill.levelSettingHint' : 'speakDrill.levelSettingHintNoDrill')}
+            highlighted={highlightId === 's-user-level'}
+            stacked
+          >
+            <Seg<Level | 'any'>
+              size="sm"
+              className="flex-wrap"
+              value={userLevel ?? 'any'}
+              onChange={v => { const next = v === 'any' ? null : v; setUserLevelState(next); setUserLevel(next); onSaved(); }}
+              options={[{ value: 'any', label: t('custom.anyLevel') }, ...LEVELS.map(l => ({ value: l, label: l }))]}
+            />
+          </SettingControlRow>
+          {(
+            <SettingControlRow
+              id="s-speak-band"
+              label={t('speakDrill.levelBandTitle')}
+              hint={t('speakDrill.levelBandHint')}
+              highlighted={highlightId === 's-speak-band'}
+              stacked
+            >
+              <Seg<SpeakDrillBand>
+                size="sm"
+                className="flex-wrap"
+                value={band}
+                onChange={v => { setBandState(v); setSpeakDrillBand(v); onSaved(); }}
+                options={[
+                  { value: 'below', label: t('speakDrill.levelBand.below') },
+                  { value: 'same', label: t('speakDrill.levelBand.same') },
+                  { value: 'above', label: t('speakDrill.levelBand.above') },
+                ]}
+              />
+            </SettingControlRow>
+          )}
           <SettingSwitchRow
             id="s-speak-output"
             label={t('settingsGeneral.speakOutput')}

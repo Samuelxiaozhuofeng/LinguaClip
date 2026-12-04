@@ -1,6 +1,7 @@
 // 开口练「从一集里练」状态钩子：记住首屏切换页签、加载单集列表、单集话题分析与取消、自己说搜索与开练入口。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { speakDrill } from '../utils/speakDrill';
+import { computeEpisodeTopicTargetCount } from '../utils/speakDrill/topics';
 import type {
   DrillEpisodeSummary,
   DrillItem,
@@ -9,26 +10,7 @@ import type {
   EpisodeTopicsData,
 } from '../utils/speakDrill/contract';
 
-export type SpeakPickTab = 'episode' | 'scene';
 export type TopicPhase = 'idle' | 'loading' | 'done' | 'error';
-
-const PICK_TAB_KEY = 'linguaclip_speak_pick_tab';
-
-function readPickTab(): SpeakPickTab {
-  try {
-    return localStorage.getItem(PICK_TAB_KEY) === 'scene' ? 'scene' : 'episode';
-  } catch {
-    return 'episode';
-  }
-}
-
-function savePickTab(tab: SpeakPickTab): void {
-  try {
-    localStorage.setItem(PICK_TAB_KEY, tab);
-  } catch {
-    // 隐私模式或存储满时静默退回内存态
-  }
-}
 
 export function useSpeakDrillPick(opts: {
   aiReady: boolean;
@@ -37,7 +19,6 @@ export function useSpeakDrillPick(opts: {
   onLaunchItems: (items: DrillItem[]) => void;
   onNoItems: () => void;
 }) {
-  const [pickTab, setPickTabState] = useState<SpeakPickTab>(readPickTab);
   const [episodes, setEpisodes] = useState<DrillEpisodeSummary[]>([]);
   const [epSearch, setEpSearch] = useState('');
 
@@ -64,6 +45,8 @@ export function useSpeakDrillPick(opts: {
   const topicAbortRef = useRef<AbortController | null>(null);
   const customAbortRef = useRef<AbortController | null>(null);
   const customInFlightQueryRef = useRef<string | null>(null);
+  const topicsDataRef = useRef<EpisodeTopicsData | null>(null);
+  topicsDataRef.current = topicsData;
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
@@ -96,11 +79,6 @@ export function useSpeakDrillPick(opts: {
       abortPick();
     };
   }, [abortPick, invalidateLaunch]);
-
-  const setPickTab = useCallback((tab: SpeakPickTab) => {
-    setPickTabState(tab);
-    savePickTab(tab);
-  }, []);
 
   const loadEpisodes = useCallback(async (lang: string) => {
     const seq = ++listSeqRef.current;
@@ -181,18 +159,39 @@ export function useSpeakDrillPick(opts: {
     topicAbortRef.current = ac;
     setTopicPhase('loading');
     const videoId = pickEp.summary.id;
+    const seq = openSeqRef.current;
 
     speakDrill
       .analyzeEpisodeTopics(videoId, ac.signal)
       .then(data => {
-        if (!aliveRef.current || ac.signal.aborted || topicAbortRef.current !== ac) return;
+        if (!aliveRef.current || ac.signal.aborted || topicAbortRef.current !== ac || seq !== openSeqRef.current) return;
         topicAbortRef.current = null;
         setTopicsData(data);
         setTopicPhase('done');
         setPickEp(prev => (prev && prev.summary.id === videoId ? { ...prev, cachedTopics: data } : prev));
+        // 分析写入的新等级可能让部分句变档外，刷新 EpisodePickInfo 同步顶部「直接练 N 句」与三段数据。
+        speakDrill
+          .getEpisodePickInfo(videoId)
+          .then(fresh => {
+            if (!aliveRef.current || seq !== openSeqRef.current || topicAbortRef.current !== null || !fresh || fresh.summary.id !== videoId) return;
+            const resolvedTopics = fresh.cachedTopics ?? data;
+            setPickEp({ ...fresh, cachedTopics: resolvedTopics });
+            setTopicsData(resolvedTopics);
+            setSelectedTopics(prev => {
+              if (prev.size === 0) return prev;
+              let changed = false;
+              const next = new Set<number>();
+              for (const idx of prev) {
+                if ((resolvedTopics.topics[idx]?.lines.length ?? 0) > 0) next.add(idx);
+                else changed = true;
+              }
+              return changed ? next : prev;
+            });
+          })
+          .catch(console.error);
       })
       .catch(err => {
-        if (!aliveRef.current || ac.signal.aborted || topicAbortRef.current !== ac) return;
+        if (!aliveRef.current || ac.signal.aborted || topicAbortRef.current !== ac || seq !== openSeqRef.current) return;
         topicAbortRef.current = null;
         console.error(err);
         setTopicPhase('error');
@@ -200,6 +199,8 @@ export function useSpeakDrillPick(opts: {
   }, [pickEp]);
 
   const toggleTopic = useCallback((idx: number) => {
+    const topic = topicsDataRef.current?.topics[idx];
+    if (!topic || topic.lines.length === 0) return;
     setSelectedTopics(prev => {
       const next = new Set(prev);
       if (next.has(idx)) next.delete(idx);
@@ -294,17 +295,17 @@ export function useSpeakDrillPick(opts: {
 
   const startSelectedTopics = useCallback(() => {
     if (!pickEp || !topicsData) return;
-    const topics: { title: string; lineIndices: number[] }[] = [];
+    const topics: { title: string; lineIndices: number[]; exemptLevel?: boolean }[] = [];
     for (const idx of [...selectedTopics].sort((a, b) => a - b)) {
       const t = topicsData.topics[idx];
-      if (t) topics.push({ title: t.title, lineIndices: t.lines.map(l => l.line) });
+      if (t && t.lines.length > 0) topics.push({ title: t.title, lineIndices: t.lines.map(l => l.line) });
     }
     if (customSelected && customItems && customItems.length > 0) {
       const lineIndices = customItems
         .map(it => it.lineIndex)
         .filter((n): n is number => typeof n === 'number');
       if (lineIndices.length > 0) {
-        topics.push({ title: customSearchedQuery || customQuery.trim(), lineIndices });
+        topics.push({ title: customSearchedQuery || customQuery.trim(), lineIndices, exemptLevel: true });
       }
     }
     if (topics.length === 0) return;
@@ -320,7 +321,19 @@ export function useSpeakDrillPick(opts: {
     runLaunch(() => speakDrill.buildSegmentRound(id, segs, 10));
   }, [pickEp, runLaunch, selectedSegments]);
 
-  const selectedTopicCount = selectedTopics.size + (customSelected && customItems && customItems.length > 0 ? 1 : 0);
+  const validSelectedTopics = topicsData
+    ? [...selectedTopics].filter(idx => (topicsData.topics[idx]?.lines.length ?? 0) > 0).length
+    : 0;
+  const selectedTopicCount = validSelectedTopics + (customSelected && customItems && customItems.length > 0 ? 1 : 0);
+  const targetTopicLines = pickEp
+    ? computeEpisodeTopicTargetCount({
+        eligibleLines: pickEp.summary.eligibleLines,
+        pickableLines: pickEp.pickableLines,
+        customSelected,
+        customLineIndices: customItems?.map(it => it.lineIndex).filter((n): n is number => typeof n === 'number'),
+        roundSize,
+      })
+    : 0;
   const segEligibleTotal = pickEp
     ? pickEp.segments.filter(s => selectedSegments.has(s.index)).reduce((acc, s) => acc + s.eligibleCount, 0)
     : 0;
@@ -334,7 +347,7 @@ export function useSpeakDrillPick(opts: {
       return true;
     }
     if (optsRef.current.aiReady) {
-      if (topicPhase === 'done' && selectedTopicCount > 0) {
+      if (topicPhase === 'done' && selectedTopicCount > 0 && targetTopicLines > 0) {
         startSelectedTopics();
         return true;
       }
@@ -351,6 +364,7 @@ export function useSpeakDrillPick(opts: {
     segEligibleTotal,
     selectedSegments.size,
     selectedTopicCount,
+    targetTopicLines,
     startDirect,
     startSelectedSegments,
     startSelectedTopics,
@@ -358,8 +372,6 @@ export function useSpeakDrillPick(opts: {
   ]);
 
   return {
-    pickTab,
-    setPickTab,
     episodes,
     loadEpisodes,
     epSearch,

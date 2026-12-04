@@ -11,11 +11,13 @@ import {
   type DrillEpisodeSummary,
   type DrillReason,
   type DrillRoundPlan,
+  type SpeakPickTab,
 } from '../utils/speakDrill/contract';
-import type { SpeakPickTab } from '../hooks/useSpeakDrillPick';
+import type { useSpeakDrillWords } from '../hooks/useSpeakDrillWords';
 import { langName, type DeckLang } from '../utils/deckLang';
 import { getLang, useT, type DictKey } from '../utils/i18n';
 import { IS_WINDOWS } from '../utils/platform';
+import { SpeakDrillWordsPick } from './SpeakDrillWordsPick';
 import VideoCover from './VideoCover';
 import { Btn, Card, Seg, inputCls } from './ui';
 
@@ -108,6 +110,7 @@ export const SpeakDrillHome: React.FC<{
   epSearch: string;
   onEpSearchChange: (v: string) => void;
   onOpenEpisode: (ep: DrillEpisodeSummary) => void;
+  wordsCtrl: ReturnType<typeof useSpeakDrillWords>;
   sceneQuery: string;
   onSceneQueryChange: (v: string) => void;
   sceneInputRef: React.RefObject<HTMLInputElement | null>;
@@ -130,6 +133,7 @@ export const SpeakDrillHome: React.FC<{
   epSearch,
   onEpSearchChange,
   onOpenEpisode,
+  wordsCtrl,
   sceneQuery,
   onSceneQueryChange,
   sceneInputRef,
@@ -221,29 +225,6 @@ export const SpeakDrillHome: React.FC<{
     );
   }
 
-  // Materials exist, no AI and no translations (not merely "all done for today"): two explicit paths, never show an empty prompt card.
-  if (plan.items.length === 0 && plan.skippedNoZh > 0 && !aiReady) {
-    return (
-      <DrillShell title={t('speakDrill.title')} right={headerRight}>
-        <Card className="p-8 sm:p-10 text-center flex flex-col items-center">
-          <h2 className="text-2xl font-semibold tracking-[-0.02em]">{t('speakDrill.noZhTitle')}</h2>
-          <p className="mt-2.5 text-sm text-mute max-w-md leading-relaxed">{t('speakDrill.noZhBody')}</p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            {HomeStarter && (
-              <Btn tone="accent" size="lg" onClick={onOpenStarter}>
-                {t('speakDrill.downloadStarter')}
-              </Btn>
-            )}
-            <Btn size="lg" onClick={onGoConfigAi}>
-              {t('speakDrill.goConfigAi')}
-            </Btn>
-          </div>
-          <p className="mt-4 text-xs text-mute">{t('speakDrill.goConfigAiHint')}</p>
-        </Card>
-      </DrillShell>
-    );
-  }
-
   const breakdownParts: string[] = [];
   for (const r of BREAKDOWN_ORDER) {
     const n = plan.breakdown[r];
@@ -266,8 +247,28 @@ export const SpeakDrillHome: React.FC<{
               )}
             </div>
             <Btn tone="accent" size="lg" onClick={onStartAuto}>
-              {t('speakDrill.start')} <Kbd onAccent>{t('speakDrill.enterKey')}</Kbd>
+              {t('speakDrill.start')}
+              <Kbd onAccent>{t('speakDrill.enterKey')}</Kbd>
             </Btn>
+          </div>
+        ) : plan.skippedNoZh > 0 && !aiReady ? (
+          // 有素材、无 AI 且自动一轮缺译文为 0 句：只替换「今天 N 句」卡片，下面选句页签照常可用。
+          <div className="rounded-xl border border-line bg-paper p-5 flex flex-col gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">{t('speakDrill.noZhTitle')}</h2>
+              <p className="mt-1 text-xs text-mute leading-relaxed">{t('speakDrill.noZhBody')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {HomeStarter && (
+                <Btn tone="accent" onClick={onOpenStarter}>
+                  {t('speakDrill.downloadStarter')}
+                </Btn>
+              )}
+              <Btn onClick={onGoConfigAi}>
+                {t('speakDrill.goConfigAi')}
+              </Btn>
+            </div>
+            <p className="text-xs text-mute">{t('speakDrill.goConfigAiHint')}</p>
           </div>
         ) : (
           <div className="rounded-xl border border-line bg-paper p-5">
@@ -285,6 +286,7 @@ export const SpeakDrillHome: React.FC<{
               onChange={onPickTabChange}
               options={[
                 { value: 'episode', label: t('speakDrill.tabEpisode') },
+                { value: 'words', label: t('speakDrill.wordsTab') },
                 { value: 'scene', label: t('speakDrill.tabScene') },
               ]}
             />
@@ -340,6 +342,8 @@ export const SpeakDrillHome: React.FC<{
                 <p className="text-xs text-mute px-2">{t('speakDrill.epRecentHint')}</p>
               )}
             </div>
+          ) : pickTab === 'words' ? (
+            <SpeakDrillWordsPick ctrl={wordsCtrl} />
           ) : (
             <div>
               <p className="text-xs text-mute mb-2.5">

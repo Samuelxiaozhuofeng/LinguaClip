@@ -20,6 +20,12 @@ import { parseSRT } from '../srtParser';
 import { getCustomPos, getWatchPos } from '../storage';
 import type { DrillItem, DrillReason, DrillSourceKind } from './contract';
 import {
+  extractTopicLineLevels,
+  mergeLineLevels,
+  type Level,
+  type SpeakDrillBand,
+} from './level';
+import {
   lineDrillKey,
   type SpeakExcludedMap,
   type SpeakSchedMap,
@@ -52,11 +58,14 @@ export interface PickerDeps {
   readAiItems?: () => Promise<StoredAiDrillItem[]>;
   readTrans?: (recordId: string, lines: Subtitle[], to: TransTo) => Promise<(string | null)[] | null>;
   readLevels?: (recordId: string, lines: Subtitle[]) => Promise<(string | null)[] | null>;
+  readTopicsRaw?: (recordId: string) => Promise<string | null>;
   readPhrases?: (recordId: string, subtitleText: string) => Promise<Phrase[]>;
   getWatchPos?: (id: string) => number;
   getReadPos?: (id: string) => number;
   getCustomPos?: (id: string) => number;
   getLooked?: (id: string) => string[];
+  getUserLevel?: () => Level | null;
+  getSpeakDrillBand?: () => SpeakDrillBand;
 }
 
 export interface EpisodeBundle {
@@ -132,7 +141,7 @@ export function countLineLength(text: string, lang: string): { isCjk: boolean; c
   return { isCjk: false, count: words.length };
 }
 
-/** 单句口语适宜度过滤：长度（拉丁 4–14 词 / CJK 8–32 字）、音效/♪、levels==='x'、黑名单、播客头尾 5%。 */
+/** 单句口语适宜度过滤：长度（拉丁 4–14 词 / CJK 8–32 字，skipLength 时跳过）、音效/♪、levels==='x'、黑名单、播客头尾 5%。 */
 export function isEligibleLine(opts: {
   text: string;
   lang: string;
@@ -141,6 +150,7 @@ export function isEligibleLine(opts: {
   sourceKind: DrillSourceKind;
   level?: string | null;
   excluded?: boolean;
+  skipLength?: boolean;
 }): boolean {
   if (opts.excluded || opts.level === 'x') return false;
   const raw = opts.text.trim();
@@ -152,6 +162,7 @@ export function isEligibleLine(opts: {
     if (edge > 0 && (opts.lineIndex < edge || opts.lineIndex >= opts.totalLines - edge)) return false;
   }
 
+  if (opts.skipLength) return true;
   const { isCjk, count } = countLineLength(raw, opts.lang);
   return isCjk ? count >= 8 && count <= 32 : count >= 4 && count <= 14;
 }
@@ -287,14 +298,20 @@ export async function loadEpisodeBundle(
   cardsForVideo: ReviewCard[],
   transTo: TransTo,
   deps: PickerDeps,
+  preloadedTopicsRaw?: string | null,
 ): Promise<EpisodeBundle | null> {
   const lines = parseSRT(record.subtitleText || '');
   if (!lines.length) return null;
-  const [trans, levels, phrases] = await Promise.all([
+  const [trans, rawLevels, phrases, topicsRaw] = await Promise.all([
     (deps.readTrans ?? readCachedTransLines)(record.id, lines, transTo).catch(() => null),
     (deps.readLevels ?? readLevels)(record.id, lines).catch(() => null),
     (deps.readPhrases ?? (async (id, srt) => (await readPhrases(id, srt))?.items ?? []))(record.id, record.subtitleText).catch(() => []),
+    preloadedTopicsRaw !== undefined
+      ? Promise.resolve(preloadedTopicsRaw)
+      : (deps.readTopicsRaw ?? (id => readCacheText(id, 'topics')))(record.id).catch(() => null),
   ]);
+  const topicLevels = extractTopicLineLevels(topicsRaw, lines);
+  const levels = mergeLineLevels(lines.length, rawLevels, topicLevels);
   const looked = (deps.getLooked ?? getLooked)(record.id);
   const positions = {
     watchPos: (deps.getWatchPos ?? getWatchPos)(record.id),

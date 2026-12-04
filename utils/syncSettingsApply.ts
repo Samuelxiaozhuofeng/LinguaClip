@@ -28,7 +28,7 @@ export const SAFE_SYNC_SETTING_KEYS = [
 ] as const;
 
 // Device-specific fields kept local (never synced across Desktop ↔ Phone).
-const LOCAL_PRACTICE_FIELDS = new Set(['saveClips', 'clipKind', 'videoShare', 'homeLayout', 'custom']);
+const LOCAL_PRACTICE_FIELDS = new Set(['saveClips', 'clipKind', 'videoShare', 'homeLayout', 'custom', 'speakDrillBand']);
 const LOCAL_WATCH_PREF_FIELDS = new Set(['pin', 'list', 'listPct', 'readerSize', 'chosen']);
 
 const BLOCKED_SETTING_KEYS = new Set<string>([

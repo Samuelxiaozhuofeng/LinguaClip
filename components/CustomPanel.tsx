@@ -31,6 +31,24 @@ export const paceOf = (lm: LearningMode, bpm?: BlurPlaybackMode): PaceMode =>
 
 const needsLabels = (cfg: CustomConfig) => cfg.level !== null && canCloze();
 
+// 无 AI 时面板隐藏等级并把工作态 level 置 null，写回配置时必须保留原等级，避免悄悄清空设置里的「我的水平」。
+export function mergeCustomConfigToSave(
+  prev: CustomConfig,
+  next: CustomConfig,
+  hasAi: boolean,
+): CustomConfig | null {
+  const merged: CustomConfig = hasAi ? next : { ...next, level: prev.level };
+  if (
+    prev.on === merged.on
+    && prev.minutes === merged.minutes
+    && prev.level === merged.level
+    && prev.others === merged.others
+  ) {
+    return null;
+  }
+  return merged;
+}
+
 // The next set for "next set" on the done overlay: same choices, from the saved
 // position. Only the saved labels — never waits on the AI.
 export async function nextPick(record: VideoRecord, cfg: CustomConfig, pace: PaceMode): Promise<CustomPick | null> {
@@ -111,8 +129,8 @@ const CustomPanel: React.FC<{
   const empty = custom && (!want || labels) && !preview;
 
   const saveCfgIfChanged = () => {
-    const prev = getCustomConfig();
-    if (prev.on !== cfg.on || prev.minutes !== cfg.minutes || prev.level !== cfg.level) saveCustomConfig(cfg);
+    const next = mergeCustomConfigToSave(getCustomConfig(), cfg, hasAi);
+    if (next) saveCustomConfig(next);
   };
   const start = (timeOnly = false) => {
     if (read) { if (readBy !== getWatchPrefs().readBy) saveWatchPrefs({ readBy }); onStart({ kind: 'read', by: readBy }); return; }

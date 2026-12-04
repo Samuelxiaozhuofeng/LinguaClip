@@ -117,7 +117,7 @@ assert.throws(() => parseLevelResponse('sorry', 1));
   globalThis.__pro = { Reader: null, Listen: null };
   const out2 = join(tmpdir(), `custom-resume-${process.pid}.mjs`);
   await build({
-    stdin: { contents: "export { resumeChoice } from './components/CustomPanel'; export { getLastWay, setLastWay } from './utils/storage';", resolveDir: '.', loader: 'ts' },
+    stdin: { contents: "export { resumeChoice, mergeCustomConfigToSave } from './components/CustomPanel'; export { getLastWay, setLastWay } from './utils/storage';", resolveDir: '.', loader: 'ts' },
     bundle: true, format: 'esm', outfile: out2, platform: 'node', jsx: 'automatic', logLevel: 'error',
     plugins: [{
       name: 'stubs',
@@ -164,6 +164,25 @@ assert.throws(() => parseLevelResponse('sorry', 1));
   const noReader = await load({ Reader: null, Listen: null });
   noReader.setLastWay('v1', 'read');
   assert.equal(await noReader.resumeChoice(rec, 'dictation'), null, 'last read but no Pro reader: the panel asks');
+
+  // 11. No-AI CustomPanel save preserves existing user level ("我的水平") and skips no-op writes
+  const { mergeCustomConfigToSave } = withReader;
+  const prevB2 = { on: false, minutes: 15, level: 'B2', others: 'play' };
+  assert.equal(
+    mergeCustomConfigToSave(prevB2, { on: false, minutes: 15, level: null, others: 'play' }, false),
+    null,
+    'no-AI panel with only working level=null must not treat config as changed',
+  );
+  assert.deepEqual(
+    mergeCustomConfigToSave(prevB2, { on: true, minutes: 10, level: null, others: 'skip' }, false),
+    { on: true, minutes: 10, level: 'B2', others: 'skip' },
+    'no-AI panel saving other custom fields preserves saved level B2',
+  );
+  assert.deepEqual(
+    mergeCustomConfigToSave(prevB2, { on: false, minutes: 15, level: null, others: 'play' }, true),
+    { on: false, minutes: 15, level: null, others: 'play' },
+    'AI-enabled panel explicitly clearing level saves level=null',
+  );
 }
 
 console.log('test-custom: all passed');

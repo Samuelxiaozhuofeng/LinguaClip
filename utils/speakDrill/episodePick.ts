@@ -31,7 +31,15 @@ import {
 } from './filter';
 import { buildSections, sectionLengthOf } from '../sections';
 import { getReadPos } from '../readLooked';
-import { getCustomPos, getWatchPos } from '../storage';
+import { getCustomPos, getSpeakDrillBand, getUserLevel, getWatchPos } from '../storage';
+import {
+  classifyLineLevel,
+  extractTopicLineLevelsFromTopics,
+  mergeLineLevels,
+  pickableIndicesByLevel,
+  targetLevelsFor,
+  type Level,
+} from './level';
 import { extractQueryTerms, scanSceneCandidates, type SceneSearchDeps } from './scenes';
 import { isSchedDue, lineDrillKey } from './schedule';
 import { readSpeakExcluded, readSpeakSchedule } from './store';
@@ -59,7 +67,11 @@ export type TopicDeps = PickerDeps & SceneSearchDeps & SpeakAiDeps & {
   mergeTrans?: typeof mergeTransLines;
 };
 
-function eligibleIndicesOf(ep: EpisodeBundle, excluded: Record<string, number>): number[] {
+function eligibleIndicesOf(
+  ep: EpisodeBundle,
+  excluded: Record<string, number>,
+  dueOpts?: { sched: Record<string, { box: number; dueAt: number; lastAt: number }>; now: number },
+): number[] {
   const out: number[] = [];
   for (let i = 0; i < ep.lines.length; i++) {
     const key = lineDrillKey(ep.record.id, ep.lines[i].startTime);
@@ -71,6 +83,7 @@ function eligibleIndicesOf(ep: EpisodeBundle, excluded: Record<string, number>):
       sourceKind: ep.sourceKind,
       level: ep.levels?.[i],
       excluded: !!excluded[key],
+      skipLength: dueOpts ? isSchedDue(dueOpts.sched[key], dueOpts.now) : false,
     })) {
       out.push(i);
     }
@@ -120,11 +133,55 @@ function summarizeEpisode(ep: EpisodeBundle, eligibleCount: number, deps: TopicD
   };
 }
 
+function resolveTargetLevels(deps: TopicDeps): Level[] | null {
+  return targetLevelsFor(
+    (deps.getUserLevel ?? getUserLevel)(),
+    (deps.getSpeakDrillBand ?? getSpeakDrillBand)(),
+  );
+}
+
+function exemptLineSetOf(
+  ep: EpisodeBundle,
+  sched: Record<string, { box: number; dueAt: number; lastAt: number }>,
+  now: number,
+): Set<number> {
+  const out = new Set<number>();
+  for (const c of ep.cards) {
+    if (c.start < 0) continue;
+    const idx = findLineIndexByStart(ep.lines, c.start);
+    if (idx < 0) continue;
+    if ((c.deck === 'line' && c.saved) || (c.deck === 'word' && !c.mastered && c.word)) out.add(idx);
+  }
+  for (let i = 0; i < ep.lines.length; i++) {
+    if (isSchedDue(sched[lineDrillKey(ep.record.id, ep.lines[i].startTime)], now)) out.add(i);
+  }
+  return out;
+}
+
+async function loadEpisodeState(videoId: string, deps: TopicDeps, withTopics = false) {
+  const now = (deps.now ?? Date.now)();
+  const uiLang = deps.uiLang ?? getLang();
+  const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
+  const targetLevels = resolveTargetLevels(deps);
+  const [record, cards, sched, excluded, rawTopics] = await Promise.all([
+    (deps.getVideo ?? getVideoRecord)(videoId),
+    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
+    (deps.readSched ?? readSpeakSchedule)(),
+    (deps.readExcluded ?? readSpeakExcluded)(),
+    withTopics ? (deps.readTopicsRaw ?? (id => readCacheText(id, 'topics')))(videoId).catch(() => null) : Promise.resolve(undefined),
+  ]);
+  const eligible = !!record && isEligibleRecord(record, uiLang);
+  const ep = eligible ? await loadEpisodeBundle(record, cards.filter(c => c.videoId === videoId), transTo, deps, rawTopics) : null;
+  return { now, uiLang, transTo, targetLevels, record, sched, excluded, rawTopics: rawTopics ?? null, ep };
+}
+
 function buildEligibleCandidates(
   ep: EpisodeBundle,
   excluded: Record<string, number>,
   sched: Record<string, { box: number; dueAt: number; lastAt: number }>,
   now: number,
+  targetLevels: readonly Level[] | null,
+  extraExempt?: ReadonlySet<number>,
 ): EligibleCandidate[] {
   const savedSet = new Set<number>();
   const wordMap = new Map<number, string>();
@@ -141,16 +198,27 @@ function buildEligibleCandidates(
   }
 
   const out: EligibleCandidate[] = [];
-  for (const i of eligibleIndicesOf(ep, excluded)) {
+  for (const i of eligibleIndicesOf(ep, excluded, { sched, now })) {
     const line = ep.lines[i];
     const key = lineDrillKey(ep.record.id, line.startTime);
     let reason: DrillReason = 'recent';
     let reasonLabel: string | undefined;
     let tier = 3;
-    if (isSchedDue(sched[key], now)) { reason = 'due'; tier = 0; }
-    else if (savedSet.has(i)) { reason = 'saved'; tier = 1; }
-    else if (wordMap.has(i)) { reason = 'word'; reasonLabel = wordMap.get(i); tier = 2; }
+    let exempt = !!extraExempt?.has(i);
+    if (isSchedDue(sched[key], now)) { reason = 'due'; tier = 0; exempt = true; }
+    else if (savedSet.has(i)) { reason = 'saved'; tier = 1; exempt = true; }
+    else if (wordMap.has(i)) { reason = 'word'; reasonLabel = wordMap.get(i); tier = 2; exempt = true; }
     else if (phraseMap.has(i)) { reason = 'phrase'; reasonLabel = phraseMap.get(i); tier = 2; }
+
+    let levelRank: 0 | 1 = 0;
+    if (!exempt) {
+      const match = classifyLineLevel(ep.levels?.[i], targetLevels);
+      if (match === 'out') continue;
+      if (match === 'unknown') {
+        levelRank = 1;
+        tier = reason === 'phrase' ? 4 : 4.5;
+      }
+    }
 
     const zhRaw = ep.trans?.[i];
     out.push({
@@ -161,6 +229,7 @@ function buildEligibleCandidates(
       reason,
       reasonLabel,
       hasZh: typeof zhRaw === 'string' && zhRaw.trim().length > 0,
+      levelRank,
     });
   }
   return out;
@@ -178,11 +247,14 @@ function makePlan(lang: string, items: DrillItem[], skippedNoZh: number, emptyLi
 
 /** 列出当前语言的全部可练素材（含真学过标记，按最近学习时间降序）。 */
 export async function listDrillEpisodesData(lang: string, deps: TopicDeps = {}): Promise<DrillEpisodeSummary[]> {
+  const now = (deps.now ?? Date.now)();
   const uiLang = deps.uiLang ?? getLang();
   const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
-  const [records, cards, excluded] = await Promise.all([
+  const targetLevels = resolveTargetLevels(deps);
+  const [records, cards, sched, excluded] = await Promise.all([
     (deps.listVideos ?? getAllVideoRecords)(),
     (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
+    (deps.readSched ?? readSpeakSchedule)(),
     (deps.readExcluded ?? readSpeakExcluded)(),
   ]);
   const langRecords = records.filter(r => isEligibleRecord(r, uiLang) && resolveDrillLang(r) === lang);
@@ -200,7 +272,9 @@ export async function listDrillEpisodesData(lang: string, deps: TopicDeps = {}):
     await Promise.all(langRecords.map(async r => {
       const ep = await loadEpisodeBundle(r, cardsByVideo.get(r.id) ?? [], transTo, deps);
       if (!ep) return null;
-      return summarizeEpisode(ep, eligibleIndicesOf(ep, excluded).length, deps);
+      const base = eligibleIndicesOf(ep, excluded, { sched, now });
+      const pickable = pickableIndicesByLevel(ep.levels, base, exemptLineSetOf(ep, sched, now), targetLevels);
+      return summarizeEpisode(ep, pickable.length, deps);
     }))
   ).filter((s): s is DrillEpisodeSummary => !!s);
 
@@ -209,27 +283,25 @@ export async function listDrillEpisodesData(lang: string, deps: TopicDeps = {}):
 
 /** 读取单集页初始信息：短集判定、无 AI 三段、已缓存话题（纯读盘，绝不调 AI）。 */
 export async function getEpisodePickInfoData(videoId: string, deps: TopicDeps = {}): Promise<EpisodePickInfo | null> {
-  const uiLang = deps.uiLang ?? getLang();
-  const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
-  const [record, cards, excluded, rawTopics] = await Promise.all([
-    (deps.getVideo ?? getVideoRecord)(videoId),
-    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
-    (deps.readExcluded ?? readSpeakExcluded)(),
-    (deps.readTopicsRaw ?? (id => readCacheText(id, 'topics')))(videoId).catch(() => null),
-  ]);
-  if (!record || !isEligibleRecord(record, uiLang)) return null;
-  const ep = await loadEpisodeBundle(record, cards.filter(c => c.videoId === videoId), transTo, deps);
+  const { now, uiLang, targetLevels, sched, excluded, rawTopics, ep } = await loadEpisodeState(videoId, deps, true);
   if (!ep) return null;
 
-  const eligible = eligibleIndicesOf(ep, excluded);
-  const eligibleSet = new Set(eligible);
-  const parsed = parseTopicsCache(rawTopics, ep.lines, eligibleSet, uiLang);
-  const cachedTopics = parsed ? hydrateTopicsWithSamples(parsed, ep.trans) : null;
+  const baseEligible = eligibleIndicesOf(ep, excluded);
+  const pickEligible = eligibleIndicesOf(ep, excluded, { sched, now });
+  const pickable = pickableIndicesByLevel(ep.levels, pickEligible, exemptLineSetOf(ep, sched, now), targetLevels);
+  const parsed = parseTopicsCache(rawTopics, ep.lines, new Set(baseEligible), uiLang);
+  const cachedTopics = parsed
+    ? hydrateTopicsWithSamples(parsed, ep.trans, undefined, {
+      mergedLevels: ep.levels,
+      pickableSet: targetLevels ? new Set(pickable) : null,
+    })
+    : null;
   return {
-    summary: summarizeEpisode(ep, eligible.length, deps),
-    isShort: isShortEpisode(eligible.length),
-    segments: computeTimeSegments(ep.lines, eligible),
+    summary: summarizeEpisode(ep, pickable.length, deps),
+    isShort: isShortEpisode(baseEligible.length),
+    segments: computeTimeSegments(ep.lines, pickable),
     cachedTopics,
+    pickableLines: pickable,
   };
 }
 
@@ -243,22 +315,21 @@ export async function analyzeEpisodeTopicsData(
   deps: TopicDeps = {},
 ): Promise<EpisodeTopicsData> {
   if (signal?.aborted) throw new AiError('aborted', 'Request aborted');
-  const uiLang = deps.uiLang ?? getLang();
-  const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
-  const [record, cards, excluded, rawTopics] = await Promise.all([
-    (deps.getVideo ?? getVideoRecord)(videoId),
-    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
-    (deps.readExcluded ?? readSpeakExcluded)(),
-    (deps.readTopicsRaw ?? (id => readCacheText(id, 'topics')))(videoId).catch(() => null),
-  ]);
+  const { now, uiLang, transTo, targetLevels, record, sched, excluded, rawTopics, ep } = await loadEpisodeState(videoId, deps, true);
   if (!record || !isEligibleRecord(record, uiLang)) throw new Error('episode unavailable');
-  const ep = await loadEpisodeBundle(record, cards.filter(c => c.videoId === videoId), transTo, deps);
   if (!ep) throw new Error('episode has no subtitles');
 
   const eligible = eligibleIndicesOf(ep, excluded);
   const eligibleSet = new Set(eligible);
+  const exemptSet = exemptLineSetOf(ep, sched, now);
   const cached = parseTopicsCache(rawTopics, ep.lines, eligibleSet, uiLang);
-  if (cached) return hydrateTopicsWithSamples(cached, ep.trans);
+  if (cached) {
+    const pickable = pickableIndicesByLevel(ep.levels, eligible, exemptSet, targetLevels);
+    return hydrateTopicsWithSamples(cached, ep.trans, undefined, {
+      mergedLevels: ep.levels,
+      pickableSet: targetLevels ? new Set(pickable) : null,
+    });
+  }
 
   if (signal?.aborted) throw new AiError('aborted', 'Request aborted');
   const ready = deps.hasAi ? deps.hasAi() : !!aiRouter('speak');
@@ -305,7 +376,12 @@ export async function analyzeEpisodeTopicsData(
     await (deps.writeTopicsRaw ?? ((id, text) => writeCacheText(id, 'topics', text)))(videoId, JSON.stringify(cacheObj)).catch(() => {});
   }
 
-  return hydrateTopicsWithSamples(cacheObj, ep.trans, parsed.zhByLine);
+  const mergedLevels = mergeLineLevels(ep.lines.length, ep.levels, extractTopicLineLevelsFromTopics(cacheObj.topics));
+  const pickable = pickableIndicesByLevel(mergedLevels, eligible, exemptSet, targetLevels);
+  return hydrateTopicsWithSamples(cacheObj, ep.trans, parsed.zhByLine, {
+    mergedLevels,
+    pickableSet: targetLevels ? new Set(pickable) : null,
+  });
 }
 
 /** 单集页「都不是？自己说」：复用场景检索的 AI 扩词 + 本地扫 + 精排，范围限定这一集。 */
@@ -361,26 +437,18 @@ export async function searchEpisodeCustomData(
 /** 按选中的话题挑出一轮：话题间轮流、不相邻、不够用本集其它可练句补齐、从不让 AI 现编。 */
 export async function buildTopicRoundData(
   videoId: string,
-  opts: { topics: { title: string; lineIndices: number[] }[]; size: number },
+  opts: { topics: { title: string; lineIndices: number[]; exemptLevel?: boolean }[]; size: number },
   deps: TopicDeps = {},
 ): Promise<DrillRoundPlan> {
-  const now = (deps.now ?? Date.now)();
-  const uiLang = deps.uiLang ?? getLang();
-  const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
   const hasAi = (deps.hasAi ?? (() => !!aiRouter('translate')))();
-  const [record, cards, sched, excluded] = await Promise.all([
-    (deps.getVideo ?? getVideoRecord)(videoId),
-    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
-    (deps.readSched ?? readSpeakSchedule)(),
-    (deps.readExcluded ?? readSpeakExcluded)(),
-  ]);
-  if (!record || !isEligibleRecord(record, uiLang)) {
-    return makePlan(record ? resolveDrillLang(record) : (uiLang === 'zh' ? 'en' : 'ja'), [], 0, true);
-  }
-  const ep = await loadEpisodeBundle(record, cards.filter(c => c.videoId === videoId), transTo, deps);
-  if (!ep) return makePlan(resolveDrillLang(record), [], 0, true);
+  const { now, uiLang, targetLevels, record, sched, excluded, ep } = await loadEpisodeState(videoId, deps);
+  if (!ep) return makePlan(record ? resolveDrillLang(record) : (uiLang === 'zh' ? 'en' : 'ja'), [], 0, true);
 
-  const allEligible = buildEligibleCandidates(ep, excluded, sched, now);
+  const extraExempt = new Set<number>();
+  for (const t of opts.topics) {
+    if (t.exemptLevel) for (const idx of t.lineIndices) extraExempt.add(idx);
+  }
+  const allEligible = buildEligibleCandidates(ep, excluded, sched, now, targetLevels, extraExempt);
   const candByLine = new Map(allEligible.map(c => [c.lineIndex, c]));
   const { picked, skippedNoZh } = pickTopicLines({
     topics: opts.topics,
@@ -404,24 +472,12 @@ export async function buildSegmentRoundData(
   size = 10,
   deps: TopicDeps = {},
 ): Promise<DrillRoundPlan> {
-  const now = (deps.now ?? Date.now)();
-  const uiLang = deps.uiLang ?? getLang();
-  const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
   const hasAi = (deps.hasAi ?? (() => !!aiRouter('translate')))();
-  const [record, cards, sched, excluded] = await Promise.all([
-    (deps.getVideo ?? getVideoRecord)(videoId),
-    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
-    (deps.readSched ?? readSpeakSchedule)(),
-    (deps.readExcluded ?? readSpeakExcluded)(),
-  ]);
-  if (!record || !isEligibleRecord(record, uiLang)) {
-    return makePlan(record ? resolveDrillLang(record) : (uiLang === 'zh' ? 'en' : 'ja'), [], 0, true);
-  }
-  const ep = await loadEpisodeBundle(record, cards.filter(c => c.videoId === videoId), transTo, deps);
-  if (!ep) return makePlan(resolveDrillLang(record), [], 0, true);
+  const { now, uiLang, targetLevels, record, sched, excluded, ep } = await loadEpisodeState(videoId, deps);
+  if (!ep) return makePlan(record ? resolveDrillLang(record) : (uiLang === 'zh' ? 'en' : 'ja'), [], 0, true);
 
   const segSet = new Set<0 | 1 | 2>(segments);
-  const allEligible = buildEligibleCandidates(ep, excluded, sched, now)
+  const allEligible = buildEligibleCandidates(ep, excluded, sched, now, targetLevels)
     .filter(c => segSet.has(segmentIndexForLine(ep.lines, c.lineIndex)));
   const candByLine = new Map(allEligible.map(c => [c.lineIndex, c]));
   const { picked, skippedNoZh } = pickTopicLines({

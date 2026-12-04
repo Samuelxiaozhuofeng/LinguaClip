@@ -4,8 +4,10 @@ import { aiRouter } from '../aiConfig';
 import { getLang } from '../i18n';
 import { getAllCards } from '../review';
 import type { ReviewCard } from '../reviewSchedule';
+import { getSpeakDrillBand, getUserLevel } from '../storage';
 import { getAllVideoRecords, getVideoRecord } from '../videoStorage';
 import type { DrillItem, DrillReason, DrillRoundPlan } from './contract';
+import { classifyLineLevel, targetLevelsFor } from './level';
 import {
   findLineIndexByStart,
   isEligibleLine,
@@ -148,6 +150,10 @@ export async function buildAutoRoundData(
   const size = Math.max(1, opts.size ?? DEFAULT_ROUND_SIZE);
   const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
   const hasAi = (deps.hasAi ?? (() => !!aiRouter('translate')))();
+  const targetLevels = targetLevelsFor(
+    (deps.getUserLevel ?? getUserLevel)(),
+    (deps.getSpeakDrillBand ?? getSpeakDrillBand)(),
+  );
 
   const [records, cards, sched, excluded, aiItems] = await Promise.all([
     (deps.listVideos ?? getAllVideoRecords)(),
@@ -227,6 +233,8 @@ export async function buildAutoRoundData(
     for (let i = 0; i < ep.lines.length; i++) {
       const line = ep.lines[i];
       const key = lineDrillKey(ep.record.id, line.startTime);
+      const schedEntry = sched[key];
+      const due = isSchedDue(schedEntry, now);
       if (!isEligibleLine({
         text: line.text,
         lang: ep.lang,
@@ -235,12 +243,12 @@ export async function buildAutoRoundData(
         sourceKind: ep.sourceKind,
         level: ep.levels?.[i],
         excluded: !!excluded[key],
+        skipLength: due,
       })) continue;
 
       const baseScore = scoreLine(line.text, ep.lang, ep.sourceKind);
-      const schedEntry = sched[key];
 
-      if (isSchedDue(schedEntry, now)) {
+      if (due && schedEntry) {
         const overdue = Math.min(30, Math.max(0, (now - schedEntry.dueAt) / DAY_MS) * 2);
         candidates.push({
           item: makeMaterialDrillItem(ep, i, 'due'),
@@ -283,18 +291,22 @@ export async function buildAutoRoundData(
           isAi: false,
         });
       } else if (ep.studied && i <= ep.watchedMax) {
+        const match = classifyLineLevel(ep.levels?.[i], targetLevels);
+        if (match === 'out') continue;
         candidates.push({
           item: makeMaterialDrillItem(ep, i, 'recent'),
-          tier: 3,
+          tier: match === 'in' ? 3 : 3.5,
           score: baseScore + recentBoost,
           videoId: ep.record.id,
           lineIndex: i,
           isAi: false,
         });
       } else {
+        const match = classifyLineLevel(ep.levels?.[i], targetLevels);
+        if (match === 'out') continue;
         candidates.push({
           item: makeMaterialDrillItem(ep, i, 'fallback'),
-          tier: 4,
+          tier: match === 'in' ? 4 : 4.5,
           score: baseScore,
           videoId: ep.record.id,
           lineIndex: i,
@@ -327,6 +339,10 @@ export async function buildEpisodeRoundData(
   const transTo: TransTo = uiLang === 'en' ? 'en' : 'zh';
   const hasAi = (deps.hasAi ?? (() => !!aiRouter('translate')))();
   const count = Math.max(1, size);
+  const targetLevels = targetLevelsFor(
+    (deps.getUserLevel ?? getUserLevel)(),
+    (deps.getSpeakDrillBand ?? getSpeakDrillBand)(),
+  );
 
   const [record, cards, sched, excluded] = await Promise.all([
     (deps.getVideo ?? getVideoRecord)(videoId),
@@ -359,6 +375,7 @@ export async function buildEpisodeRoundData(
   for (let i = 0; i < ep.lines.length; i++) {
     const line = ep.lines[i];
     const key = lineDrillKey(record.id, line.startTime);
+    const due = isSchedDue(sched[key], now);
     if (!isEligibleLine({
       text: line.text,
       lang: ep.lang,
@@ -367,15 +384,23 @@ export async function buildEpisodeRoundData(
       sourceKind: ep.sourceKind,
       level: ep.levels?.[i],
       excluded: !!excluded[key],
+      skipLength: due,
     })) continue;
 
     let reason: DrillReason = 'recent';
     let reasonLabel: string | undefined;
     let tier = 3;
-    if (isSchedDue(sched[key], now)) { reason = 'due'; tier = 0; }
-    else if (savedSet.has(i)) { reason = 'saved'; tier = 1; }
-    else if (wordMap.has(i)) { reason = 'word'; reasonLabel = wordMap.get(i); tier = 2; }
+    let exempt = false;
+    if (due) { reason = 'due'; tier = 0; exempt = true; }
+    else if (savedSet.has(i)) { reason = 'saved'; tier = 1; exempt = true; }
+    else if (wordMap.has(i)) { reason = 'word'; reasonLabel = wordMap.get(i); tier = 2; exempt = true; }
     else if (phraseMap.has(i)) { reason = 'phrase'; reasonLabel = phraseMap.get(i); tier = 2; }
+
+    if (!exempt) {
+      const match = classifyLineLevel(ep.levels?.[i], targetLevels);
+      if (match === 'out') continue;
+      if (match === 'unknown') tier = reason === 'phrase' ? 4 : 4.5;
+    }
 
     candidates.push({
       item: makeMaterialDrillItem(ep, i, reason, reasonLabel),

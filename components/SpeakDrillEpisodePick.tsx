@@ -2,8 +2,10 @@
 import React, { useMemo, useRef } from 'react';
 import { Check, ChevronLeft, Loader2, Search, Sparkles } from 'lucide-react';
 import type { EpisodeTimeSegment } from '../utils/speakDrill/contract';
+import { computeEpisodeTopicTargetCount } from '../utils/speakDrill/topics';
 import type { useSpeakDrillPick } from '../hooks/useSpeakDrillPick';
 import { useT } from '../utils/i18n';
+import { getSpeakDrillBand, getUserLevel } from '../utils/storage';
 import { DrillShell, Kbd, formatEpisodeMeta } from './SpeakDrillHome';
 import VideoCover from './VideoCover';
 import { Btn, Card, Seg, inputCls } from './ui';
@@ -21,6 +23,7 @@ function formatSegmentLabel(seg: EpisodeTimeSegment, t: ReturnType<typeof useT>)
 export interface SpeakDrillEpisodePickProps {
   pick: ReturnType<typeof useSpeakDrillPick>;
   aiReady: boolean;
+  onOpenSettings?: () => void;
 }
 
 const SIZE_OPTIONS: { value: 5 | 10 | 15; label: string }[] = [
@@ -29,7 +32,7 @@ const SIZE_OPTIONS: { value: 5 | 10 | 15; label: string }[] = [
   { value: 15, label: '15' },
 ];
 
-export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pick, aiReady }) => {
+export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pick, aiReady, onOpenSettings }) => {
   const {
     pickEp: info,
     pickLoading: loading,
@@ -71,7 +74,7 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
     if (topicsData) {
       for (const idx of selectedTopics) {
         const topic = topicsData.topics[idx];
-        if (!topic) continue;
+        if (!topic || topic.lines.length === 0) continue;
         count++;
         for (const l of topic.lines) lineSet.add(l.line);
       }
@@ -97,8 +100,16 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
   }
 
   const { summary, isShort, segments } = info;
-  const directCount = Math.min(isShort ? 5 : 10, Math.max(1, summary.eligibleLines));
-  const targetTopicLines = Math.min(roundSize, Math.max(1, summary.eligibleLines));
+  const userLevel = getUserLevel();
+  const band = getSpeakDrillBand();
+  const directCount = Math.min(isShort ? 5 : 10, summary.eligibleLines);
+  const targetTopicLines = computeEpisodeTopicTargetCount({
+    eligibleLines: summary.eligibleLines,
+    pickableLines: info.pickableLines,
+    customSelected,
+    customLineIndices: customItems?.map(it => it.lineIndex).filter((n): n is number => typeof n === 'number'),
+    roundSize,
+  });
   const segEligibleTotal = segments
     .filter(s => selectedSegments.has(s.index))
     .reduce((acc, s) => acc + s.eligibleCount, 0);
@@ -127,6 +138,18 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
           </div>
           {isShort && (
             <p className="mt-3.5 text-xs text-mute">{t('speakDrill.shortEpHint')}</p>
+          )}
+          {userLevel && (
+            <div className="mt-3.5 pt-3 border-t border-line text-xs text-mute">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                disabled={!onOpenSettings}
+                className="text-left text-mute hover:text-ink transition-colors underline decoration-line hover:decoration-ink underline-offset-4 disabled:no-underline disabled:cursor-default"
+              >
+                {t('speakDrill.levelEpBanner', { level: userLevel, band: t(`speakDrill.levelBand.${band}`) })}
+              </button>
+            </div>
           )}
         </Card>
 
@@ -219,22 +242,32 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {topicsData.topics.map((topic, idx) => {
-                const on = selectedTopics.has(idx);
+                const empty = topic.lines.length === 0;
+                const on = !empty && selectedTopics.has(idx);
                 return (
                   <button
                     key={`${topic.title}-${idx}`}
                     type="button"
+                    disabled={empty}
                     aria-pressed={on}
-                    data-speak-enter-start=""
-                    onClick={() => onToggleTopic(idx)}
+                    data-speak-enter-start={!empty ? '' : undefined}
+                    onClick={() => { if (!empty) onToggleTopic(idx); }}
                     className={`relative text-left rounded-xl border-[1.5px] p-3.5 transition-colors flex flex-col ${
-                      on ? 'border-accent bg-accent-soft' : 'border-line bg-page hover:border-faint'
+                      empty
+                        ? 'border-line bg-paper/60 opacity-55 cursor-not-allowed'
+                        : on
+                          ? 'border-accent bg-accent-soft'
+                          : 'border-line bg-page hover:border-faint'
                     }`}
                   >
                     <span
                       aria-hidden="true"
                       className={`absolute top-3 right-3 w-[18px] h-[18px] rounded-full border flex items-center justify-center ${
-                        on ? 'bg-accent border-accent text-white' : 'border-faint'
+                        empty
+                          ? 'border-line bg-shade'
+                          : on
+                            ? 'bg-accent border-accent text-white'
+                            : 'border-faint'
                       }`}
                     >
                       {on && <Check size={11} strokeWidth={3} />}
@@ -252,8 +285,15 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
                         ))}
                       </ul>
                     )}
-                    <div className="mt-auto pt-2 text-[11px] text-mute">
-                      {t('speakDrill.topicLineCount', { n: topic.lines.length })}
+                    <div className="mt-auto pt-2 flex flex-col gap-0.5 text-[11px] text-mute">
+                      {topic.dominantLevel && (
+                        <span>{t('speakDrill.levelTopicMode', { level: topic.dominantLevel })}</span>
+                      )}
+                      <span>
+                        {empty
+                          ? t('speakDrill.topicNoLevelMatch')
+                          : t('speakDrill.topicLineCount', { n: topic.lines.length })}
+                      </span>
                     </div>
                   </button>
                 );
@@ -340,11 +380,11 @@ export const SpeakDrillEpisodePick: React.FC<SpeakDrillEpisodePickProps> = ({ pi
                     ? t('speakDrill.selectedSummary', { k: selectedCount, n: uniqueLinesCount })
                     : t('speakDrill.pickOneHint')}
                 </span>
-                <Btn tone="accent" disabled={selectedCount === 0} onClick={onStartTopics}>
-                  {selectedCount > 0
+                <Btn tone="accent" disabled={selectedCount === 0 || targetTopicLines === 0} onClick={onStartTopics}>
+                  {selectedCount > 0 && targetTopicLines > 0
                     ? t('speakDrill.startPickedBtn', { n: targetTopicLines })
                     : t('speakDrill.startPickedIdle')}
-                  {selectedCount > 0 && <Kbd onAccent>{t('speakDrill.enterKey')}</Kbd>}
+                  {selectedCount > 0 && targetTopicLines > 0 && <Kbd onAccent>{t('speakDrill.enterKey')}</Kbd>}
                 </Btn>
               </div>
             </div>
