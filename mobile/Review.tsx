@@ -1,17 +1,12 @@
-// Review on the phone (docs/mobile-web.md 8, docs/android-roadmap.md M2.5, docs/review.md):
-// today's due sentence cards, then word cards (FSRS). Supports "Got it" (masteredBtn),
-// delete-with-undo (holding standalone clips during the 6s undo window), skip / mid-session
-// defer (utils/reviewDefer.ts), front/back word speaker (speakWordAux -> clip fallback),
-// clips/ fallback when original audio is missing, and entry to the full-screen CardLibrary.
+// Review on the phone (docs/mobile-web.md 8, docs/android-roadmap.md M2.5, docs/review.md,
+// docs/android.md「碎片复习与长音频定位」): due sentence cards then word cards (FSRS), filtered by
+// language chips (>=2 due languages) and sliced into configurable batches (10 / 20 / all).
+// Audio sentence cards offer a front-face Dictate / Listen-only toggle; silent & word cards stay unchanged.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { Rating, type Grade } from 'ts-fsrs';
-import type { VideoRecord } from '../types';
-import type { ReviewCard, Removed } from '../utils/review';
+import type { Removed } from '../utils/review';
 import {
-  deckCounts,
-  dueQueue,
-  getAllCards,
   gradeOf,
   previewDue,
   recordOutcome,
@@ -19,21 +14,21 @@ import {
   restoreCard,
   schedule,
   setMastered,
-  subscribeCards,
 } from '../utils/review';
 import { deferCard } from '../utils/reviewDefer';
-import { cardLangs, type DeckLang } from '../utils/deckLang';
 import { detectLang, type DictLang } from '../utils/dictionary';
-import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { getAudioPaddingConfig, getMasteredBtn, getWordFront } from '../utils/storage';
 import { useT } from '../utils/i18n';
-import { hasKana, loadJa } from '../utils/japanese';
 import { countLine, usePracticeClock } from '../utils/today';
 import { loadWords } from '../utils/wordTimes';
 import { CAN_SPEAK_WORD, speakWordAux, stopWordAux } from './platform/wordPlatform';
 import { holdCardClips, refillClipsAfterRestore, warmClipsRuntime } from './review/nativeRuntime';
 import { removeCardFromQueue, roundSummaryCounts, shouldDeferCard } from './review/cardFilter';
-import { findCardMedia, locateWordInLine, resolveContinueRecord, useReviewClip, type FoundCardMedia } from './review/useReviewClip';
+import { useReviewBatch } from './review/useReviewBatch';
+import { LangChips } from './review/LangChips';
+import { LineModeToggle, ListenOnlyFace } from './review/ListenOnlyFace';
+import { ReviewDone } from './review/ReviewDone';
+import { findCardMedia, locateWordInLine, useReviewClip, type FoundCardMedia } from './review/useReviewClip';
 import { UndoToast } from './review/UndoToast';
 import { Dictation, GradeBar, SilentLineFace, WordFace } from './ReviewFaces';
 import { btnPlain, btnPrimary } from './ui';
@@ -47,10 +42,6 @@ export const Review: React.FC<{
   onOpenRecord?: (id: string) => void;
 }> = ({ onBack, onOpenLibrary, onOpenRecord }) => {
   const t = useT();
-  const [queue, setQueue] = useState<ReviewCard[] | null | 'error'>(null);
-  const [langs, setLangs] = useState<Map<string, DeckLang>>(() => new Map());
-  const [continueRec, setContinueRec] = useState<VideoRecord | null>(null);
-  const [totalDue, setTotalDue] = useState<number>(0);
   const [round, setRound] = useState(0);
   const [idx, setIdx] = useState(0);
   const [found, setFound] = useState<FoundCardMedia | null>(null);
@@ -60,7 +51,6 @@ export const Review: React.FC<{
   const [at, setAt] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [undo, setUndo] = useState<UndoState | null>(null);
-  const [more, setMore] = useState<ReviewCard[] | null>(null);
   const [restored, setRestored] = useState(0);
 
   const front = useMemo(getWordFront, []);
@@ -69,39 +59,31 @@ export const Review: React.FC<{
   const graded = useRef(new Set<string>());
   const mastered = useRef(new Set<string>());
   const removed = useRef(new Set<string>());
+  const countedLines = useRef(new Set<string>());
   const undone = useRef(new Set<Promise<Held | null>>());
   const writes = useRef<Promise<unknown>[]>([]);
   const clip = useReviewClip();
 
+  const {
+    batchPref,
+    queue,
+    setQueue,
+    list,
+    card,
+    done,
+    langs,
+    pills,
+    activeLang,
+    listenOnly,
+    setListenOnly,
+    continueRec,
+    totalDue,
+    nextPlan,
+    switchLang,
+    startAnotherRound,
+  } = useReviewBatch(writes, idx, restored);
+
   useEffect(() => { warmClipsRuntime(); }, []);
-
-  useEffect(() => {
-    let alive = true;
-    Promise.all([getAllCards(), getAllVideosFromDB().catch(() => [])]).then(async ([all, recs]) => {
-      if (!alive) return;
-      const counts = deckCounts(all);
-      setTotalDue(counts.line.due + counts.word.due);
-      const langOf = cardLangs(all, recs);
-      setLangs(langOf);
-      void resolveContinueRecord(recs).then(r => { if (alive) setContinueRec(r); }, () => {});
-      const q = [...dueQueue(all, 'line'), ...dueQueue(all, 'word')];
-      if (q.some(c => c.deck === 'line' && (hasKana(c.text) || langOf.get(c.id) === 'ja'))) await loadJa();
-      if (alive) setQueue(q);
-    }, e => { console.error(e); if (alive) setQueue('error'); });
-
-    const unsub = subscribeCards(() => {
-      getAllCards().then(all => {
-        if (!alive) return;
-        const counts = deckCounts(all);
-        setTotalDue(counts.line.due + counts.word.due);
-      }, console.error);
-    });
-    return () => { alive = false; unsub(); };
-  }, []);
-
-  const list = Array.isArray(queue) ? queue : [];
-  const card = list[idx] as ReviewCard | undefined;
-  const done = Array.isArray(queue) && idx >= list.length;
 
   useEffect(() => {
     if (!card) return;
@@ -134,7 +116,7 @@ export const Review: React.FC<{
   shownCard.current = card?.id;
 
   // Sentence cards auto-play once when shown; word cards wait until turned.
-  useEffect(() => { if (src && card?.deck === 'line') playCard(); }, [src, card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (src && card?.deck === 'line') playCard(); }, [src, card?.id, round]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cardDictLang = useMemo((): DictLang | null => {
     if (!card) return null;
@@ -143,6 +125,12 @@ export const Review: React.FC<{
     return detectLang([card.text, card.word ?? '']);
   }, [card, langs]);
   usePracticeClock('review', cardDictLang);
+
+  const countLineOnce = (cardId: string) => {
+    if (countedLines.current.has(cardId) || repeats.current.has(cardId)) return;
+    countedLines.current.add(cardId);
+    countLine(cardDictLang);
+  };
 
   const speakWord = async () => {
     if (!card?.word) return;
@@ -169,7 +157,8 @@ export const Review: React.FC<{
 
   const canSpeakWord = !!card?.word && (CAN_SPEAK_WORD || !!src);
   const silentFace = !isWord && missing && suggest === undefined;
-  const grading = !!card && !!here && (isWord || silentFace ? turned : suggest !== undefined);
+  const listenOnlyFace = !isWord && !missing && listenOnly && suggest === undefined;
+  const grading = !!card && !!here && (isWord || silentFace || listenOnlyFace ? turned : suggest !== undefined);
   useEffect(() => { if (grading) setAt(Date.now()); }, [grading, card]);
   const due = useMemo(() => {
     try { return card && at ? previewDue(card, at) : null; }
@@ -191,6 +180,24 @@ export const Review: React.FC<{
     };
   }, []);
 
+  // "Today N" counts each card once per visit to this page: a new round or language switch keeps the tally.
+  const resetRound = () => {
+    clip.stop();
+    stopWordAux();
+    writes.current = [];
+    repeats.current.forEach(id => countedLines.current.add(id));
+    repeats.current.clear();
+    graded.current.clear();
+    mastered.current.clear();
+    removed.current.clear();
+    setRound(r => r + 1);
+    setIdx(0);
+    setSuggest(undefined);
+    setWrong(0);
+    setTurned(false);
+    setAt(0);
+  };
+
   const advance = () => {
     clip.stop();
     stopWordAux();
@@ -211,7 +218,7 @@ export const Review: React.FC<{
     if (!card || !at) return;
     graded.current.add(card.id);
     writes.current.push(recordOutcome(card, g, at).catch(console.error));
-    if (!isWord && !repeats.current.has(card.id)) countLine();
+    if (!isWord) countLineOnce(card.id);
     if (g === Rating.Again) {
       repeats.current.add(card.id);
       try {
@@ -227,7 +234,7 @@ export const Review: React.FC<{
     if (!card) return;
     mastered.current.add(card.id);
     writes.current.push(setMastered(card.id, true).catch(console.error));
-    if (!repeats.current.has(card.id)) countLine();
+    countLineOnce(card.id);
     setUndo(u => ({ id: card.id, n: (u?.n ?? 0) + 1 }));
     advance();
   };
@@ -277,36 +284,10 @@ export const Review: React.FC<{
     };
   }, [undo]);
 
-  // Round finished: recompute remaining due cards after pending writes settle.
-  useEffect(() => {
-    if (!done || list.length === 0) return;
-    let cancelled = false;
-    setMore(null);
-    Promise.allSettled(writes.current)
-      .then(() => getAllCards())
-      .then(all => {
-        if (cancelled) return;
-        setMore([...dueQueue(all, 'line'), ...dueQueue(all, 'word')]);
-      })
-      .catch(e => { console.error(e); if (!cancelled) setMore([]); });
-    return () => { cancelled = true; };
-  }, [done, list.length, restored]);
-
-  const startAnotherRound = () => {
-    if (!more?.length) return;
-    writes.current = [];
-    repeats.current.clear();
-    graded.current.clear();
-    mastered.current.clear();
-    removed.current.clear();
-    setQueue(more);
-    setMore(null);
-    setRound(r => r + 1);
-    setIdx(0);
-    setSuggest(undefined);
-    setWrong(0);
-    setTurned(false);
-    setAt(0);
+  const toggleListenOnly = (next: boolean) => {
+    if (next === listenOnly) return;
+    setListenOnly(next);
+    if (next && src) playCard();
   };
 
   const canMaster = masteredBtn && !isWord;
@@ -374,6 +355,12 @@ export const Review: React.FC<{
         </div>
       </div>
 
+      <LangChips
+        pills={pills}
+        value={activeLang}
+        onChange={lang => switchLang(lang, resetRound)}
+      />
+
       {card && (
         <div className="px-4 pb-1">
           <div className="h-1 rounded-full bg-line overflow-hidden">
@@ -395,43 +382,25 @@ export const Review: React.FC<{
           </div>
         )}
         {done && list.length > 0 && (
-          <div className="pt-10 flex flex-col items-center gap-3 text-center">
-            <h2 className="text-2xl font-semibold">{t('session.doneTitle')}</h2>
-            <p className="text-sm text-mute leading-relaxed">
-              {summary.completed > 0 ? t('session.doneBody', { n: summary.completed }) : t('m.w1DoneZero')}
-            </p>
-            {summary.unfinished > 0 && (
-              <p className="text-sm text-mute">{t('m.w1DoneUnfinished', { n: summary.unfinished })}</p>
-            )}
-            <div className="pt-3 flex flex-col gap-2.5 w-full max-w-xs">
-              {!!more?.length && (
-                <button type="button" onClick={startAnotherRound} className={`${btnPrimary} w-full`}>
-                  {t('session.doneMore', { n: more.length })}
-                </button>
-              )}
-              {continueRec && onOpenRecord && (
-                <button
-                  type="button"
-                  onClick={() => onOpenRecord(continueRec.id)}
-                  className={`${more?.length ? btnPlain : btnPrimary} w-full px-4 truncate`}
-                >
-                  {t('m.w1ContinueStudy', { name: continueRec.displayName })}
-                </button>
-              )}
-              {onOpenLibrary && (
-                <button type="button" onClick={onOpenLibrary} className={`${btnPlain} w-full`}>
-                  {t('m.cardLib')}
-                </button>
-              )}
-            </div>
-          </div>
+          <ReviewDone
+            summary={summary}
+            batchPref={batchPref}
+            nextPlan={nextPlan}
+            continueRec={continueRec}
+            onStartNext={() => startAnotherRound(resetRound)}
+            onOpenRecord={onOpenRecord}
+            onOpenLibrary={onOpenLibrary}
+          />
         )}
         {card && here && (
           <div className="bg-page rounded-2xl shadow-card px-4 py-[18px] flex flex-col gap-3.5">
             {!isWord && (
               <div className="flex items-center gap-2.5">
-                <button type="button" aria-label={t('m.replayLine')} disabled={!src} onClick={playCard} className="w-12 h-12 rounded-full bg-ink text-inverse flex items-center justify-center disabled:opacity-30">▶</button>
-                <span className="text-[13px] text-mute truncate">{card.videoName}</span>
+                <button type="button" aria-label={t('m.replayLine')} disabled={!src} onClick={playCard} className="w-12 h-12 shrink-0 rounded-full bg-ink text-inverse flex items-center justify-center disabled:opacity-30">▶</button>
+                <span className="flex-1 min-w-0 text-[13px] text-mute truncate">{card.videoName}</span>
+                {src && !grading && (
+                  <LineModeToggle listenOnly={listenOnly} onChange={toggleListenOnly} />
+                )}
               </div>
             )}
             {missing && isWord && <p className="text-[13px] text-mute">{t('m.reviewNoAudio')}</p>}
@@ -447,6 +416,16 @@ export const Review: React.FC<{
               />
             ) : silentFace ? (
               <SilentLineFace card={card} trans={here.trans} turned={turned} onTurn={() => setTurned(true)} />
+            ) : listenOnlyFace ? (
+              <ListenOnlyFace
+                card={card}
+                trans={here.trans}
+                turned={turned}
+                onTurn={() => {
+                  setTurned(true);
+                  countLineOnce(card.id);
+                }}
+              />
             ) : (
               <Dictation
                 key={`${round}-${idx}-${card.id}`}
@@ -458,7 +437,7 @@ export const Review: React.FC<{
             )}
           </div>
         )}
-        {grading && !isWord && !silentFace && (
+        {grading && !isWord && !silentFace && !listenOnlyFace && (
           <p className="text-[13px] text-mute text-center">
             {suggest === Rating.Again ? t('m.wrongN', { n: wrong }) : t('m.allRight')}
           </p>
@@ -471,7 +450,7 @@ export const Review: React.FC<{
             <GradeBar
               due={due}
               now={at}
-              suggest={isWord || silentFace ? undefined : suggest}
+              suggest={isWord || silentFace || listenOnlyFace ? undefined : suggest}
               onGrade={grade}
               canMaster={canMaster}
               onMaster={master}

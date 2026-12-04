@@ -208,3 +208,16 @@ export function prevLineInSection(lines: Subtitle[], at: number, time: number, s
   const i = at >= 0 && time > lines[at].endTime - 0.05 ? at : at - 1;
   return i < 0 || (sectionOf.get(lines[i].id) ?? 0) !== sec ? -1 : i;
 }
+
+/** What happens when a section boundary is hit: in play-through mode, never open a card or summary. */
+export function sectionEndOutcome(opts: { free: boolean; pass: number; through: boolean }): 'continue' | 'pass' | 'summary' {
+  if (opts.through) return 'continue';
+  if (!opts.free && opts.pass < 2) return 'pass';
+  return 'summary';
+}
+
+/** What happens when the whole episode finishes playing: only stepped pass 1 opens PassSheet. */
+export function episodeEndOutcome(opts: { free: boolean; pass: number; alreadySummed: boolean }): 'pass' | 'summary' {
+  if (!opts.free && opts.pass < 2 && !opts.alreadySummed) return 'pass';
+  return 'summary';
+}

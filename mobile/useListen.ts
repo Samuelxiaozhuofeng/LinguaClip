@@ -13,12 +13,8 @@ import { clearPlayingProbe, setPlayingProbe } from '../utils/today';
 import { noteHeard, showKey, type Heard, type Way } from '../pro/listenLevel';
 import { resolveListenStartSec } from './phoneWays';
 import {
-  drillProgressFromLoops,
-  lineStopTime,
-  prevLineInSection,
-  resolveBgMarkLineId,
-  sectionEndOf,
-  type Mark,
+  drillProgressFromLoops, episodeEndOutcome, lineStopTime, prevLineInSection,
+  resolveBgMarkLineId, sectionEndOf, sectionEndOutcome, type Mark,
 } from './listenBoundaries';
 import { useListenMarks } from './listenMissed';
 import {
@@ -89,8 +85,8 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
   const resume = useRef<number | null>(null); // a lookup / "see this line" paused playback: closing it plays from here
   const condensedOn = useMemo(getCondensedPlay, []), condensedGuard = useRef(createCondensedGuard());
   const lastSaved = useRef(0), latestTime = useRef(initSec), loadedRef = useRef(false), endedRef = useRef(false), summed = useRef(-1);
-  const summaryRef = useRef(summary);
-  summaryRef.current = summary;
+  const summaryRef = useRef(summary), throughRef = useRef(through);
+  summaryRef.current = summary; throughRef.current = through;
   const onPosRef = useRef(opts?.onPos), onLineRef = useRef(opts?.onLine);
   onPosRef.current = opts?.onPos; onLineRef.current = opts?.onLine;
 
@@ -229,10 +225,11 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
       latestTime.current = initialTime;
     },
     onSectionEnd(posSec) {
-      setTime(posSec);
-      latestTime.current = posSec;
+      setTime(posSec); latestTime.current = posSec;
       if (summaryRef.current) { sumPlay.clear(); return; }
-      if (!free && pass < 2) openPass(); else openSummary(false);
+      const out = sectionEndOutcome({ free, pass, through });
+      if (out === 'continue') { engineRef.current?.play(); return; }
+      if (out === 'pass') openPass(); else openSummary(false);
     },
     onLoopTick(completedLoops) {
       if (!inDrill) return;
@@ -280,7 +277,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
     onEnded() {
       if (summaryRef.current) { sumPlay.clear(); return; }
       endedRef.current = true;
-      if (!free && pass < 2 && summed.current !== sec) openPass();
+      if (episodeEndOutcome({ free, pass, alreadySummed: summed.current === sec }) === 'pass') openPass();
       else { setWatchPos(record.id, 0); openSummary(true); }
     },
     onError(code) {
@@ -334,7 +331,7 @@ export function useListen(record: VideoRecord, opts?: UseListenOptions) {
           autoPlay: true,
           rate: speedRef.current,
           cues,
-          stopsSec: through ? [] : stopsSec,
+          stopsSec: throughRef.current ? [] : stopsSec,
         });
       },
       (e: unknown) => {

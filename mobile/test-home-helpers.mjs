@@ -46,6 +46,13 @@ const {
   hasEverPracticed,
   isDesktopPath,
   isWebAudioMissing,
+  HOME_SEARCH_MIN_RECORDS,
+  normalizeSearchText,
+  homeRecordLang,
+  shouldShowHomeSearch,
+  buildHomeLangPills,
+  resolveHomeLangFilter,
+  filterHomeRecords,
   getPendingImport,
   setPendingImportStore,
   savePendingAndroidImport,
@@ -158,5 +165,116 @@ assert.equal(getPendingImport()?.lang, 'en');
 assert.equal(getPendingImport()?.srt?.name, 'sub.srt');
 clearPendingImport();
 assert.equal(getPendingImport(), null);
+
+// 8. Home search threshold, text normalization (case + fullwidth/halfwidth), language pills & filtering
+assert.equal(HOME_SEARCH_MIN_RECORDS, 8);
+assert.equal(shouldShowHomeSearch(0), false);
+assert.equal(shouldShowHomeSearch(7), false);
+assert.equal(shouldShowHomeSearch(8), true);
+assert.equal(shouldShowHomeSearch(12), true);
+
+assert.equal(normalizeSearchText('  Hello　World  '), 'hello world');
+assert.equal(normalizeSearchText('ＡＢＣ１２３'), 'abc123');
+assert.equal(normalizeSearchText('ｶﾌｪ'), 'カフェ');
+assert.equal(normalizeSearchText('   　  '), '');
+assert.equal(normalizeSearchText(undefined), '');
+
+const enSrt = '1\n00:00:00,000 --> 00:00:03,000\nThis is the story and you have it with my friend.\n';
+const jaSrt = '1\n00:00:00,000 --> 00:00:03,000\nこれは日本語の練習です。カフェで話しましょう。\n';
+
+assert.equal(homeRecordLang({ id: 'h-explicit', lang: 'fr', subtitleText: enSrt }), 'fr', 'explicit lang wins over subtitle');
+assert.equal(homeRecordLang({ id: 'h-en-sub', subtitleText: enSrt }), 'en', 'guesses English from subtitle');
+assert.equal(homeRecordLang({ id: 'h-ja-sub', subtitleText: jaSrt }), 'ja', 'guesses Japanese from subtitle');
+assert.equal(
+  homeRecordLang({ id: 'h-pending-ja', subtitleText: '', importJob: { stage: 'cloud', source: 'x', lang: 'jpn' } }),
+  'ja',
+  'uses normalized importJob.lang while transcribing',
+);
+assert.equal(
+  homeRecordLang({ id: 'h-pending-auto', subtitleText: '', importJob: { stage: 'cloud', source: 'x', lang: 'auto' } }),
+  'other',
+  'auto pending import without subtitles falls back to other',
+);
+
+const homeSample = [
+  { id: 'r1', displayName: 'Morning News Ep.1', lang: 'en', subtitleText: enSrt, podcast: { show: '6 Minute English', feed: 'f', guid: 'g1', name: 'n1' } },
+  { id: 'r2', displayName: 'カフェで話す 第2回', lang: 'ja', subtitleText: jaSrt, podcast: { show: 'Nihongo con Teppei', feed: 'f', guid: 'g2', name: 'n2' } },
+  { id: 'r3', displayName: 'Tech Talk Ｅｐ．３', subtitleText: enSrt },
+  { id: 'r4', displayName: '東京の朝ごはん', subtitleText: jaSrt, podcast: { show: 'Daily Japanese', feed: 'f', guid: 'g4', name: 'n4' } },
+  { id: 'r5', displayName: 'Café con Leche', lang: 'es', subtitleText: '', podcast: { show: 'Coffee Break Spanish', feed: 'f', guid: 'g5', name: 'n5' } },
+];
+
+// Single-language library hides pills; >=2 distinct languages show All + ordered languages
+assert.deepEqual(buildHomeLangPills([]), []);
+assert.deepEqual(buildHomeLangPills([homeSample[0], homeSample[2]]), [], '1 language hides pills');
+assert.deepEqual(buildHomeLangPills([homeSample[0], homeSample[1]]), ['all', 'en', 'ja']);
+assert.deepEqual(buildHomeLangPills(homeSample), ['all', 'en', 'ja', 'es']);
+assert.deepEqual(
+  buildHomeLangPills([homeSample[0], { id: 'r-other', subtitleText: '' }]),
+  ['all', 'en', 'other'],
+);
+
+// Effective language filter falls back to 'all' when pills disappear or chosen lang is gone
+assert.equal(resolveHomeLangFilter('ja', []), 'all');
+assert.equal(resolveHomeLangFilter('ja', ['all', 'en', 'es']), 'all');
+assert.equal(resolveHomeLangFilter('ja', ['all', 'en', 'ja']), 'ja');
+assert.equal(resolveHomeLangFilter('all', ['all', 'en', 'ja']), 'all');
+
+// Filtering preserves original order, matches title & podcast show, case & full/half-width insensitive, composable
+assert.deepEqual(
+  filterHomeRecords(homeSample, '', 'all').map(r => r.id),
+  ['r1', 'r2', 'r3', 'r4', 'r5'],
+  'empty filter preserves original order',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, '   　 ', 'all').map(r => r.id),
+  ['r1', 'r2', 'r3', 'r4', 'r5'],
+  'whitespace-only query does not filter out records',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'ＥＰ．３', 'all').map(r => r.id),
+  ['r3'],
+  'fullwidth query matches fullwidth/halfwidth title',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'ep.3', 'all').map(r => r.id),
+  ['r3'],
+  'halfwidth lowercase query matches fullwidth title',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'ｶﾌｪ', 'all').map(r => r.id),
+  ['r2'],
+  'halfwidth katakana matches fullwidth katakana title',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'ｃｏｆｆｅｅ　ｂｒｅａｋ', 'all').map(r => r.id),
+  ['r5'],
+  'fullwidth case-insensitive query matches podcast show name',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, '6 minute', 'all').map(r => r.id),
+  ['r1'],
+  'matches podcast show name',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, '', 'ja').map(r => r.id),
+  ['r2', 'r4'],
+  'language pill filters without reordering',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'daily', 'ja').map(r => r.id),
+  ['r4'],
+  'search and language filter compose (match)',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'daily', 'en').map(r => r.id),
+  [],
+  'search and language filter compose (empty when no overlap)',
+);
+assert.deepEqual(
+  filterHomeRecords(homeSample, 'nonexistent-xyz', 'all'),
+  [],
+  'unmatched search returns empty list',
+);
 
 console.log('mobile/test-home-helpers.mjs ok');

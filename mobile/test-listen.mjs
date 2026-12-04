@@ -13,6 +13,7 @@ await build({
   stdin: {
     contents: [
       "export * from './mobile/listenBoundaries';",
+      "export * from './mobile/listenTimeline';",
       "export { isMissedLineCard, missedLineIdsFromCards, canRemoveUnmarkedCard, planUnmarkCard, planSummaryRemoveCard, lineRefOf } from './mobile/listenMissed';",
       "export { newCard, schedule } from './utils/review';",
       "export { SPEEDS as LISTEN_SPEEDS, readListenSpeed, writeListenSpeed } from './mobile/useListen';",
@@ -48,6 +49,14 @@ const {
   drillProgressFromLoops,
   resolveBgMarkLineId,
   mergeBgMarks,
+  sectionEndOutcome,
+  episodeEndOutcome,
+  episodeDuration,
+  snapTimeToLineStart,
+  sectionTicks,
+  isSectionHeard,
+  sectionPreview,
+  formatTimelineTime,
   isMissedLineCard,
   missedLineIdsFromCards,
   canRemoveUnmarkedCard,
@@ -366,6 +375,88 @@ assert.deepEqual(ref, {
   assert.equal(readReaderSpeed(), 1);
   assert.equal(readLinePlayerSpeed(), 1);
   assert.equal(writeListenSpeed(1.5), 1.5);
+}
+
+// 10. Section-end & episode-end outcomes (play-through never pops mid-episode cards/summary)
+{
+  assert.equal(sectionEndOutcome({ free: true, pass: 1, through: true }), 'continue');
+  assert.equal(sectionEndOutcome({ free: true, pass: 2, through: true }), 'continue');
+  assert.equal(sectionEndOutcome({ free: true, pass: 1, through: false }), 'summary');
+  assert.equal(sectionEndOutcome({ free: false, pass: 1, through: false }), 'pass');
+  assert.equal(sectionEndOutcome({ free: false, pass: 2, through: false }), 'summary');
+
+  assert.equal(episodeEndOutcome({ free: true, pass: 1, alreadySummed: false }), 'summary');
+  assert.equal(episodeEndOutcome({ free: false, pass: 1, alreadySummed: false }), 'pass');
+  assert.equal(episodeEndOutcome({ free: false, pass: 1, alreadySummed: true }), 'summary');
+  assert.equal(episodeEndOutcome({ free: false, pass: 2, alreadySummed: false }), 'summary');
+}
+
+// 11. Whole-episode timeline & section picker pure logic (mobile/listenTimeline.ts)
+{
+  const epLines = [
+    { id: 1, startTime: 5.0, endTime: 10.0, text: 'Welcome back to the daily English podcast show today.' },
+    { id: 2, startTime: 10.0, endTime: 18.0, text: 'Second sentence in section one.' },
+    { id: 3, startTime: 120.0, endTime: 126.0, text: 'Now we move on to the second section of our discussion.' },
+    { id: 4, startTime: 130.0, endTime: 138.0, text: 'Another line inside section two.' },
+    { id: 5, startTime: 240.0, endTime: 246.0, text: '今日は東京の天気について少しお話ししたいと思いますのでよろしくお願いします。' },
+    { id: 6, startTime: 250.0, endTime: 260.0, text: 'Final line of the episode.' },
+  ];
+  const epSections = [
+    { id: 1, label: 'Section 1', startTime: 0, endTime: 120, subtitleIndices: [], subtitles: [epLines[0], epLines[1]] },
+    { id: 2, label: 'Section 2', startTime: 120, endTime: 240, subtitleIndices: [], subtitles: [epLines[2], epLines[3]] },
+    { id: 3, label: 'Section 3', startTime: 240, endTime: 360, subtitleIndices: [], subtitles: [epLines[4], epLines[5]] },
+  ];
+
+  // episodeDuration
+  assert.equal(episodeDuration(300, epLines), 300);
+  assert.equal(episodeDuration(0, epLines), 260, 'falls back to last subtitle end before metadata loads');
+  assert.equal(episodeDuration(200, epLines), 260, 'never shorter than last subtitle end');
+  assert.equal(episodeDuration(0, []), 0);
+
+  // snapTimeToLineStart
+  assert.deepEqual(snapTimeToLineStart([], 12.5), { index: -1, time: 12.5 });
+  assert.deepEqual(snapTimeToLineStart(epLines, 0), { index: 0, time: 5.0 }, 'before first line snaps to line 0');
+  assert.deepEqual(snapTimeToLineStart(epLines, 6.2), { index: 0, time: 5.0 }, 'closer to line 0 start');
+  assert.deepEqual(snapTimeToLineStart(epLines, 7.5), { index: 0, time: 5.0 }, 'exact midpoint prefers earlier line');
+  assert.deepEqual(snapTimeToLineStart(epLines, 8.1), { index: 1, time: 10.0 }, 'closer to line 1 start');
+  assert.deepEqual(snapTimeToLineStart(epLines, 100.0), { index: 2, time: 120.0 }, 'long gap closer to section 2 start');
+  assert.deepEqual(snapTimeToLineStart(epLines, 50.0), { index: 1, time: 10.0 }, 'long gap closer to line 1');
+  assert.deepEqual(snapTimeToLineStart(epLines, 299.0), { index: 5, time: 250.0 }, 'past last line snaps to last line start');
+  assert.deepEqual(snapTimeToLineStart(epLines, -5), { index: 0, time: 5.0 }, 'negative time clamps to 0 -> line 0');
+
+  // sectionTicks
+  assert.deepEqual(sectionTicks([epSections[0]], 300), [], 'single section has no divider ticks');
+  assert.deepEqual(sectionTicks(epSections, 0), [], 'zero duration has no ticks');
+  const ticks = sectionTicks(epSections, 300);
+  assert.equal(ticks.length, 2);
+  assert.equal(ticks[0].index, 1);
+  assert.equal(ticks[0].startSec, 120);
+  assert.ok(Math.abs(ticks[0].ratio - 0.4) < 1e-6);
+  assert.equal(ticks[1].index, 2);
+  assert.equal(ticks[1].startSec, 240);
+  assert.ok(Math.abs(ticks[1].ratio - 0.8) < 1e-6);
+
+  // isSectionHeard
+  assert.equal(isSectionHeard(epSections, 0, {}), false);
+  assert.equal(isSectionHeard(epSections, 0, { doneSections: new Set([2]) }), false, 'jumping to a later section never ticks earlier unheard ones');
+  assert.equal(isSectionHeard(epSections, 1, { doneSections: new Set([1]) }), true, 'explicit doneSections marks heard');
+  assert.equal(isSectionHeard(epSections, 2, { episodeDone: true }), true, 'episodeDone marks all sections heard');
+  assert.equal(isSectionHeard(epSections, -1, { episodeDone: true }), false);
+  assert.equal(isSectionHeard(epSections, 9, { episodeDone: true }), false);
+
+  // sectionPreview
+  assert.equal(sectionPreview(epSections[0], 6, 42), 'Welcome back to the daily English…');
+  assert.equal(sectionPreview({ ...epSections[0], subtitles: [{ id: 1, startTime: 0, endTime: 2, text: 'Hello world.' }] }), 'Hello world.');
+  const jaPrev = sectionPreview(epSections[2]);
+  assert.ok(jaPrev.endsWith('…') && Array.from(jaPrev).length === 23, `CJK preview trims cleanly: ${jaPrev}`);
+  assert.equal(sectionPreview({ id: 9, label: 'Empty', startTime: 0, endTime: 10, subtitleIndices: [], subtitles: [] }), '');
+
+  // formatTimelineTime
+  assert.equal(formatTimelineTime(0), '00:00');
+  assert.equal(formatTimelineTime(-3), '00:00');
+  assert.equal(formatTimelineTime(65.9), '01:05');
+  assert.equal(formatTimelineTime(2400), '40:00');
+  assert.equal(formatTimelineTime(3665), '1:01:05');
 }
 
 console.log('mobile listen ok');

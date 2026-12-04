@@ -8,12 +8,14 @@ import { getCondensedPlay, getCrossAppear, getRelistenOn, getShadowing, getSpeak
 import { autoAddOn, setAutoAdd } from '../autoAdd';
 import { haptic, hapticOn, setHapticOn } from '../haptic';
 import { AI_WAYS, isWayOn, MORE_WAY_DESC_KEY, setWayOn, subscribeWays, WAY_LABEL_KEY } from '../phoneWays';
+import { getReviewBatchPref, REVIEW_BATCH_OPTIONS, setReviewBatchPref, type ReviewBatchPref } from '../review/reviewBatch';
 import { MORE_WAYS, type PhoneWay } from '../ways/types';
 import { sheet } from '../ui';
 
 export const PracticeSection: React.FC = () => {
   const t = useT();
   const [autoAdd, setAutoAddState] = useState(autoAddOn);
+  const [reviewBatch, setReviewBatchState] = useState<ReviewBatchPref>(getReviewBatchPref);
   const [todayOn, setTodayOn] = useState(getTodayBar);
   const [relistenOn, setRelistenOn] = useState(getRelistenOn);
   const [weekOn, setWeekOn] = useState(getWeekStats);
@@ -39,6 +41,10 @@ export const PracticeSection: React.FC = () => {
   const toggleAutoAdd = (on: boolean) => {
     setAutoAddState(on);
     setAutoAdd(on);
+  };
+  const changeReviewBatch = (next: ReviewBatchPref) => {
+    setReviewBatchState(next);
+    setReviewBatchPref(next);
   };
   const toggleToday = (on: boolean) => {
     setTodayOn(on);
@@ -77,6 +83,36 @@ export const PracticeSection: React.FC = () => {
             onChange={e => toggleAutoAdd(e.target.checked)}
           />
         </label>
+        <div className="px-4 py-3.5 flex flex-col gap-2.5 border-b border-shade">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[15px]">{t('m.reviewBatchTitle')}</span>
+            <span className="text-[13px] text-mute">{t('m.reviewBatchHint')}</span>
+          </div>
+          <div
+            className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-shade"
+            role="radiogroup"
+            aria-label={t('m.reviewBatchTitle')}
+          >
+            {REVIEW_BATCH_OPTIONS.map(opt => {
+              const active = reviewBatch === opt;
+              const labelKey = opt === '10' ? 'm.reviewBatch10' : opt === '20' ? 'm.reviewBatch20' : 'm.reviewBatchAll';
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => changeReviewBatch(opt)}
+                  className={`min-h-[40px] rounded-[9px] text-[13px] font-medium ${
+                    active ? 'bg-page text-ink shadow-card' : 'text-mute'
+                  }`}
+                >
+                  {t(labelKey)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
           <span className="text-[15px]">{t('m.practiceTodayBar')}</span>
           <input

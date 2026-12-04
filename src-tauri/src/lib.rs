@@ -41,6 +41,7 @@ mod gpus;
 mod web_fetch;
 mod whisper_daemon;
 mod whisper_setup;
+mod asset_fetch;
 mod word_order;
 mod yt_cookies;
 mod yt_tools;

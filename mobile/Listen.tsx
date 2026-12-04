@@ -19,6 +19,9 @@ import { removeMissedFromReview, restoreMissedToReview, type HeldRemoval } from 
 import { useMediaSession, type MediaActions } from './mediaSession';
 import { useWordLookup, cardWordForFirst, firstFields, saveWordCard, type Keep } from './useWordLookup';
 import { Blind, DrillBar, HeardAsk, PassSheet, StepBar, Summary } from './ListenParts';
+import { ListenTimeline } from './ListenProgressBar';
+import { SectionPicker } from './SectionPicker';
+import { sectionAt } from '../utils/sections';
 import { getSpeakOutput } from '../utils/storage';
 import { LineCard, Transcript } from './LineView';
 import { SpeakOutputSheet } from './SpeakOutputSheet';
@@ -167,8 +170,45 @@ export const Listen: React.FC<{
   const marked = useMemo(() => new Set(L.marks.keys()), [L.marks]);
   const [toast, setToast] = useState<string | null>(null);
   const [freeMore, setFreeMore] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [doneSections, setDoneSections] = useState<Set<number>>(() => new Set());
+  const [episodeDone, setEpisodeDone] = useState(() => (record.completionRate ?? 0) >= 100 || (record.relisten?.round ?? 0) >= 1);
+  const prevProgressRef = useRef({ time: L.time, sec });
+  useEffect(() => {
+    setDoneSections(new Set());
+    setEpisodeDone((record.completionRate ?? 0) >= 100 || (record.relisten?.round ?? 0) >= 1);
+    setPickerOpen(false);
+    prevProgressRef.current = { time: L.time, sec };
+  }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const prev = prevProgressRef.current;
+    if (L.playing && L.time > prev.time && L.time - prev.time <= 5) {
+      if (sec === prev.sec + 1) {
+        const finished = prev.sec;
+        setDoneSections(s => (s.has(finished) ? s : new Set(s).add(finished)));
+      }
+    }
+    prevProgressRef.current = { time: L.time, sec };
+  }, [L.time, L.playing, sec]);
+  useEffect(() => {
+    if (!L.summary) return;
+    if (L.summary.ended) setEpisodeDone(true);
+    else {
+      const doneSec = L.summary.sec;
+      setDoneSections(s => (s.has(doneSec) ? s : new Set(s).add(doneSec)));
+    }
+  }, [L.summary]);
   useEffect(() => { if (!L.free) setFreeMore(false); }, [L.free]);
   const freeActiveCount = (L.throughPref ? 1 : 0) + (L.loopLine ? 1 : 0) + (L.autoPause ? 1 : 0);
+  // Embedded (inside Study): the section picker rides in the existing step / options row, no extra row (docs/android.md「练习页省空间」).
+  const sectionChip = embedded && L.sections.length > 1 ? (
+    <button type="button" data-testid="listen-section-btn" aria-haspopup="dialog" aria-label={t('listen.sectionOf', { n: sec + 1, total: L.sections.length })}
+      onClick={() => setPickerOpen(true)}
+      className="min-h-[40px] px-2 rounded-full text-xs text-ink shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 active:bg-shade">
+      <span>{t('listen.sectionShort', { n: sec + 1, total: L.sections.length })}</span>
+      <span aria-hidden="true" className="text-[10px] leading-none text-mute">▾</span>
+    </button>
+  ) : null;
   useEffect(() => { if (!L.note) return; setToast(L.note.text); const id = window.setTimeout(() => setToast(null), 1800); return () => window.clearTimeout(id); }, [L.note]);
 
   const inSec = section ? section.subtitles.findIndex(l => l.id === cur?.id) : -1;
@@ -214,7 +254,18 @@ export const Listen: React.FC<{
           <button aria-label={t('m.back')} onClick={handleBack} className="w-11 h-11 shrink-0 flex items-center justify-center text-2xl">‹</button>
           <div className="flex-1 min-w-0 flex flex-col">
             <span className="text-[15px] font-semibold truncate">{record.displayName}</span>
-            {L.sections.length > 1 && <span className="text-xs text-mute">{t('listen.sectionOf', { n: sec + 1, total: L.sections.length })}</span>}
+            {L.sections.length > 1 && (
+              <button
+                type="button"
+                data-testid="listen-section-btn"
+                aria-haspopup="dialog"
+                onClick={() => setPickerOpen(true)}
+                className="self-start min-h-[28px] inline-flex items-center gap-1 text-xs text-mute active:text-ink"
+              >
+                <span>{t('listen.sectionOf', { n: sec + 1, total: L.sections.length })}</span>
+                <span aria-hidden="true" className="text-[10px] leading-none">▾</span>
+              </button>
+            )}
           </div>
           <button onClick={() => L.goFree(!L.free)} className="min-h-[44px] px-2.5 text-[13px] text-mute">{t(L.free ? 'listen.route' : 'listen.free')}</button>
         </div>
@@ -250,6 +301,7 @@ export const Listen: React.FC<{
               <span>{t('m.listenOptions')}{freeActiveCount > 0 ? ` · ${freeActiveCount}` : ''}</span>
               <span aria-hidden="true" className="text-[10px] leading-none">{freeMore ? '▴' : '▾'}</span>
             </button>
+            {sectionChip}
             {embedded && (
               <button
                 type="button"
@@ -272,6 +324,7 @@ export const Listen: React.FC<{
       ) : embedded ? (
         <div className="mx-4 mt-0.5 flex items-center gap-2">
           <StepBar step={step} onStep={L.goStep} className="flex-1" />
+          {sectionChip}
           <button type="button" onClick={() => L.goFree(true)} className="min-h-[40px] px-2 text-xs text-mute shrink-0">{t('listen.free')}</button>
         </div>
       ) : <StepBar step={step} onStep={L.goStep} />}
@@ -312,7 +365,24 @@ export const Listen: React.FC<{
             </div>
           )}
       </div>
-      <div className="px-5 pt-2 pb-[max(12px,env(safe-area-inset-bottom))] flex items-center justify-between">
+      {!failed && !L.inDrill && lines.length > 0 && (
+        <ListenTimeline
+          time={L.time}
+          duration={L.duration}
+          lines={lines}
+          sections={L.sections}
+          disabled={!L.ready}
+          onSeek={targetSec => {
+            setFollow(true);
+            if (L.free && L.loopLine) L.toggleLoopLine();
+            const targetIdx = sectionAt(L.sections, targetSec);
+            if (targetIdx < since.current) since.current = targetIdx;
+            L.seek(targetSec, L.playing);
+            if (peekAt >= 0) L.closePeek(); // after seek, so closing doesn't resume the old line
+          }}
+        />
+      )}
+      <div className="px-5 pt-1 pb-[max(12px,env(safe-area-inset-bottom))] flex items-center justify-between">
         <button type="button" className={`${round} text-[13px] text-mute`} onClick={L.cycleSpeed} aria-label={t('m.speed')}>{L.speed === 1 ? '1.0' : L.speed}×</button>
         <button type="button" className={round} aria-label={t('m.prevLine')} onClick={L.prev}><Icon d="M15 18l-6-6 6-6M6 6v12" size={22} /></button>
         <button type="button" className="w-[60px] h-[60px] rounded-full bg-ink text-inverse flex items-center justify-center" aria-label={t(L.playing ? 'm.pause' : 'm.play')} onClick={L.toggle} disabled={!L.ready || !!failed}>
@@ -344,6 +414,22 @@ export const Listen: React.FC<{
           looked={words.map(w => ({ word: w.word, line: w.line }))}
           lines={[...sumMissed.map(m => m.line), ...sumSaved]}
           onClose={() => setSpeakOpen(false)}
+        />
+      )}
+      {pickerOpen && L.sections.length > 1 && (
+        <SectionPicker
+          sections={L.sections}
+          currentSec={sec}
+          doneSections={doneSections}
+          episodeDone={episodeDone}
+          onSelect={i => {
+            setPickerOpen(false);
+            setFollow(true);
+            since.current = i;
+            L.goSection(i);
+            if (peekAt >= 0) L.closePeek();
+          }}
+          onClose={() => setPickerOpen(false)}
         />
       )}
       {def && <WordSheet key={`${def.word}|${def.line.id}`} def={def} videoId={record.id} onClose={closeDef} onExplain={explain} onKeep={k => keep(k, ref)} onPlayLine={L.playLine} />}

@@ -1,7 +1,7 @@
 // The phone's home (design Main.dc.html & Android M1.2/M1.3/M1.5 & 手机学习闭环):
 // onboarding starter-first layout on empty library, battery-whitelist hint gated on first practice,
 // Today panel + Week card, practiced records (HomeRecordRow), and key-preserving local import resume.
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { VideoRecord } from '../types';
 import { isTextOnly } from '../utils/mediaKind';
 import { useT } from '../utils/i18n';
@@ -12,7 +12,16 @@ import { groqKey } from './transcribe';
 import { Starter } from './Starter';
 import { audioIds } from './store';
 import { blobId } from './backup';
-import { hasEverPracticed, isWebAudioMissing } from './homeHelpers';
+import {
+  buildHomeLangPills,
+  filterHomeRecords,
+  hasEverPracticed,
+  isWebAudioMissing,
+  resolveHomeLangFilter,
+  shouldShowHomeSearch,
+  type HomeLangFilter,
+} from './homeHelpers';
+import { HomeFilter, HomeFilterEmpty } from './HomeFilter';
 import { HomeRecordRow, type PendingRepickTrack } from './HomeRecordRow';
 import { ImportSheet, TrackPickSheet, type ImportSheetConfirm } from './ImportSheet';
 import { clearPendingImport, getPendingImport, savePendingAndroidImport, setPendingImportStore } from './pendingImportStore';
@@ -139,9 +148,25 @@ export const Home: React.FC<{
   const [pendingWebFile, setPendingWebFile] = useState<{ file: File; lang: string } | null>(null);
   const [repickTrack, setRepickTrack] = useState<PendingRepickTrack | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [langFilter, setLangFilter] = useState<HomeLangFilter>('all');
   const [, bumpWays] = useState(0);
   const { hiddenIds } = useSyncExternalStore(subscribePendingDelete, getPendingDeleteSnapshot);
-  const visibleRecords = hiddenIds.size > 0 ? records.filter(r => !hiddenIds.has(r.id)) : records;
+  const visibleRecords = useMemo(
+    () => (hiddenIds.size > 0 ? records.filter(r => !hiddenIds.has(r.id)) : records),
+    [records, hiddenIds],
+  );
+  const showSearch = shouldShowHomeSearch(visibleRecords.length);
+  const langPills = useMemo(() => buildHomeLangPills(visibleRecords), [visibleRecords]);
+  const activeLang = resolveHomeLangFilter(langFilter, langPills);
+  const activeQuery = showSearch ? searchQuery : '';
+  // Hidden filters are dropped, not kept: coming back to 8 records must not silently re-apply an old query.
+  useEffect(() => { if (!showSearch) setSearchQuery(''); }, [showSearch]);
+  useEffect(() => { if (langPills.length === 0) setLangFilter('all'); }, [langPills.length]);
+  const filteredRecords = useMemo(
+    () => filterHomeRecords(visibleRecords, activeQuery, activeLang),
+    [visibleRecords, activeQuery, activeLang],
+  );
 
   useEffect(() => subscribeWays(() => bumpWays(n => n + 1)), []);
 
@@ -375,20 +400,32 @@ export const Home: React.FC<{
                 + {t(android ? 'm.pickMedia' : 'm.pickFile')}
               </button>
             </div>
-            <ul className={`${sheet} shadow-card flex flex-col`}>
-              {visibleRecords.map(r => (
-                <HomeRecordRow
-                  key={r.id}
-                  r={r}
-                  webMissing={isWebAudioMissing(r, have)}
-                  androidMissing={missingAndroid.has(r.id)}
-                  android={android}
-                  onOpen={onOpen}
-                  onFixed={handleRowFixed}
-                  onNeedTrackPick={setRepickTrack}
-                />
-              ))}
-            </ul>
+            <HomeFilter
+              showSearch={showSearch}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              pills={langPills}
+              lang={activeLang}
+              onLangChange={setLangFilter}
+            />
+            {filteredRecords.length === 0 ? (
+              <HomeFilterEmpty onClear={() => { setSearchQuery(''); setLangFilter('all'); }} />
+            ) : (
+              <ul className={`${sheet} shadow-card flex flex-col`}>
+                {filteredRecords.map(r => (
+                  <HomeRecordRow
+                    key={r.id}
+                    r={r}
+                    webMissing={isWebAudioMissing(r, have)}
+                    androidMissing={missingAndroid.has(r.id)}
+                    android={android}
+                    onOpen={onOpen}
+                    onFixed={handleRowFixed}
+                    onNeedTrackPick={setRepickTrack}
+                  />
+                ))}
+              </ul>
+            )}
             <div className="mt-2">{starter}</div>
           </>
         )}

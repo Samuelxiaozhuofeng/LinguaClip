@@ -1,6 +1,7 @@
 // Pure helpers for phone home, language display names, track language matching,
-// weekly/today visibility checks, and missing/desktop audio classification.
+// home search & language filtering, weekly/today visibility checks, and missing/desktop audio classification.
 import type { VideoRecord } from '../types';
+import { videoLang, type DeckLang } from '../utils/deckLang';
 import { isTextOnly } from '../utils/mediaKind';
 import type { ReviewCard } from '../utils/review';
 import type { Today } from '../utils/today';
@@ -160,4 +161,63 @@ export function formatBackupDate(ms: number, ui: string): string {
   } catch {
     return new Date(ms).toLocaleDateString();
   }
+}
+
+export const HOME_SEARCH_MIN_RECORDS = 8;
+export type HomeLangFilter = 'all' | DeckLang;
+export const HOME_LANG_ORDER: readonly DeckLang[] = ['en', 'ja', 'es', 'fr', 'de', 'no', 'other'];
+const KNOWN_DECK_LANGS = new Set<string>(HOME_LANG_ORDER.filter(l => l !== 'other'));
+
+/** Normalizes query / title / podcast show for case- and fullwidth/halfwidth-insensitive search. */
+export function normalizeSearchText(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** Resolves a Home record's language (explicit lang -> subtitle detection -> pending importJob lang -> 'other'). */
+export function homeRecordLang(
+  r: Pick<VideoRecord, 'id' | 'lang' | 'subtitleText' | 'importJob'>,
+): DeckLang {
+  const base = videoLang(r);
+  if (base !== 'other') return base;
+  const pending = normalizeLangCode(r.importJob?.lang);
+  if (pending && KNOWN_DECK_LANGS.has(pending)) return pending as DeckLang;
+  return 'other';
+}
+
+export function shouldShowHomeSearch(recordCount: number): boolean {
+  return recordCount >= HOME_SEARCH_MIN_RECORDS;
+}
+
+/** Returns ['all', ...presentLangs] when >=2 distinct languages exist, else [] (hide pills). */
+export function buildHomeLangPills(
+  records: readonly Pick<VideoRecord, 'id' | 'lang' | 'subtitleText' | 'importJob'>[],
+): HomeLangFilter[] {
+  const present = new Set<DeckLang>();
+  for (const r of records) present.add(homeRecordLang(r));
+  if (present.size < 2) return [];
+  return ['all', ...HOME_LANG_ORDER.filter(l => present.has(l))];
+}
+
+/** Falls back to 'all' if pills are hidden or the selected language disappeared (e.g. after delete). */
+export function resolveHomeLangFilter(
+  picked: HomeLangFilter,
+  pills: readonly HomeLangFilter[],
+): HomeLangFilter {
+  if (picked === 'all' || pills.length === 0) return 'all';
+  return pills.includes(picked) ? picked : 'all';
+}
+
+/** Filters Home records by title / podcast show and language while preserving the original order. */
+export function filterHomeRecords<
+  T extends Pick<VideoRecord, 'id' | 'displayName' | 'lang' | 'subtitleText' | 'podcast' | 'importJob'>,
+>(records: readonly T[], query: string, lang: HomeLangFilter): T[] {
+  const q = normalizeSearchText(query);
+  if (!q && lang === 'all') return [...records];
+  return records.filter(r => {
+    if (lang !== 'all' && homeRecordLang(r) !== lang) return false;
+    if (!q) return true;
+    if (normalizeSearchText(r.displayName).includes(q)) return true;
+    return !!r.podcast?.show && normalizeSearchText(r.podcast.show).includes(q);
+  });
 }
