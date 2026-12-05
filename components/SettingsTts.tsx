@@ -71,6 +71,11 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
   const [fetchErr, setFetchErr] = useState('');
   const [fetchedVoices, setFetchedVoices] = useState<Record<string, TtsVoiceOption[]>>({});
   const [manualVoices, setManualVoices] = useState(false);
+  const [modelCustom, setModelCustom] = useState<boolean>(() => {
+    const cur = getTtsConfig();
+    const opts = TTS_PRESETS[cur.provider].modelOptions;
+    return !!opts && !!cur.model.trim() && !opts.includes(cur.model.trim());
+  });
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -130,7 +135,10 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
     setManualVoices(false);
     setPreviewOk(false);
     setPreviewErr('');
-    commit(switchTtsProvider(getTtsConfig(), nextProvider));
+    const switched = switchTtsProvider(getTtsConfig(), nextProvider);
+    const opts = TTS_PRESETS[nextProvider].modelOptions;
+    setModelCustom(!!opts && !!switched.model.trim() && !opts.includes(switched.model.trim()));
+    commit(switched);
   };
 
   const setVoice = (lang: string, voice: string) => {
@@ -171,6 +179,17 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
       if (mine === genRef.current) setFetchingVoices(false);
     }
   };
+
+  // 填好 Key（或改了地址 / 区域）停手 0.8 秒后自动拉一次声音列表，不用再点按钮。
+  const autoFetchKey = preset.supportsVoiceList && cfg.apiKey.trim()
+    ? `${cfg.provider}|${cfg.apiKey.trim()}|${cfg.baseUrl.trim()}|${cfg.region.trim()}`
+    : '';
+  useEffect(() => {
+    if (!autoFetchKey || cfg.mode !== 'custom') return;
+    const timer = setTimeout(() => { void onFetchVoices(); }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFetchKey, cfg.mode]);
 
   const onPreview = async () => {
     const mine = ++genRef.current;
@@ -332,7 +351,21 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
               </Field>
             )}
 
-            {preset.needsModel && (
+            {preset.needsModel && preset.modelOptions && !modelCustom && (
+              <Field label={t('tts.model')}>
+                <select
+                  aria-label={t('tts.model')}
+                  value={preset.modelOptions.includes(cfg.model.trim() || preset.defaultModel) ? (cfg.model.trim() || preset.defaultModel) : ''}
+                  onChange={e => { if (e.target.value) patch({ model: e.target.value }); else setModelCustom(true); }}
+                  className={`${inputCls} font-mono`}
+                >
+                  {preset.modelOptions.map(m => <option key={m} value={m}>{m}</option>)}
+                  <option value="">{t('tts.modelCustom')}</option>
+                </select>
+              </Field>
+            )}
+
+            {preset.needsModel && (!preset.modelOptions || modelCustom) && (
               <Field label={t('tts.model')}>
                 <input
                   type="text"

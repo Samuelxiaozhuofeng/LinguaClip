@@ -53,6 +53,8 @@ export interface TtsPreset {
   supportsVoiceList: boolean;
   supportsSpeed?: boolean;
   voiceHint?: string;
+  /** 模型下拉的候选（第一项最推荐）；没有就只给手填框。 */
+  modelOptions?: string[];
 }
 
 export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
@@ -61,7 +63,8 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelZh: 'Fish Audio',
     labelEn: 'Fish Audio',
     defaultBaseUrl: 'https://api.fish.audio',
-    defaultModel: 's1',
+    defaultModel: 's3-pro-free',
+    modelOptions: ['s3-pro-free', 's2.1-pro-free', 's3-pro', 's2.1-pro', 's1'],
     optionalBaseUrl: true,
     needsModel: true,
     supportsVoiceList: true,
@@ -72,6 +75,7 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelEn: 'ElevenLabs',
     defaultBaseUrl: 'https://api.elevenlabs.io',
     defaultModel: 'eleven_multilingual_v2',
+    modelOptions: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_v3'],
     optionalBaseUrl: true,
     needsModel: true,
     supportsVoiceList: true,
@@ -82,6 +86,7 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelEn: 'MiniMax',
     defaultBaseUrl: 'https://api.minimaxi.com',
     defaultModel: 'speech-02-hd',
+    modelOptions: ['speech-02-hd', 'speech-02-turbo'],
     needsBaseUrl: true,
     needsModel: true,
     supportsVoiceList: true,
@@ -114,6 +119,7 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelEn: 'Google Gemini TTS',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     defaultModel: 'gemini-2.5-flash-preview-tts',
+    modelOptions: ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'],
     optionalBaseUrl: true,
     needsModel: true,
     supportsVoiceList: true,
@@ -144,6 +150,7 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelEn: 'OpenAI-compatible',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'tts-1',
+    modelOptions: ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts'],
     needsBaseUrl: true,
     needsModel: true,
     optionalKey: true,

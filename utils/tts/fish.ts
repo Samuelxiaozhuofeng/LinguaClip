@@ -11,7 +11,7 @@ function rootOf(rawBase: string): string {
 export const fishAdapter: TtsAdapter = {
   id: 'fish',
   supportsVoiceList: true,
-  defaultModel: 's1',
+  defaultModel: 's3-pro-free',
   defaultBaseUrl: DEFAULT_BASE,
   defaultVoice: () => '',
   endpointKey: (cfg) => rootOf(cfg.baseUrl),
@@ -31,7 +31,7 @@ export const fishAdapter: TtsAdapter = {
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
-        model: ctx.config.model.trim() || 's1',
+        model: ctx.config.model.trim() || 's3-pro-free',
       },
       body: JSON.stringify(payload),
     }, ctx);

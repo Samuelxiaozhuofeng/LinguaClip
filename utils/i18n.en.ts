@@ -2615,6 +2615,7 @@ export const en = {
   'tts.appId': 'AppID',
   'tts.cluster': 'Cluster',
   'tts.model': 'Model',
+  'tts.modelCustom': 'Other (type it in)',
   'tts.speed': 'Speed',
   'tts.voicesTitle': 'Voice per language',
   'tts.voicesHint': 'Leave blank for provider default; unsupported languages fall back to Edge.',

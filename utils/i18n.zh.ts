@@ -2617,6 +2617,7 @@ export const zh: Record<keyof typeof en, string> = {
   'tts.appId': 'AppID',
   'tts.cluster': 'Cluster',
   'tts.model': '模型',
+  'tts.modelCustom': '其他（自己填）',
   'tts.speed': '语速',
   'tts.voicesTitle': '各语言声音',
   'tts.voicesHint': '留空使用该服务默认声音；某语言不支持时自动退回 Edge。',
