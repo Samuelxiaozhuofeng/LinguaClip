@@ -6,6 +6,7 @@
  * ever calling `Date.now()`.
  */
 import type { ReviewCard } from './review';
+import { isPictureId } from './picture/ids';
 import { compareStamp } from './syncClock';
 import { mergeCard } from './syncCardMerge';
 import { mergeAudioRelay } from './syncAudioMerge';
@@ -159,7 +160,7 @@ export function mergeSnapshots(
   const alignIndex = buildWinnerAlignmentIndex(sortedSnapshots, idRedirects, opts.subtitles);
 
   const localRekeySet = new Map<string, string>();
-  const noteRekey = (id: string) => { const to = resolveId(id); if (to !== id) localRekeySet.set(id, to); };
+  const noteRekey = (id: string) => { if (isPictureId(id)) return; const to = resolveId(id); if (to !== id) localRekeySet.set(id, to); };
   for (const v of local.videos) noteRekey(v.id);
   for (const c of local.cards) if (c.videoId) noteRekey(c.videoId);
   for (const k of Object.keys(local.tombstones.videos ?? {})) noteRekey(k);
@@ -329,7 +330,7 @@ export function mergeSnapshots(
 
     mergedCardsMap.set(cid, finalCard);
     mergedCardMeta[cid] = accMeta;
-    if (vTomb?.keepCards) keptOrphansSet.add(cid);
+    if (vTomb?.keepCards || isPictureId(finalCard.videoId)) keptOrphansSet.add(cid);
   }
   const keptOrphans = Array.from(keptOrphansSet).filter(id => mergedCardsMap.has(id)).sort();
 
@@ -395,12 +396,13 @@ export function mergeSnapshots(
   for (const cid of origLocalCards.keys()) if (!mergedCardsMap.has(cid)) removedCards++;
 
   const summary = { addedVideos, updatedVideos, removedVideos, addedCards, updatedCards, removedCards };
-  const firstSync = !opts.initialized && (local.videos.length > 0 || local.cards.length > 0) && validPeers.length > 0;
+  const localNonPicVideosCount = local.videos.filter(v => v.mediaKind !== 'image' && !isPictureId(v.id)).length;
+  const firstSync = !opts.initialized && (localNonPicVideosCount > 0 || local.cards.length > 0) && validPeers.length > 0;
   const massDeletion =
     (removedCards >= 20 && removedCards / Math.max(1, local.cards.length) > 0.2) ||
-    (removedVideos >= 5 && removedVideos / Math.max(1, local.videos.length) > 0.3);
+    (removedVideos >= 5 && removedVideos / Math.max(1, localNonPicVideosCount) > 0.3);
   const safetyAlert: SafetyAlert | null = firstSync || massDeletion
-    ? { kind: firstSync ? 'firstSync' : 'massDeletion', firstSync, massDeletion, localVideos: local.videos.length, localCards: local.cards.length, dropVideos: removedVideos, dropCards: removedCards, summary }
+    ? { kind: firstSync ? 'firstSync' : 'massDeletion', firstSync, massDeletion, localVideos: localNonPicVideosCount, localCards: local.cards.length, dropVideos: removedVideos, dropCards: removedCards, summary }
     : null;
   const tombstones: SyncTombstones = { videos: sortObj(mergedVTombs), cards: sortObj(mergedCTombs), ...(gcFloorAt > 0 ? { gcFloorAt } : {}) };
 

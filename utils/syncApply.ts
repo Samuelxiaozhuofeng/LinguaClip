@@ -6,6 +6,8 @@
 import type { VideoRecord } from '../types';
 import type { RekeyFilesResult } from './desktop';
 import { getAllVideosFromDB, initDB } from './fileSystemAccess';
+import { isImage } from './mediaKind';
+import { isPictureId } from './picture/ids';
 import { readAll, setClip, type Clip, type ReviewCard } from './review';
 import { srtHash } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
@@ -122,7 +124,11 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
     }));
   }
 
-  const vTombs = result.snapshot.tombstones.videos ?? {};
+  const rawVTombs = result.snapshot.tombstones.videos ?? {};
+  const vTombs: typeof rawVTombs = {};
+  for (const [vid, tomb] of Object.entries(rawVTombs)) {
+    if (!isPictureId(vid)) vTombs[vid] = tomb;
+  }
   const gcFloorAt = result.snapshot.tombstones.gcFloorAt ?? 0;
   const skippedMissingSubVideos: string[] = [];
   const skippedVideoSet = new Set<string>();
@@ -138,10 +144,12 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
       const existing = new Map<string, VideoRecord>(((allReq.result as VideoRecord[] | undefined) ?? []).map(r => [r.id, r]));
       const remapPathIfMoved = (p?: string) => (p && movedMediaPaths.has(p) ? movedMediaPaths.get(p)! : p);
       for (const v of result.snapshot.videos) {
+        // Ignore incoming picture record headers (never create or overwrite local picture records).
+        if (v.mediaKind === 'image' || isPictureId(v.id)) continue;
         const local = existing.get(v.id);
         if (local) {
           liveVideoIds.add(v.id);
-          if (local.importJob) continue;
+          if (local.importJob || isImage(local) || isPictureId(local.id)) continue;
           const localHash = local.subtitleText ? srtHash(local.subtitleText) : '';
           const subMissing = !!(v.srtHash && v.srtHash !== localHash && !downloadedSubs[v.srtHash]);
           const nextSub = v.srtHash && v.srtHash !== localHash && downloadedSubs[v.srtHash] ? downloadedSubs[v.srtHash] : local.subtitleText;
@@ -179,7 +187,8 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         }
       }
       for (const [id, local] of existing) {
-        if (mergedVideos.has(id) || local.importJob) { liveVideoIds.add(id); continue; }
+        // Skip local image records: they never enter sync snapshots, so remote absence / tombstones / gcFloorAt never deletes them.
+        if (mergedVideos.has(id) || local.importJob || isImage(local) || isPictureId(id)) { liveVideoIds.add(id); continue; }
         const tomb = vTombs[id], born = local.dateAdded || 0;
         const canRekeyDel = readyRekeyFromSet.has(id) && !skippedVideoSet.has(readyRekeys.find(r => r.from === id)?.to ?? '');
         if (canRekeyDel || (tomb && tomb.at >= born) || (gcFloorAt > 0 && born > 0 && born <= gcFloorAt)) store.delete(id);
@@ -217,6 +226,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         videos: { ...vTombs }, cards: { ...cTombs }, ...(gcFloorAt > 0 ? { gcFloorAt } : {}),
       };
       for (const [vid, t] of Object.entries(liveMeta.tombstones.videos)) {
+        if (isPictureId(vid)) continue;
         if (!nextTombs.videos[vid] || t.at > nextTombs.videos[vid].at) nextTombs.videos[vid] = t;
       }
       for (const [cid, at] of Object.entries(liveMeta.tombstones.cards)) {
@@ -252,7 +262,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
       for (const [cid, fresh] of freshCards) {
         if (mergedCards.has(cid)) continue;
         const born = liveMeta.cardMeta[cid]?.bornAt ?? fresh.createdAt ?? 0;
-        const vTomb = fresh.videoId ? vTombs[fresh.videoId] : undefined;
+        const vTomb = fresh.videoId && !isPictureId(fresh.videoId) ? vTombs[fresh.videoId] : undefined;
         const rekeyedAway = !!fresh.videoId && readyRekeyFromSet.has(fresh.videoId) && !skippedVideoSet.has(readyRekeys.find(r => r.from === fresh.videoId)?.to ?? '');
         const killed = ((cTombs[cid] ?? 0) >= born && (cTombs[cid] ?? 0) > 0) ||
           (!!vTomb && !vTomb.keepCards && born <= vTomb.at) || rekeyedAway || (gcFloorAt > 0 && born > 0 && born <= gcFloorAt);

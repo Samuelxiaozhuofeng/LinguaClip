@@ -15,6 +15,7 @@ export enum AppState {
   READ = 'READ',         // reading the subtitles before practice (pro/ReaderPage.tsx)
   PODCASTS = 'PODCASTS', // the podcast tab: Home with only podcast episodes (Pro)
   LISTEN = 'LISTEN',     // listening to a record with no picture (pro/ListenPage.tsx)
+  PICTURE = 'PICTURE',   // picture-word practice page (components/PicturePage.tsx)
 }
 
 export enum PracticeMode {
@@ -82,6 +83,7 @@ export interface PracticeConfig {
   speakOutput?: boolean; // 3-min post-study output loop on summary screen; default off
   storyStudio?: boolean; // AI Story Studio entries (+ Add menu & Review hub); default on
   condensedPlay?: boolean; // skip >2s silent gaps between subtitles during playback; default off
+  pictureWords?: boolean; // picture-word scenes entry, filter and shelf cards (docs/picture.md); undefined = true
   custom?: import('./utils/customPick').CustomConfig; // the start-of-practice panel's last choice
 }
 
@@ -162,7 +164,42 @@ export const APP_DATA_FIELDS = [
 ] as const;
 
 // Video History and Progress Types
-export type MediaKind = 'video' | 'audio' | 'article';
+export type MediaKind = 'video' | 'audio' | 'article' | 'image';
+
+// Picture-word scene types (docs/picture.md, utils/picture/).
+export type PictureBox = [number, number, number, number]; // [ymin,xmin,ymax,xmax], 0–1000
+export interface PictureItem {
+  slot: number;
+  word: string;
+  meaning: string;
+  phonetic?: string;
+  pos?: string;
+  alts?: string[];
+  box: PictureBox;
+  sentence?: string;
+  sentenceMeaning?: string;
+  gone?: boolean; // 重新识别没再找到、但有卡所以保留（picture.md 红线 1）
+}
+export interface PictureGen {
+  proto: string;
+  prompt: string;
+  at: number;
+  state: 'submitting' | 'polling' | 'unknown' | 'failed';
+  taskId?: string;
+  pollUrl?: string;
+  error?: string;
+}
+export interface PictureData {
+  image?: string;
+  items: PictureItem[];
+  nextSlot: number;
+  rev: number;
+  level: 'daily' | 'advanced';
+  topic?: string;
+  pack?: string;
+  gen?: PictureGen;
+  detect?: { error?: string }; // 「正在识别」只放内存
+}
 
 // Lightweight EPUB chapter grouping metadata (strictly no base64 covers or local paths;
 // covers are resolved on demand from <ownDir>/covers/<id>.*).
@@ -222,6 +259,7 @@ export interface VideoRecord {
   book?: BookMeta;                      // EPUB book chapter grouping (B2.1)
   relisten?: RelistenState;             // spaced whole-episode relisten state (strictly 4 bounded scalar keys)
   series?: SeriesMeta;                  // lightweight series/playlist grouping (utils/seriesGroup.ts; zero base64)
+  picture?: PictureData;                // picture-word scene payload (mediaKind === 'image'; docs/picture.md)
 
   // Present while a YouTube/local import is generating subtitles (or failed).
   // Cleared once videoPath / subtitleText / totalSubtitles are filled in.

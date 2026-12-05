@@ -6,12 +6,12 @@ const STORAGE_KEY_PRACTICE = 'linguaclip_practice_config';
 const STORAGE_KEY_AUDIO_PADDING = 'linguaclip_audio_padding';
 export const STORAGE_KEY_LIBRARY_FILTER = 'linguaclip_library_filter';
 
-export type LibraryFilter = 'all' | 'video' | 'podcast' | 'article';
+export type LibraryFilter = 'all' | 'video' | 'podcast' | 'article' | 'image';
 
 export const getLibraryFilter = (): LibraryFilter => {
   try {
     const v = localStorage.getItem(STORAGE_KEY_LIBRARY_FILTER);
-    return v === 'video' || v === 'podcast' || v === 'article' ? v : 'all';
+    return v === 'video' || v === 'podcast' || v === 'article' || v === 'image' ? v : 'all';
   } catch {
     return 'all';
   }
@@ -106,6 +106,7 @@ export const getRelistenOn = () => getPracticeConfig().relistenOn !== false;
 export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
 export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
 export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
+export const getPictureWords = () => getPracticeConfig().pictureWords !== false;
 export type SpeakDrillBand = 'below' | 'same' | 'above';
 type SpeakDrillPracticeFields = PracticeConfig & {
   speakDrill?: boolean;
@@ -125,7 +126,7 @@ export const setSpeakDrillBand = (band: SpeakDrillBand) =>
 export const getUserLevel = (): Level | null => getCustomConfig().level;
 export const setUserLevel = (level: Level | null) => saveCustomConfig({ ...getCustomConfig(), level });
 export const setPracticeFlag = (
-  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping',
+  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping' | 'pictureWords',
   on: boolean,
 ) => savePracticeConfig({ ...getPracticeConfig(), [key]: on } as PracticeConfig);
 

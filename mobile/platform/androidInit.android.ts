@@ -22,6 +22,7 @@ import { addLine } from '../../utils/review';
 import { setWatchPos } from '../../utils/storage';
 import { RESTORE_LOCK } from '../store';
 import { getPhoneLastWay } from '../phoneWays';
+import { cleanupLegacyAndroidPictureVideos } from '../picture/cleanupLegacy';
 import { runPhase0Verification } from './androidVerify.android';
 
 let flushing: Promise<number> | null = null;
@@ -189,6 +190,10 @@ export function initAndroidNative(): void {
   void flushBgEventsToReview().finally(() => {
     if (!suspendAutoFlush && localStorage.getItem(PENDING_KEY) === null) startClips();
   });
+  if (localStorage.getItem(PENDING_KEY) === null) {
+    const runCleanup = () => cleanupLegacyAndroidPictureVideos().catch(e => console.error('[android picture cleanup]', e));
+    void (navigator.locks ? navigator.locks.request(RESTORE_LOCK, runCleanup) : runCleanup());
+  }
   void syncLastPosFromNative();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !suspendAutoFlush) {

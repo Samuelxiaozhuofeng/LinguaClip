@@ -3,7 +3,7 @@ import React from 'react';
 import { Play } from 'lucide-react';
 import type { VideoRecord } from '../types';
 import { isAudioRecord } from '../utils/desktop';
-import { mediaKindOf } from '../utils/mediaKind';
+import { isImage, mediaKindOf } from '../utils/mediaKind';
 import { podcastRate } from '@pro';
 import VideoCover from './VideoCover';
 
@@ -23,8 +23,10 @@ interface Props {
 
 const HomeRecordCard: React.FC<Props> = ({ v, lead, where: w, label, openLabel, prepLine, ticks, more, jobLabel, jobFooter, onOpen }) => {
   const kicker = v.podcast ? [v.podcast.show, podcastRate(v)].filter(Boolean).join(' · ') : '';
+  const pic = isImage(v);
+  const pending = !!v.importJob || (pic && !v.picture?.image && !!v.picture?.gen);
   const cover = (className?: string, children?: React.ReactNode) => (
-    <VideoCover path={v.videoPath} audio={isAudioRecord(v)} article={mediaKindOf(v) === 'article'} image={v.podcast?.image} className={className}>{children}</VideoCover>
+    <VideoCover path={v.videoPath} audio={isAudioRecord(v)} article={mediaKindOf(v) === 'article'} isPicture={pic} picture={v.picture?.image} image={v.podcast?.image} className={className}>{children}</VideoCover>
   );
   const metaText = <>{w?.text && `${w.text} · `}{label}{prepLine}</>;
 
@@ -46,6 +48,7 @@ const HomeRecordCard: React.FC<Props> = ({ v, lead, where: w, label, openLabel, 
               {ticks}
               <span className="truncate">{metaText}</span>
             </div>
+            {jobFooter}
           </div>
           {more}
         </div>
@@ -55,15 +58,15 @@ const HomeRecordCard: React.FC<Props> = ({ v, lead, where: w, label, openLabel, 
 
   return (
     <li className="group relative min-w-0 focus-within:z-10 hover:z-10">
-      <button type="button" disabled={!!v.importJob} onClick={onOpen} className="block w-full text-left disabled:cursor-default">
-        {cover(undefined, <>
-          {v.importJob && !v.importJob.error && <span className="absolute inset-x-0 bottom-0 px-3 py-2 text-xs text-white bg-black/60">{jobLabel}</span>}
-          {w && <span className="absolute left-2.5 right-2.5 bottom-2 h-[3px] rounded-full bg-white/50"><span className="block h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, w.pct))}%` }} /></span>}
+      <button type="button" disabled={pending} onClick={onOpen} className="block w-full text-left disabled:cursor-default">
+        {cover(pending ? 'opacity-60 grayscale-[0.35]' : undefined, <>
+          {jobLabel && <span className="absolute inset-x-0 bottom-0 px-3 py-2 text-xs text-white bg-black/60">{jobLabel}</span>}
+          {w && !pending && <span className="absolute left-2.5 right-2.5 bottom-2 h-[3px] rounded-full bg-white/50"><span className="block h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, w.pct))}%` }} /></span>}
         </>)}
         {kicker && <p className="mt-2.5 -mb-2 text-xs text-mute truncate">{kicker}</p>}
-        <p className={`mt-2.5 text-[13px] font-medium leading-snug truncate ${v.importJob ? 'text-mute' : ''}`} title={v.displayName}>{v.displayName}</p>
+        <p className={`mt-2.5 text-[13px] font-medium leading-snug truncate ${pending ? 'text-mute' : ''}`} title={v.displayName}>{v.displayName}</p>
       </button>
-      {v.importJob ? jobFooter : <p className="mt-0.5 text-xs text-mute truncate">{metaText}</p>}
+      {v.importJob ? jobFooter : jobFooter ? <>{jobFooter}</> : <p className="mt-0.5 text-xs text-mute truncate">{metaText}</p>}
       <div className="absolute top-2 right-2 rounded-lg bg-page opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">{more}</div>
     </li>
   );

@@ -145,8 +145,8 @@ export async function resolveCardClipSrc(clipFile: string): Promise<string | nul
 
 // Backups (src-tauri/src/backup.rs, docs/backup.md). `dest` set = a backup the user saves by hand;
 // unset = into <own dir>/backups as today's automatic one ("auto") or a before-restore one ("pre").
-export const backupWrite = (dest: string | null, kind: 'auto' | 'pre', manifest: string, data: string, files: boolean) =>
-  invoke<string>('backup_write', { dest, kind, manifest, data, files });
+export const backupWrite = (dest: string | null, kind: 'auto' | 'pre', manifest: string, data: string, files: boolean, images?: string[]) =>
+  invoke<string>('backup_write', { dest, kind, manifest, data, files, ...(images ? { images } : {}) });
 export const backupStage = (path: string) => invoke<string>('backup_stage', { path });
 export const backupList = () => invoke<{ path: string; manifest: string }[]>('backup_list');
 export const backupRead = (path: string) => invoke<{ manifest: string; data: string }>('backup_read', { path });
@@ -289,16 +289,15 @@ export const relaunchApp = (): Promise<void> => relaunch();
 // Cross-device serverless sync (docs/sync.md, src-tauri/src/sync_webdav.rs & sync_packs.rs).
 export type WebDavTestResult = { ok: boolean; remoteRoot: string; existingDevices: number };
 export type RemoteEntry = { name: string; etag?: string | null; size?: number | null };
-export type MergePackContents = { snapshotJson: string; subs: [string, string][]; clipNames: string[]; vocab?: [string, string][] };
-export type RekeyFilesResult = { moved: number; mediaPaths: [string, string][] };
 export type UploadedSyncAudio = { file: string; sha256: string; bytes: number; durSec: number };
 
 export const syncWebdavSupported = (): boolean => true;
 export const syncWebdavTest = (config: WebDavConfig): Promise<WebDavTestResult> =>
   invoke<WebDavTestResult>('sync_webdav_test', { config });
+export type SyncWebdavListSubpath = 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab' | 'pictures' | `pictures/${string}`;
 export const syncWebdavList = (
   config: WebDavConfig,
-  subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab',
+  subpath: SyncWebdavListSubpath,
 ): Promise<RemoteEntry[]> => invoke<RemoteEntry[]>('sync_webdav_list', { config, subpath });
 export const syncWebdavGetGz = (config: WebDavConfig, relPath: string): Promise<string> =>
   invoke<string>('sync_webdav_get_gz', { config, relPath });
@@ -306,6 +305,10 @@ export const syncWebdavPutGz = (config: WebDavConfig, relPath: string, content: 
   invoke<string | null>('sync_webdav_put_gz', { config, relPath, content });
 export const syncWebdavDelete = (config: WebDavConfig, relPath: string): Promise<void> =>
   invoke<void>('sync_webdav_delete', { config, relPath });
+export const syncUploadPicture = (config: WebDavConfig, relPath: string, imageName: string): Promise<string | null> =>
+  invoke<string | null>('sync_upload_picture', { config, relPath, imageName });
+export const syncWebdavGetBytes = (config: WebDavConfig, relPath: string): Promise<string> =>
+  invoke<string>('sync_webdav_get_bytes', { config, relPath });
 export const syncUploadAudio = (
   config: WebDavConfig,
   srcPath: string,
@@ -330,40 +333,20 @@ export const syncDownloadClipPack = (
   relPath: string,
   wantedFiles: string[],
 ): Promise<string[]> => invoke<string[]>('sync_download_clip_pack', { config, relPath, wantedFiles });
-export const syncWriteMergePack = (
-  dest: string | null,
-  snapshotJson: string,
-  subs: [string, string][],
-  clipFiles: string[],
-  vocab?: [string, string][],
-): Promise<string> => invoke<string>('sync_write_merge_pack', { dest, snapshotJson, subs, clipFiles, ...(vocab?.length ? { vocab } : {}) });
-export const syncWriteMergeJson = (dest: string | null, content: string): Promise<string> =>
-  invoke<string>('sync_write_merge_json', { dest, content });
-export const syncReadMergePack = (path: string): Promise<MergePackContents> =>
-  invoke<MergePackContents>('sync_read_merge_pack', { path });
-export const syncUnpackMergePack = (path: string, wantedFiles: string[]): Promise<string[]> =>
-  invoke<string[]>('sync_unpack_merge_pack', { path, wantedFiles });
-export const syncRekeyFiles = (fromId: string, toId: string): Promise<RekeyFilesResult> =>
-  invoke<RekeyFilesResult>('sync_rekey_files', { fromId, toId });
-export const syncClipNetworkOk = async (_wifiOnly: boolean): Promise<boolean> => true;
-
-const SYNC_PACK_OPEN_FILTER = { name: 'LinguaClip Sync', extensions: ['zip', 'json'] };
-export async function pickSyncPackDest(defaultName: string, ext: 'zip' | 'json' = 'zip'): Promise<string | null> {
-  return save({ defaultPath: defaultName, filters: [{ name: 'LinguaClip Sync', extensions: [ext] }] });
-}
-export async function pickSyncPackFile(): Promise<
-  | { kind: 'zip'; path: string; cleanup?: () => Promise<void> }
-  | { kind: 'json'; text: string }
-  | null
-> {
-  const selected = await open({ multiple: false, filters: [SYNC_PACK_OPEN_FILTER] });
-  if (typeof selected !== 'string') return null;
-  if (selected.toLowerCase().endsWith('.json')) {
-    return { kind: 'json', text: await readTextFile(selected) };
-  }
-  return { kind: 'zip', path: selected };
-}
-export const shareSyncPackFile = async (_path: string, _title: string, _mime?: string): Promise<void> => {};
+export {
+  syncWriteMergePack,
+  syncWriteMergeJson,
+  syncReadMergePack,
+  syncReadMergePackPicture,
+  syncUnpackMergePack,
+  syncRekeyFiles,
+  syncClipNetworkOk,
+  pickSyncPackDest,
+  pickSyncPackFile,
+  shareSyncPackFile,
+  type MergePackContents,
+  type RekeyFilesResult,
+} from './desktopSyncPack';
 
 // AI SSE streaming through Rust (src-tauri/src/ai_stream.rs). Dynamic import of Channel avoids
 // breaking existing tests whose @tauri-apps/api/core stub omits Channel.
@@ -447,4 +430,34 @@ export async function resolveBookCoverSrc(bookId: string): Promise<string | null
     if (await pathExists(p)) return videoSrcFromPath(p);
   }
   return null;
+}
+
+// Picture-word scenes: normalize, store, and read images under <ownDir>/images (src-tauri/src/picture.rs).
+export type ImportedPicture = { name: string; w: number; h: number };
+export const pictureImportPath = (src: string): Promise<ImportedPicture> =>
+  invoke<ImportedPicture>('picture_import_path', { src });
+export const pictureImportBytes = (b64: string): Promise<ImportedPicture> =>
+  invoke<ImportedPicture>('picture_import_bytes', { b64 });
+export const pictureFile = (name: string): Promise<string | null> =>
+  invoke<string | null>('picture_file', { name });
+export const pictureB64 = (name: string, maxSide = 1024): Promise<string> =>
+  invoke<string>('picture_b64', { name, maxSide });
+export const picturePackImport = (packId: string): Promise<ImportedPicture> =>
+  invoke<ImportedPicture>('picture_pack_import', { packId });
+
+// Paid/custom TTS disk cache & desktop platform flag (src-tauri/src/tts_cache.rs, docs/tts-providers.md).
+export type TtsCacheHit = { ext: string; b64: string };
+export const ttsCustomSupported = (): boolean => true;
+export const ttsCacheGet = (key: string, ext?: string): Promise<TtsCacheHit | null> =>
+  invoke<TtsCacheHit | null>('tts_cache_get', { key, ext: ext ?? null }).catch(() => null);
+export const ttsCachePut = (key: string, ext: string, b64: string): Promise<void> =>
+  invoke<void>('tts_cache_put', { key, ext, b64 }).catch(() => {});
+export const PICTURE_EXTS = IS_WINDOWS
+  ? ['jpg', 'jpeg', 'png', 'webp']
+  : ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
+const ALL_PICTURE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
+export const isPictureFile = (path: string): boolean => ALL_PICTURE_EXTS.includes(extOf(path));
+export async function pickPicturePath(): Promise<string | null> {
+  const selected = await open({ multiple: false, filters: [{ name: 'Image', extensions: PICTURE_EXTS }] });
+  return typeof selected === 'string' ? selected : null;
 }

@@ -5,12 +5,13 @@ import type { VideoRecord } from '../types';
 import type { BookGroup } from '../utils/bookChapters';
 import { isAudioRecord } from '../utils/desktop';
 import { useT, type DictKey } from '../utils/i18n';
-import type { ShelfPos } from '../utils/lastWayCard';
-import { mediaKindOf } from '../utils/mediaKind';
+import { continueModeLabel, type ShelfPos } from '../utils/lastWayCard';
+import { isImage, mediaKindOf } from '../utils/mediaKind';
 import { seriesProgress } from '../utils/seriesGroup';
 import { podcastRate } from '@pro';
 import type { UnifiedShelfEntry } from './HomeShelfHelpers';
 import { BookCoverBox, BookMoreMenu } from './BookCard';
+import { hasPictureJobFooter, isPictureGenActive, isPictureGenPending } from './HomePictureParts';
 import { SeriesDrawer } from './SeriesShelfCard';
 import VideoCover from './VideoCover';
 
@@ -234,12 +235,17 @@ export const EntryShell: React.FC<{
   }
 
   const v = entry.record;
+  const pic = isImage(v);
   const kicker = v.podcast ? [v.podcast.show, podcastRate(v)].filter(Boolean).join(' · ') : undefined;
   const job = v.importJob;
   const importError = !!job?.error;
   const importing = !!job && !importError;
+  const picGenPending = isPictureGenPending(v);
+  const picGenActive = isPictureGenActive(v);
+  const picGenErr = picGenPending && !picGenActive;
+  const picErr = hasPictureJobFooter(v);
   const w = job ? null : props.where(v);
-  const go = t('home.continueMode', { mode: props.cardMode(v) });
+  const go = continueModeLabel(v, props.cardMode(v), t);
   const label = lead ? (props.finished(v) ? t('home.finished') : go) : props.cardMode(v);
 
   return (
@@ -250,20 +256,24 @@ export const EntryShell: React.FC<{
         title: v.displayName,
         meta: importing
           ? props.jobLabel(job)
-          : importError
+          : importError || picGenErr
             ? null
-            : <>{w?.text && `${w.text} · `}{label}{props.prepLine(v)}</>,
-        pct: importError ? null : importing ? clampPct(job.percent ?? 0) : clampPct(w?.pct ?? 0),
-        importing,
-        importError,
-        disabled: !!job,
+            : pic
+              ? <>{w?.text || label}{props.prepLine(v)}</>
+              : <>{w?.text && `${w.text} · `}{label}{props.prepLine(v)}</>,
+        pct: importError || picGenErr ? null : importing ? clampPct(job.percent ?? 0) : picGenActive ? 0 : clampPct(w?.pct ?? 0),
+        importing: importing || picGenActive,
+        importError: importError || picGenErr,
+        disabled: !!job || picGenPending,
         renderCover: (cls, overlay) => (
           <VideoCover
             path={v.videoPath}
             audio={isAudioRecord(v)}
             article={mediaKindOf(v) === 'article'}
+            isPicture={pic}
+            picture={v.picture?.image}
             image={v.podcast?.image}
-            className={`${cls} ${job ? 'opacity-60 grayscale-[0.35]' : ''}`}
+            className={`${cls} ${job || picGenPending ? 'opacity-60 grayscale-[0.35]' : ''}`}
           >
             {overlay}
           </VideoCover>
@@ -271,8 +281,8 @@ export const EntryShell: React.FC<{
         openLabel: go,
         onOpen: () => props.onResume(v),
         more: props.more(v, 'sm'),
-        errorFooter: importError ? props.jobStatus(v) : undefined,
-        leadPos: lead && !job ? props.shelfPosition.get(v.id) : undefined,
+        errorFooter: importError || picErr ? props.jobStatus(v) : undefined,
+        leadPos: lead && !job && !pic ? props.shelfPosition.get(v.id) : undefined,
       })}
     </>
   );

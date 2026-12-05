@@ -6,7 +6,7 @@ import { getAllVideoRecords } from '../utils/videoStorage';
 import { parseSRT } from '../utils/srtParser';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
 import { getLastWay, getSpeakDrill, getStoryStudio, getWatchPos } from '../utils/storage';
-import { ShelfPos, cardFinished, cardWhere, lastWayName, lastWaySec } from '../utils/lastWayCard';
+import { ShelfPos, cardFinished, cardModeKey, cardWhere, continueModeLabel, lastWaySec } from '../utils/lastWayCard';
 import { speakDrill } from '../utils/speakDrill';
 import { recordIdsSignature } from '../utils/speakDrillAlign';
 import { Listen } from '@pro';
@@ -230,7 +230,7 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
           lang={lang}
           resume={onResume && lead ? {
             name: lead.displayName,
-            label: t('home.continueMode', { mode: t(lead.podcast && Listen ? 'custom.listen' : lastWayName(lead, getLastWay(lead.id), !!Listen)) }),
+            label: continueModeLabel(lead, t(cardModeKey(lead, getLastWay(lead.id), !!Listen)), t),
             onClick: () => { setSession(null); onResume(lead); },
           } : undefined}
         />

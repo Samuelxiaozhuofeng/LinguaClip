@@ -13,9 +13,10 @@ const Shell: React.FC<{
   onNav: (s: AppState) => void;
   onAddLocal: () => void;
   onAddPodcast?: () => void;
+  onAddPicture?: () => void;
   hideAdd?: boolean;
   children: React.ReactNode;
-}> = ({ active, onNav, onAddLocal, onAddPodcast, hideAdd, children }) => {
+}> = ({ active, onNav, onAddLocal, onAddPodcast, onAddPicture, hideAdd, children }) => {
   const t = useT();
   const due = useDueSnapshot(); // shared with home's "Today" bar, so the numbers agree
   const isLearn = active === AppState.UPLOAD || active === AppState.PODCASTS;
@@ -47,7 +48,7 @@ const Shell: React.FC<{
       </nav>
       <span className="flex items-center gap-2">
         {/* Home's empty state carries its own big add button; one is enough. */}
-        {isLearn && !hideAdd && <AddMenu onAddLocal={onAddLocal} onAddPodcast={onAddPodcast} />}
+        {isLearn && !hideAdd && <AddMenu onAddLocal={onAddLocal} onAddPodcast={onAddPodcast} onAddPicture={onAddPicture} />}
       </span>
     </header>
     <main className="flex-1 overflow-y-auto">

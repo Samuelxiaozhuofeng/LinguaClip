@@ -2,6 +2,8 @@
 import type { VideoRecord } from '../types';
 import { clipFiles } from './backup';
 import { getAllVideosFromDB } from './fileSystemAccess';
+import { isImage } from './mediaKind';
+import { isPictureId } from './picture/ids';
 import { getAllReadGloss, getAllReadLooked, getAllReadPos } from './readLooked';
 import { readAll, type ReviewCard } from './review';
 import { getAllCustomPos, getAllLastWay, getAllWatchPos } from './storage';
@@ -68,14 +70,23 @@ export async function buildLocalSnapshot(opts: BuildSnapshotOptions): Promise<Lo
   const videos: SyncVideoHeader[] = [];
   for (const r of rawVideos) {
     if (r.importJob) continue; // skip unfinished / failed imports
+    if (isImage(r) || isPictureId(r.id)) continue; // picture scenes never enter sync snapshots (docs/picture.md red line 4)
     const hash = r.subtitleText ? srtHash(r.subtitleText) : '';
     if (hash && r.subtitleText) subsByHash[hash] = r.subtitleText;
     const { subtitleText: _st, videoFileHandle: _fh, importJob: _ij, ...rest } = r;
     videos.push({ ...rest, srtHash: hash, bornAt: r.dateAdded || 0 });
   }
 
+  const cleanVideoTombstones: typeof tombstones.videos = {};
+  for (const [vid, t] of Object.entries(tombstones.videos ?? {})) {
+    if (!isPictureId(vid)) cleanVideoTombstones[vid] = t;
+  }
+  const cleanTombstones = { ...tombstones, videos: cleanVideoTombstones };
+
   const readLooked = getAllReadLooked(), readGloss = getAllReadGloss();
-  const keptOrphans = [...new Set(readKeptOrphans())].sort();
+  // Self-heal keptOrphans for every local picture card so older peers never flag them as orphans.
+  const pictureCardIds = review.cards.filter(c => isPictureId(c.videoId)).map(c => c.id);
+  const keptOrphans = [...new Set([...readKeptOrphans(), ...pictureCardIds])].sort();
   const settings = collectSafeSettings(prevSettingsMeta, devId, now);
   const localClipFiles = clipFiles(review.cards);
 
@@ -124,7 +135,7 @@ export async function buildLocalSnapshot(opts: BuildSnapshotOptions): Promise<Lo
   const snapshot: DeviceSnapshot = {
     v: SYNC_FORMAT, devId, platform: opts.platform, ownDir: opts.ownDir,
     exportedAt: now, lastMergedAt: opts.lastMergedAt ?? 0,
-    videos, cards: review.cards, cardMeta, tombstones,
+    videos, cards: review.cards, cardMeta, tombstones: cleanTombstones,
     daysDev: readDaysDev(now),
     positions: { watch: getAllWatchPos(), custom: getAllCustomPos(), read: getAllReadPos(), lastWay: getAllLastWay() },
     posAt: readPosAt(),

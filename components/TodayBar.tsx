@@ -7,6 +7,7 @@ import { DeckLang, cardLangs } from '../utils/deckLang';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { getRelistenOn, getTodayBar } from '../utils/storage';
 import { persistSkipRelisten, pickComfortMaterial, pickDueRelisten } from '../utils/relisten';
+import { continueModeLabel } from '../utils/lastWayCard';
 import { useT } from '../utils/i18n';
 import { Btn } from './ui';
 import ReviewSession from './ReviewSession';
@@ -67,7 +68,7 @@ const TodayBar: React.FC<{
 
   const resume = lead ? {
     name: lead.displayName,
-    label: t('home.continueMode', { mode: mode(lead) }),
+    label: continueModeLabel(lead, mode(lead), t),
     onClick: () => { setSession(null); onResume(lead); },
   } : undefined;
 

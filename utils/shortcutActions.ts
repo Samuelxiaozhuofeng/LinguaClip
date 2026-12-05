@@ -1,5 +1,5 @@
 import type { DictKey } from './i18n';
-import { getShadowing, getSubtitleMaskOn } from './storage';
+import { getPictureWords, getShadowing, getSubtitleMaskOn } from './storage';
 
 // Every keyboard shortcut in the app, by page (docs/shortcuts.md「全部快捷键可改」).
 // Defaults are the keys the app always had; Settings lets each one be rebound.
@@ -52,6 +52,7 @@ export const ACTIONS: Def[] = [
   dict('revealLine', k('KeyD', true), 'keys.revealLine', 'shortcuts.gTools'), // blur mode only (BlurLine)
   { ...dict('mask', k('KeyU', true), 'keys.mask', 'shortcuts.gTools'), live: getSubtitleMaskOn }, // lift the hard-subtitle mask for now (components/SubtitleMask.tsx)
   { ...dict('shadow', k('KeyR', true), 'keys.shadow', 'shortcuts.gTools'), live: getShadowing }, // three-step shadowing record / compare (components/ShadowingBar.tsx)
+  { ...dict('snap', k('KeyX', true, true), 'keys.snapFrame', 'shortcuts.gTools'), live: getPictureWords }, // this frame → a picture-word scene (components/FrameSnap.tsx)
   dict('close', k('Escape'), 'keys.closeDict', 'shortcuts.gTools'),
   // In-place way switching across all four study views (docs/watch.md「页内切换练法」).
   dict('way1', k('Digit1', true), 'keys.way1', 'shortcuts.gWay', ['dictOut', 'dictBlank', 'watch', 'reader']),
@@ -80,6 +81,7 @@ export const ACTIONS: Def[] = [
   { ...watch('shadow', k('KeyM'), 'keys.shadow', 'shortcuts.gPlayLines'), live: getShadowing },
   { ...watch('shadowGap', k('KeyG'), 'keys.shadowGap', 'shortcuts.gPlayLines'), live: getShadowing },
   watch('anki', k('KeyN', true, true), 'keys.ankiWatch', 'shortcuts.gSubs'),
+  { ...watch('snap', k('KeyX'), 'keys.snapFrame', 'shortcuts.gSubs'), live: getPictureWords }, // watch page only (listening has no picture)
   watch('tutor', k('Slash', false, true), 'keys.watchTutor', 'shortcuts.gSubs'),
   watch('close', k('Escape'), 'keys.closeWatch', 'shortcuts.gSubs'),
   // In a drill these run before the page's keys (show answer may share V with 只看这一句).

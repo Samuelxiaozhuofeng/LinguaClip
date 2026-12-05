@@ -95,7 +95,7 @@ export const aiHeaders = (baseUrl: string, apiKey: string, json = true): Record<
 export type AiFeature = 'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords';
 export const AI_FEATURES: AiFeature[] = ['lookup', 'breakdown', 'translate', 'segment', 'cloze', 'keywords'];
 export type AiTier = 'fast' | 'tutor' | 'batch';
-export type AiTierFeature = 'tutor' | 'rewrite' | 'story' | 'guide' | 'speak';
+export type AiTierFeature = 'tutor' | 'rewrite' | 'story' | 'guide' | 'speak' | 'picture';
 export type AiAnyFeature = AiFeature | AiTierFeature;
 
 const isBaseFeature = (feature: AiAnyFeature): feature is AiFeature =>

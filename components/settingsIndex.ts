@@ -44,7 +44,7 @@ export interface SettingsIndexItem {
 }
 
 /** What the page currently renders conditionally, so search never lands on a hidden control. */
-export interface SettingsSearchCtx { windows: boolean; localTranscribe: boolean; customAi: boolean }
+export interface SettingsSearchCtx { windows: boolean; localTranscribe: boolean; customAi: boolean; aiReady?: boolean }
 
 export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 通用 ---
@@ -62,6 +62,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-slow-replay', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'settingsGeneral.slowReplay', hintKey: 'settingsGeneral.slowReplayHint', anchorId: 's-slow-replay', extra: '0.75x 慢放' },
   { id: 's-condensed-play', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'settingsGeneral.condensedPlay', hintKey: 'settingsGeneral.condensedPlayHint', anchorId: 's-condensed-play' },
   { id: 's-vocab-marks', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'settingsGeneral.vocabMarks', hintKey: 'settingsGeneral.vocabMarksHint', anchorId: 's-vocab-marks' },
+  { id: 's-picture-words', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.settingSwitch', hintKey: 'picture.settingSwitchHint', anchorId: 's-picture-words', extra: '看图 图片学词 picture words' },
   { id: 's-section-length', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.sectionLength', hintKey: 'settingsGeneral.sectionLengthHintFull', foldIds: ['practice-detail'], anchorId: 's-section-length' },
   { id: 's-loose-judge', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.looseJudge', hintKey: 'settingsGeneral.looseJudgeHint', foldIds: ['practice-detail'], anchorId: 's-loose-judge' },
   { id: 's-listen-tries', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.listenTries', hintKey: 'settingsGeneral.listenTriesHint', foldIds: ['practice-detail'], anchorId: 's-listen-tries' },
@@ -88,6 +89,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 复习卡片 ---
   { id: 's-word-front', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.wordFront', hintKey: 'settingsGeneral.wordFrontHint', anchorId: 's-word-front' },
   { id: 's-word-voice', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.wordVoice', hintKey: 'settingsGeneral.wordVoiceTtsHint', anchorId: 's-word-voice', extra: 'TTS 发音' },
+  { id: 's-tts-mode', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'tts.modeLabel', hintKey: 'tts.modeHint', anchorId: 's-tts-mode', extra: 'TTS Edge Fish Audio ElevenLabs MiniMax Azure Gemini Google Cartesia OpenAI 朗读 发音服务 语音' },
   { id: 's-auto-add-review', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.autoAddReview', hintKey: 'settingsGeneral.autoAddReviewLabel', anchorId: 's-auto-add-review' },
   { id: 's-mastered-btn', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsCards.mastered', hintKey: 'settingsCards.masteredHint', anchorId: 's-mastered-btn' },
   { id: 's-clips', page: 'cards', cardKey: 'settings.fold.cardAudio', titleKey: 'settingsGeneral.clips', hintKey: 'settingsGeneral.clipsHint', foldIds: ['cards-audio'], anchorId: 's-clips' },
@@ -98,6 +100,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-ai-provider', page: 'ai', cardKey: 'settings.group.aiConnect', titleKey: 'settingsAI.provider', anchorId: 's-ai-provider', extra: 'OpenAI Claude Gemini DeepSeek OpenRouter' },
   { id: 's-ai-key', page: 'ai', cardKey: 'settings.group.aiConnect', titleKey: 'settingsAI.apiKey', hintKey: 'settingsAI.apiKeyHint', anchorId: 's-ai-key', extra: '密钥' },
   { id: 's-ai-baseurl', page: 'ai', cardKey: 'settings.group.aiConnect', titleKey: 'settingsAI.baseUrl', hintKey: 'settingsAI.baseUrlHint', anchorId: 's-ai-baseurl', extra: 'URL endpoint 地址', when: c => c.customAi },
+  { id: 's-ai-pair', page: 'ai', cardKey: 'settings.page.ai', titleKey: 'pair.titleAi', hintKey: 'pair.sendAiHint', anchorId: 's-ai-pair', extra: '手机 扫码 二维码 phone QR', when: c => !!c.aiReady },
   { id: 's-ai-fast', page: 'ai', cardKey: 'settings.group.aiConnect', titleKey: 'settingsAI.tierFast', hintKey: 'settingsAI.tierFastHint', anchorId: 's-ai-fast' },
   { id: 's-ai-tutor', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.tierTutor', hintKey: 'settingsAI.tierTutorHint', foldIds: ['ai-adv'], anchorId: 's-ai-tutor' },
   { id: 's-ai-batch', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.tierBatch', hintKey: 'settingsAI.tierBatchHint', foldIds: ['ai-adv'], anchorId: 's-ai-batch' },
@@ -113,6 +116,9 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-ai-auto-phrases', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoPhrases', hintKey: 'settingsAI.autoPhrasesHint', foldIds: ['ai-import'], anchorId: 's-ai-auto-phrases' },
   { id: 's-ai-breakdown-sounds', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.breakdownSounds', hintKey: 'settingsAI.breakdownSoundsHint', foldIds: ['ai-import'], anchorId: 's-ai-breakdown-sounds' },
   { id: 's-ai-ja-check', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.jaCheck', hintKey: 'settingsAI.jaCheckHint', foldIds: ['ai-import'], anchorId: 's-ai-ja-check' },
+  { id: 's-picture-vision', page: 'ai', cardKey: 'picture.settingsTitle', titleKey: 'picture.visionSection', hintKey: 'picture.visionBoxFmtHint', foldIds: ['ai-picture'], anchorId: 's-picture-vision', extra: '看图学词 识图 picture vision' },
+  { id: 's-picture-boxfmt', page: 'ai', cardKey: 'picture.settingsTitle', titleKey: 'picture.visionBoxFmt', hintKey: 'picture.visionBoxFmtHint', foldIds: ['ai-picture'], anchorId: 's-picture-boxfmt', extra: '坐标 box yxyx xyxy' },
+  { id: 's-picture-gen', page: 'ai', cardKey: 'picture.settingsTitle', titleKey: 'picture.genSection', hintKey: 'picture.genNoAutoTestHint', foldIds: ['ai-picture'], anchorId: 's-picture-gen', extra: 'AI 画一张 生图 image generation OpenAI Gemini OpenRouter Seedream FLUX 通义万相 DashScope MiniMax' },
 
   // --- 导入与转录 ---
   { id: 's-transcribe-mode', page: 'import', cardKey: 'settings.card.speechTranscribe', titleKey: 'transcribe.mode', hintKey: 'transcribe.localHint', anchorId: 's-transcribe-mode', extra: 'Whisper Groq 百炼 字幕' },
@@ -126,6 +132,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 数据与同步 ---
   { id: 's-backup', page: 'data', cardKey: 'settings.group.backup', titleKey: 'settings.group.backup', hintKey: 'backup.hint', anchorId: 's-backup', extra: '恢复 restore' },
   { id: 's-sync', page: 'data', cardKey: 'settings.group.sync', titleKey: 'settings.group.sync', hintKey: 'sync.subtitle', foldIds: ['data-sync'], anchorId: 's-sync', extra: 'WebDAV 坚果云 手机' },
+  { id: 's-picture-to-phone', page: 'data', cardKey: 'settings.group.sync', titleKey: 'pictureSync.toPhone', hintKey: 'pictureSync.toPhoneHint', foldIds: ['data-sync'], anchorId: 's-sync', extra: '看图学词 图片 手机 网盘 picture' },
   { id: 's-anki', page: 'data', cardKey: 'settings.group.anki', titleKey: 'settings.group.anki', hintKey: 'settingsAnki.url', foldIds: ['data-anki'], anchorId: 's-anki', extra: 'AnkiConnect 牌组 导出' },
   { id: 's-shortcuts', page: 'data', cardKey: 'settings.group.shortcuts', titleKey: 'settings.group.shortcuts', hintKey: 'settings.fold.keysSum', foldIds: ['data-keys'], anchorId: 's-shortcuts', extra: '按键 hotkeys' },
   { id: 's-about', page: 'data', cardKey: 'settings.group.about', titleKey: 'settings.group.about', anchorId: 's-about', extra: '支持者 激活码 更新 版本 update license' },

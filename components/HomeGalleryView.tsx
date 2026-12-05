@@ -59,6 +59,7 @@ const HomeGalleryView: React.FC<HomeLayoutProps> = (props) => {
                     <LeadTicks pos={item.leadPos} pct={item.pct ?? 0} />
                     <span className="truncate">{item.meta}</span>
                   </div>
+                  {item.errorFooter && <div className="w-full min-w-0 [&>p]:mt-0">{item.errorFooter}</div>}
                   <div className="flex items-center gap-2 shrink-0">
                     {item.tocAction && (
                       <Btn size="sm" flat onClick={item.tocAction.onClick}>

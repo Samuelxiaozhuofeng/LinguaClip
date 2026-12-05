@@ -3,7 +3,7 @@ import type { VideoRecord } from '../types';
 import type { BookGroup, ShelfEntry as BookShelfEntry } from '../utils/bookChapters';
 import type { DictKey } from '../utils/i18n';
 import { type ShelfPos, lastWaySec } from '../utils/lastWayCard';
-import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import { getReadPos } from '../utils/readLooked';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
 import { groupShelfBySeries, type SeriesGroup, type SingleShelfItem } from '../utils/seriesGroup';
@@ -21,13 +21,15 @@ export function matchesLibraryFilter(v: VideoRecord, filter: LibraryFilter): boo
   if (filter === 'all') return true;
   if (filter === 'podcast') return !!v.podcast;
   if (filter === 'article') return mediaKindOf(v) === 'article';
-  return !v.podcast && mediaKindOf(v) !== 'article';
+  if (filter === 'image') return isImage(v);
+  return !v.podcast && mediaKindOf(v) !== 'article' && !isImage(v);
 }
 
 export function filterCounts(allRecords: VideoRecord[]) {
   let all = 0;
   let podcast = 0;
   let article = 0;
+  let image = 0;
   const seenBooks = new Set<string>();
   const seenSeries = new Set<string>();
   for (const v of allRecords) {
@@ -44,18 +46,21 @@ export function filterCounts(allRecords: VideoRecord[]) {
     all++;
     if (v.podcast) podcast++;
     else if (mediaKindOf(v) === 'article') article++;
+    else if (isImage(v)) image++;
   }
   return {
     all,
-    video: all - podcast - article,
+    video: all - podcast - article - image,
     podcast,
     article,
+    image,
   };
 }
 
 export function shelfHeadingKey(filter: LibraryFilter, hasLead: boolean): DictKey {
   if (filter === 'podcast') return hasLead ? 'home.otherPodcasts' : 'nav.podcasts';
   if (filter === 'article') return hasLead ? 'home.otherArticles' : 'nav.articles';
+  if (filter === 'image') return hasLead ? 'picture.otherPictures' : 'picture.navLabel';
   if (filter === 'video') return hasLead ? 'home.others' : 'nav.videos';
   return hasLead ? 'home.otherAll' : 'nav.learn';
 }
@@ -63,11 +68,13 @@ export function shelfHeadingKey(filter: LibraryFilter, hasLead: boolean): DictKe
 export function onlyOneKeyFor(filter: LibraryFilter): DictKey {
   if (filter === 'podcast') return 'home.onlyOnePodcast';
   if (filter === 'article') return 'home.onlyOneArticle';
+  if (filter === 'image') return 'picture.onlyOnePicture';
   if (filter === 'video') return 'home.onlyOne';
   return 'home.onlyOneAll';
 }
 
 export function deleteTitleKeyFor(v: VideoRecord, audio: boolean): DictKey {
+  if (isImage(v)) return 'picture.deleteTitle';
   if (isTextOnly(v)) return 'home.deleteArticleTitle';
   if (v.podcast) return 'home.deleteEpTitle';
   return audio ? 'home.deleteAudioTitle' : 'home.deleteTitle';
@@ -130,8 +137,9 @@ export function splitShelfLead(entries: readonly UnifiedShelfEntry[]): {
   leadEntry: UnifiedShelfEntry | undefined;
   restEntries: UnifiedShelfEntry[];
 } {
+  const isReadySingle = (r: VideoRecord) => !r.importJob && !(isImage(r) && !r.picture?.image && !!r.picture?.gen);
   const leadEntry = entries.find(e =>
-    e.kind === 'book' || (e.kind === 'series' ? e.episodes.some(ep => !ep.importJob) : !e.record.importJob),
+    e.kind === 'book' || (e.kind === 'series' ? e.episodes.some(ep => !ep.importJob) : isReadySingle(e.record)),
   );
   const restEntries = leadEntry ? entries.filter(e => e !== leadEntry) : [...entries];
   return { leadEntry, restEntries };

@@ -87,6 +87,7 @@ export function formatSyncError(err: string, translate: typeof tr): string {
   if (err.startsWith('sync:network:')) return translate('sync.errNetwork', { why: err.slice('sync:network:'.length) || err });
   if (err.startsWith('sync:pre_failed:')) return translate('sync.preFailed', { why: err.slice('sync:pre_failed:'.length) || err });
   if (err.startsWith('sync:corrupt:')) return translate('sync.packBad', { why: err.slice('sync:corrupt:'.length) || err });
+  if (err.startsWith('sync:picture_apply_failed:')) return translate('pictureSync.packApplyFailed', { why: err.slice('sync:picture_apply_failed:'.length) || err });
   return translate('sync.errGeneric', { why: err });
 }
 

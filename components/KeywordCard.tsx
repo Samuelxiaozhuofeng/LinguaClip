@@ -49,12 +49,15 @@ const KeywordView: React.FC<{ record: VideoRecord; data: Keywords }> = ({ record
     const l = lines[k.line];
     const me = ++playing.current;
     const fromVideo = async () => {
-      if (!record.videoPath || !l) return;
+      if (!record.videoPath || !l) {
+        if (getWordVoice() === 'tts') clip.speakText(k.word, inferVideoLang(record));
+        return;
+      }
       const spot = locateWord(l, k.word, await loadWords(record.id), k.at)!; // a known place is never null
       if (me !== playing.current) return;
       clip.play({ path: record.videoPath, offset: 0 }, spot.from, spot.to);
     };
-    if (getWordVoice() === 'tts') clip.playVoice(wordVoiceUrl(k.word, record.id, 2000), () => { fromVideo().catch(() => {}); });
+    if (getWordVoice() === 'tts') clip.playVoice(wordVoiceUrl(k.word, record.id), () => { fromVideo().catch(() => {}); });
     else await fromVideo();
   };
   const playLineIdx = (idx: number) => {

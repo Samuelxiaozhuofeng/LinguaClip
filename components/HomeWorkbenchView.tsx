@@ -59,6 +59,7 @@ const HomeWorkbenchView: React.FC<HomeLayoutProps> = (props) => {
                         <span className="truncate">{item.meta}</span>
                         {item.pct !== null && <span className="shrink-0 tabular-nums">{item.pct}%</span>}
                       </div>
+                      {item.errorFooter && <div className="min-w-0 [&>p]:mt-0.5">{item.errorFooter}</div>}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 lg:w-full lg:pt-0.5">

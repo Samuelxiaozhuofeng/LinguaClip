@@ -5,15 +5,65 @@ import {
   aiRouter,
   chatExtras,
   getAIConfig,
+  isBadKey,
+  normalizeBaseUrl,
   readJsonBody,
   sendsTemperature,
   type AiAnyFeature,
 } from './aiConfig';
 import { estimateTokens, isOverDailyCap, recordUsage } from './aiUsage';
+import {
+  buildAnthropicVisionRequest,
+  buildGeminiVisionRequest,
+  geminiNativeBaseUrl,
+  geminiThinkingConfig,
+  messageText,
+  readOpenAiContent,
+  redactSecret,
+  toOpenAiMessages,
+  visionErrorMeta,
+  visionUiLang,
+  type BuiltVisionReq,
+  type RawVisionUsage,
+} from './aiVisionFormat';
+import { resolveChatImageReply } from './picture/gen/chatParse';
+import { normalizeGenBaseUrl, requestJson, validateConfigBasic, validateGenUrl } from './picture/gen/http';
+import { GenError, type FetchLike, type GenImageResult } from './picture/gen/types';
+
+export { geminiNativeBaseUrl, geminiThinkingConfig, messageText };
+
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string };
+
+export type ChatContent = string | ChatContentPart[];
 
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: ChatContent;
+};
+
+export type VisionProtocol = 'openai' | 'gemini' | 'anthropic';
+
+export type VisionEndpoint = {
+  protocol: VisionProtocol;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+};
+
+export type VisionChatOptions = {
+  endpoint: VisionEndpoint;
+  messages: ChatMessage[];
+  json?: boolean;
+  responseSchema?: Record<string, unknown>;
+  temperature?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  retries?: number;
+  feature?: AiAnyFeature;
+  background?: boolean;
+  uiLang?: 'zh' | 'en';
 };
 
 export type ChatOptions = {
@@ -42,18 +92,42 @@ export type AiErrorCode =
   | 'aborted'
   | 'empty';
 
+export type AiErrorKind =
+  | 'no_config'
+  | 'vision_no_config'
+  | 'daily_cap'
+  | 'http'
+  | 'network'
+  | 'timeout'
+  | 'aborted'
+  | 'empty'
+  | 'bad_json';
+
 export class AiError extends Error {
   code: AiErrorCode;
   status?: number;
+  kind?: AiErrorKind;
+  detail?: string;
 
-  constructor(code: AiErrorCode, message?: string, status?: number) {
+  constructor(code: AiErrorCode, message?: string, status?: number, kind?: AiErrorKind, detail?: string) {
     super(message ?? code);
     this.name = 'AiError';
     this.code = code;
     if (status !== undefined) this.status = status;
+    if (kind !== undefined) this.kind = kind;
+    if (detail !== undefined) this.detail = detail;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
+
+const makeVisionError = (
+  kind: AiErrorKind,
+  lang: 'zh' | 'en',
+  opts?: { status?: number; detail?: string },
+): AiError => {
+  const meta = visionErrorMeta(kind, lang, opts);
+  return new AiError(meta.code, meta.message, meta.status, kind, meta.detail);
+};
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const BASE_BACKOFF_MS = 300;
@@ -86,16 +160,6 @@ const isRetryableStatus = (status: number): boolean =>
 const readTokenCount = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
 
-function formatHttpError(status: number, detail: string): string {
-  let base: string;
-  if (status === 401 || status === 403) base = `AI 认证失败（HTTP ${status}），请检查 API Key 或权限`;
-  else if (status === 404) base = 'AI 接口或模型不存在（HTTP 404），请检查地址和模型名';
-  else if (status === 429) base = 'AI 请求过于频繁或额度不足（HTTP 429），请稍后重试';
-  else if (status >= 500) base = `AI 服务暂时不可用（HTTP ${status}），请稍后重试`;
-  else base = `AI 请求失败（HTTP ${status}）`;
-  return detail ? `${base}：${detail}` : base;
-}
-
 function parseRetryAfter(value: string | null | undefined): number | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -111,13 +175,20 @@ function parseRetryAfter(value: string | null | undefined): number | null {
   return null;
 }
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(new AiError('aborted', 'AI 请求已取消'));
+const makeChatError = (kind: AiErrorKind, extra?: { status?: number; detail?: string }): AiError =>
+  makeVisionError(kind, 'zh', extra);
+
+function sleepWithSignal(
+  ms: number,
+  signal: AbortSignal | undefined,
+  makeError: (kind: AiErrorKind) => AiError,
+): Promise<void> {
+  if (signal?.aborted) return Promise.reject(makeError('aborted'));
   if (ms <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new AiError('aborted', 'AI 请求已取消'));
+      reject(makeError('aborted'));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -132,13 +203,14 @@ function raceAbort<T>(
   signal: AbortSignal,
   isTimedOut: () => boolean,
   isExternalAborted: () => boolean,
+  makeError: (kind: AiErrorKind) => AiError,
 ): Promise<T> {
   work.catch(() => {});
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      if (isExternalAborted()) reject(new AiError('aborted', 'AI 请求已取消'));
-      else if (isTimedOut()) reject(new AiError('timeout', 'AI 响应超时，请稍后重试'));
-      else reject(new AiError('aborted', 'AI 请求已取消'));
+      if (isExternalAborted()) reject(makeError('aborted'));
+      else if (isTimedOut()) reject(makeError('timeout'));
+      else reject(makeError('aborted'));
     };
     if (signal.aborted) {
       onAbort();
@@ -162,7 +234,7 @@ function extractUsage(
   if (rawIn !== null && rawOut !== null) {
     return { input: rawIn, output: rawOut, est: false };
   }
-  const promptText = messages.map(m => m.content).join('\n');
+  const promptText = messages.map(m => messageText(m.content)).join('\n');
   return {
     input: rawIn ?? estimateTokens(promptText),
     output: rawOut ?? estimateTokens(content),
@@ -170,21 +242,122 @@ function extractUsage(
   };
 }
 
+async function runAiRequestLoop(params: {
+  messages: ChatMessage[];
+  feature: AiAnyFeature;
+  background?: boolean;
+  timeoutMs?: number;
+  retries?: number;
+  signal?: AbortSignal;
+  redactKey?: string;
+  initialAllowJson?: boolean;
+  makeError: (kind: AiErrorKind, extra?: { status?: number; detail?: string }) => AiError;
+  buildRequest: (allowJson: boolean) => BuiltVisionReq;
+  canDropJson?: (status: number, detail: string) => boolean;
+}): Promise<ChatResult> {
+  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxRetries = Math.max(0, Math.floor(params.retries ?? 0));
+  let allowJson = !!params.initialAllowJson;
+  let droppedJsonOnce = false;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (params.signal?.aborted) throw params.makeError('aborted');
+    if (attempt > 0 && params.background && isOverDailyCap(getAIConfig())) {
+      throw params.makeError('daily_cap');
+    }
+
+    const req = params.buildRequest(allowJson);
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    params.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer = timeoutMs > 0
+      ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs)
+      : null;
+
+    let retryDelayMs: number | null = null;
+    try {
+      const res = await raceAbort(
+        fetch(req.url, { method: 'POST', headers: req.headers, body: req.body, signal: controller.signal }),
+        controller.signal,
+        () => timedOut,
+        () => !!params.signal?.aborted,
+        params.makeError,
+      );
+
+      if (!res.ok) {
+        const rawDetail = (await raceAbort(
+          res.text().catch(() => ''),
+          controller.signal,
+          () => timedOut,
+          () => !!params.signal?.aborted,
+          params.makeError,
+        )).trim().slice(0, 200);
+        const detail = params.redactKey ? redactSecret(rawDetail, params.redactKey) : rawDetail;
+        if (allowJson && !droppedJsonOnce && params.canDropJson?.(res.status, detail)) {
+          allowJson = false;
+          droppedJsonOnce = true;
+          attempt--;
+          continue;
+        }
+        if (isRetryableStatus(res.status) && attempt < maxRetries) {
+          const retryAfter = parseRetryAfter(res.headers?.get?.('retry-after'));
+          retryDelayMs = retryAfter ?? Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
+        } else {
+          throw params.makeError('http', { status: res.status, detail });
+        }
+      } else {
+        let parsed: unknown;
+        try {
+          parsed = await raceAbort(
+            readJsonBody<unknown>(res),
+            controller.signal,
+            () => timedOut,
+            () => !!params.signal?.aborted,
+            params.makeError,
+          );
+        } catch (err) {
+          if (err instanceof AiError) throw err;
+          if (params.signal?.aborted) throw params.makeError('aborted');
+          if (timedOut || isTimeoutError(err)) throw params.makeError('timeout');
+          if (isAbortError(err)) throw params.makeError('aborted');
+          throw params.makeError('bad_json');
+        }
+        const out = req.parse(parsed);
+        if (!out.content.trim()) throw params.makeError('empty');
+        const usage = extractUsage(out.usage, params.messages, out.content);
+        recordUsage(params.feature, usage);
+        return { content: out.content, model: out.model, usage };
+      }
+    } catch (err) {
+      if (err instanceof AiError) throw err;
+      if (params.signal?.aborted) throw params.makeError('aborted');
+      if (timedOut || isTimeoutError(err)) throw params.makeError('timeout');
+      if (isAbortError(err)) throw params.makeError('aborted');
+      const raw = err instanceof Error ? err.message : String(err);
+      const detail = params.redactKey ? redactSecret(raw, params.redactKey) : raw;
+      throw params.makeError('network', { detail });
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      params.signal?.removeEventListener('abort', onExternalAbort);
+    }
+
+    if (retryDelayMs !== null) {
+      await sleepWithSignal(retryDelayMs, params.signal, params.makeError);
+    }
+  }
+  throw params.makeError('http');
+}
+
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
-  if (opts.signal?.aborted) {
-    throw new AiError('aborted', 'AI 请求已取消');
-  }
+  if (opts.signal?.aborted) throw makeChatError('aborted');
   const r = aiRouter(opts.feature);
-  if (!r) {
-    throw new AiError('no_config', '请先在设置中配置 AI 地址与密钥');
-  }
-  if (opts.background && isOverDailyCap(getAIConfig())) {
-    throw new AiError('daily_cap', '已达到今日 AI 用量上限');
-  }
+  if (!r) throw makeChatError('no_config');
+  if (opts.background && isOverDailyCap(getAIConfig())) throw makeChatError('daily_cap');
 
   const payload: Record<string, unknown> = {
     model: r.model,
-    messages: opts.messages,
+    messages: toOpenAiMessages(opts.messages),
     ...(typeof opts.temperature === 'number' && Number.isFinite(opts.temperature) && sendsTemperature(r.baseUrl, r.model)
       ? { temperature: opts.temperature }
       : {}),
@@ -194,92 +367,120 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const body = JSON.stringify(payload);
   const headers = aiHeaders(r.baseUrl, r.apiKey);
   const url = chatCompletionsUrl(r.baseUrl);
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxRetries = Math.max(0, Math.floor(opts.retries ?? 0));
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (opts.signal?.aborted) {
-      throw new AiError('aborted', 'AI 请求已取消');
-    }
-    if (attempt > 0 && opts.background && isOverDailyCap(getAIConfig())) {
-      throw new AiError('daily_cap', '已达到今日 AI 用量上限');
-    }
-
-    const controller = new AbortController();
-    let timedOut = false;
-    const onExternalAbort = () => controller.abort();
-    if (opts.signal) {
-      if (opts.signal.aborted) throw new AiError('aborted', 'AI 请求已取消');
-      opts.signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-    const timer = timeoutMs > 0
-      ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs)
-      : null;
-
-    let retryDelayMs: number | null = null;
-    try {
-      const res = await raceAbort(
-        fetch(url, { method: 'POST', headers, body, signal: controller.signal }),
-        controller.signal,
-        () => timedOut,
-        () => !!opts.signal?.aborted,
-      );
-
-      if (!res.ok) {
-        const detail = (await raceAbort(
-          res.text().catch(() => ''),
-          controller.signal,
-          () => timedOut,
-          () => !!opts.signal?.aborted,
-        )).trim().slice(0, 200);
-        if (isRetryableStatus(res.status) && attempt < maxRetries) {
-          const retryAfter = parseRetryAfter(res.headers?.get?.('retry-after'));
-          retryDelayMs = retryAfter ?? Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
-        } else {
-          throw new AiError('http', formatHttpError(res.status, detail), res.status);
-        }
-      } else {
-        let parsed: RawChatResponse;
-        try {
-          parsed = await raceAbort(
-            readJsonBody<RawChatResponse>(res),
-            controller.signal,
-            () => timedOut,
-            () => !!opts.signal?.aborted,
-          );
-        } catch (err) {
-          if (err instanceof AiError) throw err;
-          if (opts.signal?.aborted) throw new AiError('aborted', 'AI 请求已取消');
-          if (timedOut || isTimeoutError(err)) throw new AiError('timeout', 'AI 响应超时，请稍后重试');
-          if (isAbortError(err)) throw new AiError('aborted', 'AI 请求已取消');
-          throw new AiError('empty', 'AI 返回内容无法解析，请稍后重试');
-        }
-
+  return runAiRequestLoop({
+    messages: opts.messages,
+    feature: opts.feature,
+    background: opts.background,
+    timeoutMs: opts.timeoutMs,
+    retries: opts.retries,
+    signal: opts.signal,
+    makeError: makeChatError,
+    buildRequest: () => ({
+      url,
+      headers,
+      body,
+      parse: (raw: unknown) => {
+        const parsed = raw as RawChatResponse;
         const content = parsed?.choices?.[0]?.message?.content;
-        if (typeof content !== 'string' || !content.trim()) {
-          throw new AiError('empty', 'AI 返回了空内容');
-        }
-        const usage = extractUsage(parsed?.usage, opts.messages, content);
-        recordUsage(opts.feature, usage);
-        const model = typeof parsed?.model === 'string' && parsed.model.trim() ? parsed.model : r.model;
-        return { content, model, usage };
-      }
-    } catch (err) {
-      if (err instanceof AiError) throw err;
-      if (opts.signal?.aborted) throw new AiError('aborted', 'AI 请求已取消');
-      if (timedOut || isTimeoutError(err)) throw new AiError('timeout', 'AI 响应超时，请稍后重试');
-      if (isAbortError(err)) throw new AiError('aborted', 'AI 请求已取消');
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new AiError('network', detail ? `网络请求失败：${detail}` : '网络请求失败，请检查网络或代理设置');
-    } finally {
-      if (timer !== null) clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onExternalAbort);
-    }
+        return {
+          content: typeof content === 'string' ? content : '',
+          model: typeof parsed?.model === 'string' && parsed.model.trim() ? parsed.model : r.model,
+          usage: parsed?.usage,
+        };
+      },
+    }),
+  });
+}
 
-    if (retryDelayMs !== null) {
-      await sleepWithSignal(retryDelayMs, opts.signal);
-    }
+function buildVisionRequest(opts: VisionChatOptions, allowJsonFormat: boolean): BuiltVisionReq {
+  const ep = opts.endpoint;
+  if (ep.protocol === 'gemini') return buildGeminiVisionRequest(ep, opts.messages, opts);
+  if (ep.protocol === 'anthropic') return buildAnthropicVisionRequest(ep, opts.messages);
+  const model = ep.model.trim();
+  const base = normalizeBaseUrl(ep.baseUrl);
+  const payload: Record<string, unknown> = {
+    model,
+    messages: toOpenAiMessages(opts.messages),
+    ...(typeof opts.temperature === 'number' && Number.isFinite(opts.temperature) && sendsTemperature(base, model)
+      ? { temperature: opts.temperature }
+      : {}),
+    ...chatExtras(base),
+    ...(opts.json && allowJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+  };
+  return {
+    url: chatCompletionsUrl(base),
+    headers: aiHeaders(base, ep.apiKey),
+    body: JSON.stringify(payload),
+    parse: (raw: unknown) => {
+      const o = raw as RawChatResponse;
+      const content = readOpenAiContent(o?.choices?.[0]?.message?.content);
+      return { content, model: typeof o?.model === 'string' && o.model.trim() ? o.model : model, usage: o?.usage as RawVisionUsage | undefined };
+    },
+  };
+}
+
+/** Multimodal / multi-protocol chat (OpenAI-compat, Gemini native, Anthropic native) for vision tasks. */
+export async function visionChat(opts: VisionChatOptions): Promise<ChatResult> {
+  const lang = visionUiLang(opts.uiLang);
+  if (opts.signal?.aborted) throw makeVisionError('aborted', lang);
+  const ep = opts.endpoint;
+  const apiKey = ep.apiKey?.trim() ?? '';
+  const model = ep.model?.trim() ?? '';
+  const baseUrl = normalizeBaseUrl(ep.baseUrl);
+  if (!apiKey || isBadKey(apiKey) || !model || (ep.protocol === 'openai' && !baseUrl)) {
+    throw makeVisionError('vision_no_config', lang);
+  }
+  if (opts.background && isOverDailyCap(getAIConfig())) {
+    throw makeVisionError('daily_cap', lang);
   }
 
-  throw new AiError('http', 'AI 请求失败，请稍后重试');
+  const normalizedEp = { ...ep, apiKey, model, baseUrl };
+  return runAiRequestLoop({
+    messages: opts.messages,
+    feature: opts.feature ?? 'picture',
+    background: opts.background,
+    timeoutMs: opts.timeoutMs,
+    retries: opts.retries,
+    signal: opts.signal,
+    redactKey: apiKey,
+    initialAllowJson: !!opts.json,
+    makeError: (kind, extra) => makeVisionError(kind, lang, extra),
+    buildRequest: (allowJson) => buildVisionRequest({ ...opts, endpoint: normalizedEp }, allowJson),
+    canDropJson: (status, detail) =>
+      ep.protocol === 'openai'
+      && (status === 400 || status === 422)
+      && !/api[_ -]?key|unauthoriz|forbidden|quota|billing/i.test(detail),
+  });
+}
+
+export type ChatImageOptions = {
+  baseUrl?: string;
+  apiKey: string;
+  model: string;
+  prompt: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetch?: FetchLike;
+};
+
+/** Send an image-generation request via chat/completions (modalities: ['image', 'text']), tolerating image-only replies. */
+export async function chatImage(opts: ChatImageOptions): Promise<GenImageResult> {
+  validateConfigBasic({ apiKey: opts.apiKey, model: opts.model }, true);
+  if (!opts.prompt.trim()) throw new GenError('rejected', 'gen_need_prompt');
+  const rawBase = normalizeGenBaseUrl(opts.baseUrl) || 'https://api.openai.com/v1';
+  const rawUrl = rawBase.endsWith('/chat/completions') ? rawBase : chatCompletionsUrl(rawBase);
+  const url = validateGenUrl(rawUrl, opts.apiKey);
+  const base = rawUrl.replace(/\/chat\/completions$/, '');
+  const payload = {
+    model: opts.model.trim(),
+    modalities: ['image', 'text'],
+    messages: [{ role: 'user', content: opts.prompt }],
+  };
+  const json = await requestJson<unknown>(
+    url,
+    { method: 'POST', headers: aiHeaders(base, opts.apiKey), body: JSON.stringify(payload) },
+    { fetch: opts.fetch, signal: opts.signal, timeoutMs: opts.timeoutMs, apiKey: opts.apiKey },
+  );
+  return resolveChatImageReply(json, { fetch: opts.fetch, signal: opts.signal, timeoutMs: opts.timeoutMs, apiKey: opts.apiKey });
 }

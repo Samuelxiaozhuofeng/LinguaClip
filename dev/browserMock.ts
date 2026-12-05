@@ -57,7 +57,14 @@ const readZip = (path: string) => {
 };
 
 type SyncFile = { content: string; etag: string; size: number };
-type SyncPack = { snapshotJson: string; subs: [string, string][]; clips: Record<string, string>; vocab?: [string, string][] };
+type SyncPack = {
+  snapshotJson: string;
+  subs: [string, string][];
+  clips: Record<string, string>;
+  vocab?: [string, string][];
+  pictureManifests?: [string, string][];
+  pictureImages?: [string, string][];
+};
 const byteLen = (s: string) => new TextEncoder().encode(s).byteLength;
 const loadObj = <T extends Record<string, any>>(key: string): T => {
   try { return JSON.parse(sessionStorage.getItem(key) || '{}') as T; } catch { return {} as T; }
@@ -157,7 +164,9 @@ const isLocalHost = (host: string) => {
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const VALID_SHA = /^[0-9a-f]{64}$/;
 const SAFE_CLIP = /^[A-Za-z0-9._-]+$/;
-const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab']);
+const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab', 'pictures']);
+const isValidSyncListSub = (sub: string) =>
+  SYNC_SUBS.has(sub) || (sub.startsWith('pictures/') && VALID_ID.test(sub.slice('pictures/'.length)));
 const SYNC_CACHE_KINDS = new Set(['cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases']);
 const REKEY_KINDS = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'];
 const checkClipName = (name: string) => {
@@ -172,7 +181,11 @@ const checkRelPath = (rel: string) => {
     || (sub === 'vocab' && rest.endsWith('.json.gz') && VALID_SHA.test(rest.slice(0, -8)))
     || (sub === 'caches' && rest.endsWith('.json.gz') && (() => { const s = rest.slice(0, -8); const d = s.indexOf('.'); return d > 0 && VALID_ID.test(s.slice(0, d)) && SYNC_CACHE_KINDS.has(s.slice(d + 1)); })())
     || (sub === 'clip-packs' && rest.endsWith('.zip') && /^[A-Za-z0-9_-]{1,196}$/.test(rest.slice(0, -4)))
-    || (sub === 'audio' && rest.endsWith('.m4a') && (() => { const parts = rest.slice(0, -4).split('__'); return (parts.length === 2 || parts.length === 3) && parts.every(p => VALID_ID.test(p)); })());
+    || (sub === 'audio' && rest.endsWith('.m4a') && (() => { const parts = rest.slice(0, -4).split('__'); return (parts.length === 2 || parts.length === 3) && parts.every(p => VALID_ID.test(p)); })())
+    || (sub === 'pictures' && (
+      (rest.endsWith('.json.gz') && VALID_ID.test(rest.slice(0, -8)))
+      || (() => { const s = rest.indexOf('/'); return s > 0 && VALID_ID.test(rest.slice(0, s)) && VALID_PIC_NAME.test(rest.slice(s + 1)); })()
+    ));
   if (!ok) throw `sync:invalid_path:${rel}`;
 };
 const checkSyncCfg = (cfg: Args | undefined, isGetGz = false) => {
@@ -285,8 +298,28 @@ const mock = {
   speakAsrText: 'Could I have a cup of coffee, please?',
   // set to (args) => EpubBook to customize EPUB parsing in browser dev/e2e
   epubBook: null as ((args: Args) => unknown) | null,
+  // picture_import_* / picture_file / picture_b64 mock state (sessionStorage-backed)
+  pictureFiles: storeProxy<Record<string, string | null>>('__mock_pictures'),
+  pictureImport: null as ((cmd: string, args: Args) => unknown) | null,
+  // tts_cache_get / tts_cache_put in-memory store for browser dev/e2e
+  ttsCache: new Map<string, { ext: string; b64: string }>(),
   sync: syncMock,
   emit,
+};
+const MOCK_PIC_NAME = 'a1b2c3d4e5f60718293a4b5c6d7e8f90.jpg';
+const MOCK_PIC_URL = '/picture-mock.jpg';
+const VALID_PIC_NAME = /^[0-9a-f]{32}\.jpg$/;
+const VALID_PACK_ID = /^[a-z0-9_-]{1,64}$/;
+const mockPicUrlOf = (name: string): string | null => {
+  if (!VALID_PIC_NAME.test(name)) throw 'picture:invalid_name';
+  const map = loadObj<Record<string, string | null>>('__mock_pictures');
+  if (name in map) return map[name];
+  return name === MOCK_PIC_NAME ? MOCK_PIC_URL : null;
+};
+const saveMockPic = (name: string, url = MOCK_PIC_URL) => {
+  const map = loadObj<Record<string, string | null>>('__mock_pictures');
+  map[name] = url;
+  saveObj('__mock_pictures', map);
 };
 (window as any).__MOCK__ = mock;
 const activeAiStreams = new Map<string, AbortController>();
@@ -395,7 +428,27 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       const name = `LinguaClip-${args.kind}-${stamp(new Date(), args.kind === 'pre')}.zip`;
       const path = args.dest ?? `${BACKUPS}/${name}`;
       const files: Record<string, string> = {};
-      if (args.files) for (const [k, v] of cache) files[`files/${k.slice(OWN.length + 1)}`] = v;
+      if (args.files) {
+        for (const [k, v] of cache) files[`files/${k.slice(OWN.length + 1)}`] = v;
+        const imgNames: string[] = Array.isArray(args.images)
+          ? args.images
+          : (() => {
+              try {
+                const parsed = JSON.parse(String(args.data ?? '{}'));
+                return Array.isArray(parsed?.videos)
+                  ? parsed.videos
+                      .filter((v: any) => v && (v.mediaKind === 'image' || /^img-[a-z]{2,}-.+/.test(String(v.id ?? ''))))
+                      .map((v: any) => v.picture?.image)
+                      .filter((n: unknown): n is string => typeof n === 'string')
+                  : [];
+              } catch { return []; }
+            })();
+        for (const imgName of new Set(imgNames)) {
+          if (!VALID_PIC_NAME.test(imgName)) continue;
+          const url = mockPicUrlOf(imgName);
+          if (url) files[`files/images/${imgName}`] = url;
+        }
+      }
       setZips({ ...zips(), [path]: { manifest: args.manifest, data: args.data, files } });
       return path;
     }
@@ -418,9 +471,12 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case 'backup_unpack': {
       const fail = sessionStorage.getItem('__mock_unpack_fail');
       if (fail) throw fail;
-      const files = Object.entries(readZip(args.path).files ?? {}).filter(([k]) => /^files\/[\w-]+\.\w+\.json$/.test(k));
-      for (const [k, v] of files) cache.set(`${OWN}/${k.slice(6)}`, v);
-      return files.length;
+      const allFiles = Object.entries(readZip(args.path).files ?? {});
+      const cacheFiles = allFiles.filter(([k]) => /^files\/[\w-]+\.\w+\.json$/.test(k));
+      for (const [k, v] of cacheFiles) cache.set(`${OWN}/${k.slice(6)}`, v);
+      const imgFiles = allFiles.filter(([k]) => /^files\/images\/[0-9a-f]{32}\.jpg$/.test(k));
+      for (const [k, v] of imgFiles) saveMockPic(k.slice('files/images/'.length), v);
+      return cacheFiles.length + imgFiles.length;
     }
     case 'backup_kept_clips': {
       const ours = /\/(LinguaClip-(auto|pre)-[^/]*\.zip|restore-staged\.zip)$/; // anything else in backups/ is ignored
@@ -450,6 +506,11 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       }
       if (exts.includes('epub')) {
         const pick = mock.pick ?? `${OWN}/sample-book.epub`;
+        mock.pick = null;
+        return pick;
+      }
+      if (exts.includes('jpg') || exts.includes('png')) {
+        const pick = mock.pick ?? MOCK_PIC_URL;
         mock.pick = null;
         return pick;
       }
@@ -696,7 +757,7 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case 'sync_webdav_list': {
       checkSyncCfg(args.config);
       const sub = String(args.subpath ?? '');
-      if (!SYNC_SUBS.has(sub)) throw `sync:invalid_path:${sub}`;
+      if (!isValidSyncListSub(sub)) throw `sync:invalid_path:${sub}`;
       const prefix = `${sub}/`;
       const store = loadObj<Record<string, unknown>>(SYNC_FILES_KEY);
       return Object.entries(store).flatMap(([k, raw]) => {
@@ -736,6 +797,37 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       delete store[rel];
       saveObj(SYNC_FILES_KEY, store);
       return null;
+    }
+    case 'sync_upload_picture': {
+      checkSyncCfg(args.config);
+      const rel = String(args.relPath ?? '');
+      const imageName = String(args.imageName ?? '');
+      checkRelPath(rel);
+      if (!VALID_PIC_NAME.test(imageName) || !rel.startsWith('pictures/') || !rel.endsWith(`/${imageName}`)) {
+        throw `sync:invalid_path:${rel}`;
+      }
+      const url = mockPicUrlOf(imageName);
+      if (!url) throw 'sync:io:not found';
+      const res = await fetch(url);
+      if (!res.ok) throw `sync:io:${res.status}`;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const b64 = btoa(bin);
+      const etag = nextEtag();
+      const store = loadObj<Record<string, SyncFile>>(SYNC_FILES_KEY);
+      store[rel] = { content: b64, etag, size: bytes.byteLength };
+      saveObj(SYNC_FILES_KEY, store);
+      return etag;
+    }
+    case 'sync_webdav_get_bytes': {
+      checkSyncCfg(args.config);
+      const rel = String(args.relPath ?? '');
+      checkRelPath(rel);
+      if (!rel.startsWith('pictures/') || !rel.endsWith('.jpg')) throw `sync:invalid_path:${rel}`;
+      const entry = syncEntryOf(loadObj<Record<string, unknown>>(SYNC_FILES_KEY)[rel]);
+      if (!entry) throw 'sync:notfound';
+      return entry.content;
     }
     case 'sync_upload_audio': {
       checkSyncCfg(args.config);
@@ -851,8 +943,31 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
         checkClipName(name);
         if (name in localClips) clips[name] = localClips[name];
       }
+      const pictureManifests: [string, string][] = [];
+      if (Array.isArray(args.pictureManifest) && args.pictureManifest.length === 2) {
+        const [devId, json] = args.pictureManifest as [string, string];
+        if (!VALID_ID.test(String(devId))) throw `sync:invalid_path:pictures/${devId}.json`;
+        pictureManifests.push([String(devId), String(json)]);
+      }
+      const pictureImages: [string, string][] = [];
+      for (const name of new Set<string>(args.pictureFiles ?? [])) {
+        if (!VALID_PIC_NAME.test(name)) throw `sync:invalid_path:pictures/${name}`;
+        const url = mockPicUrlOf(name);
+        if (!url) continue;
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        pictureImages.push([name, btoa(bin)]);
+      }
       const packs = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY);
-      packs[dest] = { snapshotJson: String(args.snapshotJson ?? ''), subs, clips, ...(vocab.length ? { vocab } : {}) };
+      packs[dest] = {
+        snapshotJson: String(args.snapshotJson ?? ''), subs, clips,
+        ...(vocab.length ? { vocab } : {}),
+        ...(pictureManifests.length ? { pictureManifests } : {}),
+        ...(pictureImages.length ? { pictureImages } : {}),
+      };
       saveObj(SYNC_PACKS_KEY, packs);
       return dest;
     }
@@ -867,10 +982,21 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       const pack = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY)[String(args.path ?? '')];
       if (!pack) throw 'sync:io:not found';
       if (typeof pack.snapshotJson !== 'string') throw 'sync:corrupt:missing_sync_json';
+      const pictureImageNames = (pack.pictureImages ?? []).map(([n]) => n);
       return {
         snapshotJson: pack.snapshotJson, subs: pack.subs ?? [], clipNames: Object.keys(pack.clips ?? {}),
         ...(pack.vocab?.length ? { vocab: pack.vocab } : {}),
+        ...(pack.pictureManifests?.length ? { pictureManifests: pack.pictureManifests } : {}),
+        ...(pictureImageNames.length ? { pictureImageNames } : {}),
       };
+    }
+    case 'sync_read_merge_pack_picture': {
+      const imageName = String(args.imageName ?? '');
+      if (!VALID_PIC_NAME.test(imageName)) throw `sync:invalid_path:pictures/${imageName}`;
+      const pack = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY)[String(args.path ?? '')];
+      if (!pack) throw 'sync:io:not found';
+      const hit = (pack.pictureImages ?? []).find(([n]) => n === imageName);
+      return hit ? hit[1] : null;
     }
     case 'sync_unpack_merge_pack': {
       const pack = loadObj<Record<string, SyncPack>>(SYNC_PACKS_KEY)[String(args.path ?? '')];
@@ -1102,6 +1228,58 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       return { available: false, running: false, endpoint: null, model: null, serverPath: null, idleTimeoutSecs: 300 };
     case 'whisper_daemon_start':
       throw 'missing:whisper-server';
+    case 'picture_import_path':
+    case 'picture_import_bytes': {
+      if (mock.pictureImport) return await mock.pictureImport(cmd, args);
+      saveMockPic(MOCK_PIC_NAME);
+      return { name: MOCK_PIC_NAME, w: 64, h: 48 };
+    }
+    case 'picture_pack_import': {
+      const packId = String(args.packId ?? '');
+      if (!VALID_PACK_ID.test(packId)) throw 'picture:invalid_pack_id';
+      if (mock.pictureImport) return await mock.pictureImport(cmd, args);
+      const url = `/picture-packs/${packId}.jpg`;
+      let hex = mockSha256Hex(`pack:${packId}`).slice(0, 32);
+      try {
+        const res = await fetch(url);
+        if (res.ok && crypto?.subtle) {
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await res.arrayBuffer()));
+          hex = Array.from(digest.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch { /* fallback to deterministic mock hex */ }
+      const name = `${hex}.jpg`;
+      saveMockPic(name, url);
+      return { name, w: 1024, h: 682 };
+    }
+    case 'picture_file':
+      return mockPicUrlOf(String(args.name ?? ''));
+    case 'picture_b64': {
+      const url = mockPicUrlOf(String(args.name ?? ''));
+      if (!url) throw 'picture:missing';
+      const res = await fetch(url);
+      if (!res.ok) throw `picture:io:${res.status}`;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+    case 'tts_cache_get': {
+      const key = String(args.key ?? '');
+      if (!/^[0-9a-f]{64}$/.test(key)) throw 'tts_cache:invalid_key';
+      const hit = mock.ttsCache.get(key);
+      if (!hit) return null;
+      if (args.ext && hit.ext !== args.ext) return null;
+      return hit;
+    }
+    case 'tts_cache_put': {
+      const key = String(args.key ?? '');
+      const ext = String(args.ext ?? '');
+      const b64 = String(args.b64 ?? '');
+      if (!/^[0-9a-f]{64}$/.test(key)) throw 'tts_cache:invalid_key';
+      if (!/^(mp3|wav|ogg|m4a|aac|flac|opus|webm)$/.test(ext)) throw 'tts_cache:invalid_ext';
+      mock.ttsCache.set(key, { ext, b64 });
+      return null;
+    }
     default:
       // start_import, open_youtube_login, window chrome… nothing to do in a browser
       return null;
@@ -1116,7 +1294,8 @@ mockIPC(
   },
   { shouldMockEvents: true },
 );
-(window as any).__TAURI_INTERNALS__.convertFileSrc = fsUrl;
+(window as any).__TAURI_INTERNALS__.convertFileSrc = (path: string) =>
+  path.startsWith('/picture-mock') || path.startsWith('/picture-packs/') || path.startsWith('data:') || path.startsWith('blob:') ? path : fsUrl(path);
 
 // Cross-origin requests go through vite's /__proxy (see vite.config.ts).
 export const fetch: typeof window.fetch = (input, init) => {

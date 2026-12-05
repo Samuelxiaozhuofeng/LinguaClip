@@ -1,6 +1,7 @@
 // 旧版收藏（localStorage `linguaclip_saved_lines`）一次性迁移、旧版孤儿卡识别与迁移期删除跳过标记。
 import { parseSRT } from './srtParser';
 import { getAllVideosFromDB } from './fileSystemAccess';
+import { isPictureId } from './picture/ids';
 import type { SavedLine } from '../types';
 import { lineCardId, newCard, withReason, type ReviewCard } from './reviewSchedule';
 
@@ -43,7 +44,10 @@ export const forget = (t: IDBTransaction, ids: string[], meta = 'meta') => {
 // "unreadable" never looks like "every video deleted".
 const KEPT = 'linguaclip_kept_orphans';
 const keptOrphans = (): string[] => {
-  try { return JSON.parse(localStorage.getItem(KEPT) || '[]'); } catch { return []; }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KEPT) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch { return []; }
 };
 export const findOrphanCards = async (getAllCards: () => Promise<ReviewCard[]>) => {
   const live = new Set((await getAllVideosFromDB()).map((r: { id: string }) => r.id));
@@ -51,11 +55,13 @@ export const findOrphanCards = async (getAllCards: () => Promise<ReviewCard[]>) 
   const cards = await getAllCards();
   // A kept video's later cards (a word kept while reviewing from its clip) are kept too, and
   // so is any card with its own clip: it still plays, it isn't a leftover.
+  // Picture cards (img-*) self-identify by prefix and are never orphan leftovers (docs/picture.md red line 4).
   const keptVideos = new Set(cards.filter(c => kept.has(c.id)).map(c => c.videoId));
-  return cards.filter(c => c.videoId && !live.has(c.videoId) && !kept.has(c.id) && !keptVideos.has(c.videoId) && !c.clip);
+  return cards.filter(c => c.videoId && !isPictureId(c.videoId) && !live.has(c.videoId) && !kept.has(c.id) && !keptVideos.has(c.videoId) && !c.clip);
 };
 export const keepOrphans = (ids: string[]) => {
-  try { localStorage.setItem(KEPT, JSON.stringify([...keptOrphans(), ...ids])); } catch { /* storage off: asked again next launch */ }
+  if (!ids.length) return;
+  try { localStorage.setItem(KEPT, JSON.stringify([...new Set([...keptOrphans(), ...ids])])); } catch { /* storage off: asked again next launch */ }
 };
 
 // --- One-time move of the old text-only bookmarks ---

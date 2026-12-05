@@ -7,6 +7,7 @@ import Home from './components/Home';
 import Shell from './components/Shell';
 import Studio from './components/Studio';
 import WatchPage from './components/WatchPage';
+import PicturePage from './components/PicturePage';
 import CustomPanel, { paceOf } from './components/CustomPanel';
 import { Listen, PodcastPicker, ProHost, Reader, StarterHost } from '@pro';
 import SyncHost from './components/SyncHost';
@@ -23,6 +24,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePracticeActions } from './hooks/usePracticeActions';
 import { useWaySwitch } from './hooks/useWaySwitch';
 import { useImportEvents } from './hooks/useImportEvents';
+import { usePictureJobs } from './hooks/usePictureJobs';
 import { useSessionLaunch, type CustomSession, type ListenSession, type PanelSession, type ReadSession, type WatchSession } from './hooks/useSessionLaunch';
 import * as VideoStorage from './utils/videoStorage';
 import { t, useLang } from './utils/i18n';
@@ -70,18 +72,22 @@ export default function App() {
 
   // Global import listeners stay mounted at App root so practice screens never miss progress events.
   useImportEvents();
+  usePictureJobs();
 
   // Only the latest start wins: two starts in quick succession must not mix one
   // video's lines with the other's custom session.
   const launchRef = useRef(0);
   const [appState, setAppState] = useState<AppState>(AppState.UPLOAD);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | undefined>(undefined);
+  const [settingsFolds, setSettingsFolds] = useState<string[] | undefined>(undefined);
+  const openPictureSettings = () => { setSettingsPage('ai'); setSettingsFolds(['ai-picture']); setAppState(AppState.SETTINGS); };
   const goHome = () => { ++launchRef.current; setAppState(AppState.UPLOAD); };
   const [homeEmpty, setHomeEmpty] = useState(false); // library is empty: the top bar drops its add menu
   const [addAsked, setAddAsked] = useState(false); // top bar "+ Add → local file": Home opens AddVideo
   const [podcastAsked, setPodcastAsked] = useState(false); // top bar "+ Add → Find podcasts": Home opens PodcastPicker
   const [articleAsked, setArticleAsked] = useState(false); // top bar "+ Add → Article / web page": Home opens AddArticle
   const [epubAsked, setEpubAsked] = useState(false); // top bar "+ Add → Import EPUB": Home triggers EPUB picker
+  const [pictureAsked, setPictureAsked] = useState(false); // top bar "+ Add → Picture Words": Home opens PictureNew
   useEffect(() => subscribeAddArticle(() => { setAppState(AppState.UPLOAD); setArticleAsked(true); }), []);
   useEffect(() => subscribeImportEpub(() => { setAppState(AppState.UPLOAD); setEpubAsked(true); }), []);
   useEffect(() => subscribeArticleUpdated(next => setReading(r => (r && r.record.id === next.id ? { ...r, record: next, audioMissing: false } : r))), []);
@@ -97,6 +103,7 @@ export default function App() {
   const [watching, setWatching] = useState<WatchSession | null>(null); // watch mode's video, its path checked
   const [reading, setReading] = useState<ReadSession | null>(null); // the reader's, likewise
   const [listening, setListening] = useState<ListenSession | null>(null); // no picture: listen instead of watch
+  const [pictureRecord, setPictureRecord] = useState<VideoRecord | null>(null);
   const [practiceRecord, setPracticeRecord] = useState<VideoRecord | null>(null);
   useEffect(() => subscribeSubtitleEdit((videoId, subtitleText, subsAt, subsBy) => {
     const patch = (r: VideoRecord): VideoRecord =>
@@ -202,7 +209,7 @@ export default function App() {
     launchRef, customRef, videoRef,
     setAppState, setVideoFileName, setVideoLang, setLearningMode, setBlurPlaybackModeState,
     setShowComplete, setShowSectionComplete, setCurrentVideoId, setVideoSrc, setIsPlaying,
-    setPanel, setCustom, setWatching, setReading, setListening, setPracticeRecord,
+    setPanel, setCustom, setWatching, setReading, setListening, setPictureRecord, setPracticeRecord,
     createVideoRecord, getSubtitleFileFromRecord, initializePractice, switchSection, saveProgress, exitPractice,
   });
 
@@ -290,7 +297,10 @@ export default function App() {
   const practiceAnchor = currentSub?.startTime ?? videoRef.current?.currentTime ?? 0;
 
   const isLearn = appState === AppState.UPLOAD || appState === AppState.PODCASTS;
-  const page = appState === AppState.WATCH && watching ? (
+  const page = appState === AppState.PICTURE && pictureRecord ? (
+    <PicturePage key={pictureRecord.id} record={pictureRecord} onExit={() => { setPictureRecord(null); goHome(); }}
+      onOpenPictureSettings={() => { setPictureRecord(null); openPictureSettings(); }} />
+  ) : appState === AppState.WATCH && watching ? (
     <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} hasReader={!!Reader} hasListen={!!Listen}
       onSwitchWay={(w, sec) => switchWay(watching.record, w, sec)} onExit={() => { setWatching(null); goHome(); }} />
   ) : appState === AppState.LISTEN && listening && Listen ? (
@@ -310,16 +320,19 @@ export default function App() {
         if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });
       }} />
   ) : appState !== AppState.PRACTICE ? (
-    <Shell active={appState} onNav={s => { setSettingsPage(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
+    <Shell active={appState} onNav={s => { setSettingsPage(undefined); setSettingsFolds(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
+      onAddPicture={() => { setAppState(AppState.UPLOAD); setPictureAsked(true); }}
       onAddPodcast={PodcastPicker ? () => { setAppState(AppState.UPLOAD); setPodcastAsked(true); } : undefined}>
-      {appState === AppState.SETTINGS ? <Settings initialPage={settingsPage} /> :
-       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => { setSettingsPage('ai'); setAppState(AppState.SETTINGS); }} /> :
+      {appState === AppState.SETTINGS ? <Settings initialPage={settingsPage} initialFolds={settingsFolds} /> :
+       appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => { setSettingsPage('ai'); setSettingsFolds(undefined); setAppState(AppState.SETTINGS); }} /> :
        <Home onResume={handleResume} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
          podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}
          articleAsked={articleAsked} onArticleHandled={() => setArticleAsked(false)}
-         epubAsked={epubAsked} onEpubHandled={() => setEpubAsked(false)} />}
+         epubAsked={epubAsked} onEpubHandled={() => setEpubAsked(false)}
+         pictureAsked={pictureAsked} onPictureHandled={() => setPictureAsked(false)}
+         onOpenPictureSettings={openPictureSettings} />}
     </Shell>
   ) : (
     <PracticeProvider
@@ -363,7 +376,7 @@ export default function App() {
       )}
       {ProHost && <ProHost />}
       {StarterHost && <StarterHost here={isLearn} onOpen={r => { if (!pageLoopHeld()) handleResume(r); }} />}
-      <SyncHost busy={appState === AppState.PRACTICE || appState === AppState.WATCH || appState === AppState.LISTEN || appState === AppState.READ} />
+      <SyncHost busy={appState === AppState.PRACTICE || appState === AppState.WATCH || appState === AppState.LISTEN || appState === AppState.READ || appState === AppState.PICTURE} />
       <UpdateDialog />
       <DialogHost />
     </>

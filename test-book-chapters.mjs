@@ -394,7 +394,7 @@ const M = await import(out);
 
   // Filter counts collapse each book into 1 article item (not N chapters!)
   const counts = M.filterCounts(shelfRecords);
-  assert.deepEqual(counts, { all: 5, video: 2, podcast: 0, article: 3 });
+  assert.deepEqual(counts, { all: 5, video: 2, podcast: 0, article: 3, image: 0 });
 
   // Edge case: partial synced book (only chapter index 0 & 2 present of total 3, chapter 2 active)
   const partialEntries = M.groupBookshelf([bookACh[2], bookACh[0]]);

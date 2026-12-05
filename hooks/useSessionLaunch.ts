@@ -8,7 +8,8 @@ import type { UsePracticeSessionReturn } from './usePracticeSession';
 import type { UseVideoHistoryReturn } from './useVideoHistory';
 import * as VideoStorage from '../utils/videoStorage';
 import { pathExists, pickVideoPath, videoSrcFromPath } from '../utils/desktop';
-import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import { patchPictureMeta } from '../utils/picture/store';
 import { parseSRT } from '../utils/srtParser';
 import { t } from '../utils/i18n';
 import type { CustomConfig } from '../utils/customPick';
@@ -46,6 +47,7 @@ export interface UseSessionLaunchParams {
   setWatching: React.Dispatch<React.SetStateAction<WatchSession | null>>;
   setReading: React.Dispatch<React.SetStateAction<ReadSession | null>>;
   setListening: React.Dispatch<React.SetStateAction<ListenSession | null>>;
+  setPictureRecord: React.Dispatch<React.SetStateAction<VideoRecord | null>>;
   setPracticeRecord: React.Dispatch<React.SetStateAction<VideoRecord | null>>;
   createVideoRecord: UseVideoHistoryReturn['createVideoRecord'];
   getSubtitleFileFromRecord: UseVideoHistoryReturn['getSubtitleFileFromRecord'];
@@ -61,7 +63,7 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
     launchRef, customRef, videoRef,
     setAppState, setVideoFileName, setVideoLang, setLearningMode, setBlurPlaybackModeState,
     setShowComplete, setShowSectionComplete, setCurrentVideoId, setVideoSrc, setIsPlaying,
-    setPanel, setCustom, setWatching, setReading, setListening, setPracticeRecord,
+    setPanel, setCustom, setWatching, setReading, setListening, setPictureRecord, setPracticeRecord,
     createVideoRecord, getSubtitleFileFromRecord, initializePractice, switchSection, saveProgress, exitPractice,
   } = params;
 
@@ -105,9 +107,22 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
     return true;
   };
 
-  // Every way into practice lands here. A podcast episode goes straight to intensive listening, a video
-  // started before starts the same way again (docs/watch.md); else the panel asks ("…" → another way opens it).
+  const openPicture = (record: VideoRecord) => {
+    if (!record.picture?.image && record.picture?.gen) return;
+    ++launchRef.current;
+    setWatching(null); setReading(null); setListening(null);
+    customRef.current = null; setCustom(null); setPracticeRecord(null); setPanel(null);
+    setShowComplete(false); setIsPlaying(false);
+    const now = Date.now();
+    patchPictureMeta(record.id, { lastPracticed: now }).catch(console.error);
+    setPictureRecord({ ...record, lastPracticed: now });
+    setAppState(AppState.PICTURE);
+  };
+
+  // Every way into practice lands here. A picture scene goes straight to PicturePage, a podcast episode goes
+  // straight to intensive listening, a video started before starts the same way again (docs/watch.md); else the panel asks.
   const handleResume = (record: VideoRecord, lm: LearningMode = record.learningMode ?? LearningMode.DICTATION, practiceOnly = false) => {
+    if (isImage(record)) { openPicture(record); return; }
     if (record.importJob) return;
     if (isTextOnly(record)) return void openPractice(record, lm, { kind: 'read', by: 'all' }).catch(console.error);
     if (record.podcast && hasListen) return void openPractice(record, lm, { kind: 'listen' }).catch(console.error);
@@ -119,14 +134,16 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
   };
 
   const otherWay = (r: VideoRecord) => {
+    if (isImage(r)) { openPicture(r); return; }
     if (isTextOnly(r)) return void openPractice(r, r.learningMode ?? LearningMode.DICTATION, { kind: 'read', by: 'all' }).catch(console.error);
     setPanel({ record: r, lm: r.learningMode ?? LearningMode.DICTATION });
   };
 
   const openPractice = async (record: VideoRecord, lm: LearningMode, choice: PanelChoice, anchorSec?: number, existingToken?: number): Promise<boolean> => {
+    if (isImage(record)) { openPicture(record); return true; }
     const launch = existingToken ?? ++launchRef.current;
     const stale = () => launchRef.current !== launch;
-    const clearViews = () => { setWatching(null); setReading(null); setListening(null); };
+    const clearViews = () => { setWatching(null); setReading(null); setListening(null); setPictureRecord(null); };
     try {
       const textOnly = isTextOnly(record);
       const isArticle = mediaKindOf(record) === 'article';

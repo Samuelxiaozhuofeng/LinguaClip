@@ -890,7 +890,7 @@ const reviewLocal = (card, meta, revId, grade, at) => {
   });
   assert.ok(longCode.length >= 250 && longCode.length <= 350, `long pair code length ${longCode.length} in 250..350`);
   checkQr(longCode, 'long 250+ char pair code');
-  assert.throws(() => S.qrMatrix('x'.repeat(400)), /too long/, 'rejects payloads exceeding Version 12 capacity');
+  assert.throws(() => S.qrMatrix('x'.repeat(2954)), /too long/, 'rejects payloads exceeding Version 40 capacity');
 }
 
 // =========================================================================

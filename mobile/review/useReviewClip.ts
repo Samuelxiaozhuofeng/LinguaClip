@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { VideoRecord } from '../../types';
 import type { ReviewCard } from '../../utils/review';
 import { getVideoFromDB } from '../../utils/fileSystemAccess';
+import { isPictureId } from '../../utils/picture/ids';
 import { parseSRT } from '../../utils/srtParser';
 import { hashSrt } from '../../utils/aiDrills';
 import { parseTransCache } from '../../pro/transPrep';
@@ -65,6 +66,7 @@ export type FoundCardMedia = {
 };
 
 export async function findCardMedia(c: ReviewCard): Promise<FoundCardMedia> {
+  if (isPictureId(c.videoId)) return { id: c.id, src: null, offset: 0, trans: null };
   const rec = await getVideoFromDB(c.videoId).catch(() => null);
   const path = rec?.videoPath ?? c.videoPath;
   let src: string | null = null;

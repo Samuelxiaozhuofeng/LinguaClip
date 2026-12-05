@@ -10,6 +10,9 @@ import { SPEEDS } from '../utils/speedPref';
 import { SLOW_REPLAY_RATE } from '../utils/studyWays';
 import { useMaskMenu } from './SubtitleMask';
 import VolumeControl from './VolumeControl';
+import { useFrameSnap } from './FrameSnap';
+import { resolveDictLang } from '../utils/resolveDictLang';
+import { isAudioRecord } from '../utils/desktop';
 
 // The remote along the bottom of the practice sheet: save / Anki / volume / speed on the left,
 // the play controls in the middle, a "…" on the right for the rarer settings (loop times,
@@ -45,7 +48,14 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
     onClick: () => actions.onSetPlaybackSpeed(s),
   }));
   const speedKeys = t('transport.speedKeys', { slower: formatCombo(combos['dict.slower']), faster: formatCombo(combos['dict.faster']), reset: formatCombo(combos['dict.speedReset']) });
-  const items: MenuItem[] = [...menuItems, ...maskItems, { label: <><Keyboard size={15} /> {pinned ? t('keys.hide') : t('keys.show')}</>, onClick: onTogglePinned }];
+  // This frame → a picture-word scene (docs/picture.md「看剧时截一帧」); language resolved only on a snap.
+  const snap = useFrameSnap({
+    media: video.videoRef, sourceId: practice.videoId, name: practice.videoName, listenKey: 'dict.snap',
+    lang: () => resolveDictLang(practice.videoLang, practice.fullSubtitles.map(s => s.text)),
+    keysOn: !practice.showSectionComplete && !practice.showComplete && !recording && !saved.showSavedList,
+    hasPicture: !practice.practiceRecord || !isAudioRecord(practice.practiceRecord),
+  });
+  const items: MenuItem[] = [...menuItems, ...snap.items, ...maskItems, { label: <><Keyboard size={15} /> {pinned ? t('keys.hide') : t('keys.show')}</>, onClick: onTogglePinned }];
 
   // dict.save = the bookmark button, typing or not (docs/shortcuts.md B3). Same guard as BlurLine's
   // dict.revealLine: not while composing, recording or under a done overlay; review and dialogs stop it first.
@@ -117,6 +127,7 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
           <div className="my-1.5 mx-1 border-t border-line" />
         </Menu>
       </div>
+      {snap.view}
     </footer>
   );
 };

@@ -72,6 +72,26 @@ const readAloud = async (word: string, lang: string): Promise<Got> => {
 
 const voiceFor = createVoices(dictVoice, readAloud);
 let speakSeq = 0;
+
+export type WordVoiceAudio = { bytes: ArrayBuffer; ext: string };
+
+const detectAudioExt = (bytes: ArrayBuffer): string => {
+  const u = new Uint8Array(bytes);
+  if (u.length >= 12 && u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x41 && u[10] === 0x56 && u[11] === 0x45) return 'wav';
+  if (u.length >= 4 && u[0] === 0x4f && u[1] === 0x67 && u[2] === 0x67 && u[3] === 0x53) return 'ogg';
+  if (u.length >= 4 && u[0] === 0x66 && u[1] === 0x4c && u[2] === 0x61 && u[3] === 0x43) return 'flac';
+  return 'mp3';
+};
+
+// Raw word audio bytes (dictionary -> Edge TTS) without checking getWordVoice(), for AnkiDroid picture cards.
+export async function fetchWordVoice(word: string, lang: DictLang | null, waitMs = 5000): Promise<WordVoiceAudio | null> {
+  const w = word.trim();
+  const norm = w.normalize('NFC');
+  if (!norm || [...norm].length > 300 || !lang || !isAndroidNative()) return null;
+  const bytes = await voiceFor(w, lang, waitMs).catch(() => null);
+  if (!bytes || bytes.byteLength === 0) return null;
+  return { bytes, ext: detectAudioExt(bytes) };
+}
 let auxChain: Promise<unknown> = Promise.resolve();
 let inFlightSpeak: { key: string; promise: Promise<boolean> } | null = null;
 let lastSpoke: { key: string; at: number } | null = null;
@@ -98,8 +118,12 @@ export async function playAuxAudioBytes(
   }
 }
 
-export async function speakWordAux(word: string, lang: DictLang | null): Promise<boolean> {
-  if (getWordVoice() === 'clip') return false;
+export async function speakWordAux(
+  word: string,
+  lang: DictLang | null,
+  opts?: { ignoreClipMode?: boolean },
+): Promise<boolean> {
+  if (!opts?.ignoreClipMode && getWordVoice() === 'clip') return false;
   const w = word.trim();
   if (!w || !lang || !isAndroidNative()) return false;
   const key = `${lang}|${w}`;

@@ -6,19 +6,23 @@
  */
 import type { ReviewCard } from './review';
 import { REMAP_PENDING_KEY } from './reviewRemap';
-import { DAYS_DEV_KEY, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY } from './syncConfig';
+import { DAYS_DEV_KEY, getSyncConfig, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY, type WebDavConfig } from './syncConfig';
+import { isPictureId } from './picture/ids';
 
 export const FORMAT = 1;
 export const STAGED = 'restore-staged.zip';
 export const PENDING_KEY = 'linguaclip_restore_pending';
 export const LICENSE_KEY = 'linguaclip_pro_license';
 // Not only the keys: address, model, prompt, transcription choice, WebDAV auth. Only a hand-made backup carries them.
-export const SECRET_KEYS = ['linguaclip_ai_config', 'linguaclip_transcribe_config', SYNC_AUTH_KEY];
+export const SECRET_KEYS = [
+  'linguaclip_ai_config', 'linguaclip_transcribe_config', SYNC_AUTH_KEY,
+  'linguaclip_picture_ai', 'linguaclip_tts_config',
+];
 // This computer's own state: never in a backup, never overwritten or removed by a restore.
 const LOCAL_ONLY = [
   LICENSE_KEY, 'linguaclip_anki_tpl', 'linguaclip_today', 'linguaclip_days', PENDING_KEY,
   SYNC_DEVICE_KEY, SYNC_STATE_KEY, DAYS_DEV_KEY, 'linguaclip_auto_add_default',
-  'linguaclip_ai_usage', REMAP_PENDING_KEY,
+  'linguaclip_ai_usage', REMAP_PENDING_KEY, 'linguaclip_picture_sync',
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
@@ -42,6 +46,8 @@ export const DEVICE_ONLY = [
   'linguaclip_youtube_quality',
   'linguaclip_library_filter',
   'linguaclip_speak_pick_tab',
+  'linguaclip_picture_ai',
+  'linguaclip_tts_config',
 ];
 const EXTRA = ['import_lang', 'import_trash_original'];
 
@@ -71,11 +77,33 @@ export interface Data {
   localStorage: Record<string, string>;
 }
 
-export interface Pending { staged: string; pre: string | null; use: 'staged' | 'pre'; tries: number }
+export interface Pending {
+  staged: string;
+  pre: string | null;
+  use: 'staged' | 'pre';
+  tries: number;
+  disablePictureToPhone?: boolean;
+}
 
 // The clip files these cards use (manifest `clips`, and what the clip sweep keeps).
 export const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
   [...new Set(cards.flatMap(c => c.clip ? [c.clip.file, ...(c.clip.image ? [c.clip.image] : [])] : []))];
+
+const VALID_PICTURE_FILE = /^[0-9a-f]{32}\.jpg$/;
+
+// Unique picture image filenames referenced by image records in a backup (manual backups pack only these).
+export const pictureFiles = (videos: readonly Record<string, unknown>[]): string[] => {
+  const out = new Set<string>();
+  for (const v of videos) {
+    if (!isObj(v)) continue;
+    if (v.mediaKind !== 'image' && !(typeof v.id === 'string' && isPictureId(v.id))) continue;
+    const pic = v.picture;
+    if (isObj(pic) && typeof pic.image === 'string' && VALID_PICTURE_FILE.test(pic.image)) {
+      out.add(pic.image);
+    }
+  }
+  return [...out].sort();
+};
 
 const isUserAssetMetaId = (id: unknown): boolean =>
   typeof id === 'string' && (
@@ -146,6 +174,7 @@ const VIDEO: Record<string, Rule> = {
     stage: str, percent: opt(num), error: opt(str), source: str, lang: opt(str), quality: opt(num),
     convert: opt(bool), subs: opt(v => v === 'own' || num(v)), trashOriginal: opt(bool), converted: opt(str),
   })),
+  picture: opt(shape({ image: opt(plainName) })),
 };
 const CARD: Record<string, Rule> = {
   id: v => str(v) && v !== '', deck: oneOf('line', 'word'), videoId: opt(v => v === '' || plainName(v)), videoName: opt(str), videoPath: opt(str),
@@ -204,19 +233,56 @@ export const checkBackup = (
 export const planLocalStorage = (
   current: Record<string, string>,
   backup: Record<string, string>,
-  opts?: { crossPlatform?: boolean; target?: 'android' | 'desktop' },
+  opts?: { crossPlatform?: boolean; target?: 'android' | 'desktop'; disablePictureToPhone?: boolean },
 ) => {
   const skip = (k: string) => !!opts?.crossPlatform && DEVICE_ONLY.includes(k);
   const rawSet = Object.entries(backup).filter(([k]) => inBackup(k) && !skip(k) && !(SECRET_KEYS.includes(k) && k in current));
-  const set = opts?.target === 'android'
+  const adapted = opts?.target === 'android'
     ? adaptSettingsForAndroid(rawSet)
     : opts?.target === 'desktop'
       ? adaptSettingsForDesktop(rawSet)
       : rawSet;
+  const set = [...adapted];
+  if (opts?.disablePictureToPhone) {
+    const idx = set.findIndex(([k]) => k === SYNC_AUTH_KEY);
+    const effectiveRaw = idx >= 0 ? set[idx][1] : current[SYNC_AUTH_KEY];
+    if (effectiveRaw !== undefined) {
+      let nextVal: string;
+      try {
+        const parsed = JSON.parse(effectiveRaw);
+        nextVal = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? JSON.stringify({ ...parsed, pictureToPhone: false })
+          : JSON.stringify({ ...getSyncConfig({ getItem: k => (k === SYNC_AUTH_KEY ? effectiveRaw : null), setItem() {} }), pictureToPhone: false });
+      } catch {
+        nextVal = JSON.stringify({ ...getSyncConfig(null), pictureToPhone: false });
+      }
+      if (idx >= 0) set[idx] = [SYNC_AUTH_KEY, nextVal];
+      else set.push([SYNC_AUTH_KEY, nextVal]);
+    }
+  }
   return {
     set,
     remove: Object.keys(current).filter(k => inBackup(k) && !skip(k) && !(k in backup) && !SECRET_KEYS.includes(k)),
   };
+};
+
+// Effective WebDAV sync config that will take effect AFTER restoring `backup` onto `current`.
+export const effectiveSyncConfigAfterRestore = (
+  current: Record<string, string>,
+  backup: Record<string, string>,
+  opts?: { crossPlatform?: boolean; target?: 'android' | 'desktop' },
+): WebDavConfig => {
+  const plan = planLocalStorage(current, backup, opts);
+  const fromPlan = plan.set.find(([k]) => k === SYNC_AUTH_KEY)?.[1];
+  const raw = fromPlan !== undefined
+    ? fromPlan
+    : plan.remove.includes(SYNC_AUTH_KEY)
+      ? null
+      : (current[SYNC_AUTH_KEY] ?? null);
+  return getSyncConfig({
+    getItem: k => (k === SYNC_AUTH_KEY ? raw : null),
+    setItem() {},
+  });
 };
 
 // Downgrades Android-only choices (e.g., custom cloud ASR mode) when restoring onto desktop

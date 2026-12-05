@@ -2,7 +2,9 @@
 import React from 'react';
 import type { VideoRecord } from '../types';
 import { useT } from '../utils/i18n';
+import { continueModeLabel } from '../utils/lastWayCard';
 import BookCard from './BookCard';
+import { hasPictureJobFooter, isPictureGenActive } from './HomePictureParts';
 import HomeRecordCard from './HomeRecordCard';
 import SeriesShelfCard from './SeriesShelfCard';
 import WeekStats from './WeekStats';
@@ -38,9 +40,9 @@ const HomeCoverView: React.FC<HomeLayoutProps> = (props) => {
       ) : leadEntry?.kind === 'series' ? (
         <SeriesShelfCard variant="lead" group={leadEntry} whereOf={where} modeOf={cardMode} moreOf={more} onResume={onResume} />
       ) : leadEntry && (() => {
-        const lead = leadEntry.record, w = where(lead), go = t('home.continueMode', { mode: cardMode(lead) });
+        const lead = leadEntry.record, w = where(lead), go = continueModeLabel(lead, cardMode(lead), t);
         return <HomeRecordCard v={lead} lead where={w} label={finished(lead) ? t('home.finished') : go} openLabel={go} prepLine={prepLine(lead)}
-          ticks={ticks(lead)} more={more(lead, 'lg')} onOpen={() => onResume(lead)} />;
+          ticks={ticks(lead)} more={more(lead, 'lg')} jobFooter={hasPictureJobFooter(lead) ? jobStatus(lead) : undefined} onOpen={() => onResume(lead)} />;
       })()}
       <div className="mt-7 mb-3.5 flex items-baseline justify-between gap-4 text-[13px] text-mute">
         <span className="font-medium text-ink">{t(shelfHeading)}</span>
@@ -59,8 +61,11 @@ const HomeCoverView: React.FC<HomeLayoutProps> = (props) => {
               return <SeriesShelfCard key={`series:${entry.id}`} group={entry} whereOf={where} modeOf={cardMode} moreOf={ep => more(ep)} onResume={onResume} />;
             }
             const v = entry.record;
+            const picErr = hasPictureJobFooter(v);
+            const picGenActive = isPictureGenActive(v);
             return <HomeRecordCard key={v.id} v={v} where={v.importJob ? null : where(v)} label={cardMode(v)} prepLine={prepLine(v)} more={more(v)}
-              jobLabel={v.importJob ? jobLabel(v.importJob) : undefined} jobFooter={v.importJob ? jobStatus(v) ?? <Line pct={v.importJob.percent ?? 0} className="mt-2" /> : undefined}
+              jobLabel={v.importJob && !v.importJob.error ? jobLabel(v.importJob) : picGenActive ? t('picture.shelfGenerating') : undefined}
+              jobFooter={v.importJob ? jobStatus(v) ?? <Line pct={v.importJob.percent ?? 0} className="mt-2" /> : picErr ? jobStatus(v) : undefined}
               onOpen={() => onResume(v)} />;
           })}
         </ul>

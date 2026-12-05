@@ -3,7 +3,7 @@ import { Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
-  getCondensedPlay, getLooseJudge, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
+  getCondensedPlay, getLooseJudge, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
   getWatchPrefs, LISTEN_TRIES, saveWatchPrefs, setPracticeFlag,
 } from '../utils/storage';
 import SettingsFold from './SettingsFold';
@@ -35,6 +35,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [slowReplay, setSlowReplay] = useState(getSlowReplay);
   const [condensedPlay, setCondensedPlay] = useState(getCondensedPlay);
   const [vocabMarks, setVocabMarks] = useState(getVocabMarks);
+  const [pictureWords, setPictureWords] = useState(getPictureWords);
 
   const SECTION_OPTS = [
     { value: 0, label: t('settingsGeneral.optFull') },
@@ -83,6 +84,14 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
             checked={vocabMarks}
             highlighted={highlightId === 's-vocab-marks'}
             onChange={v => { setVocabMarks(v); setPracticeFlag('vocabMarks', v); onSaved?.(); }}
+          />
+          <SettingSwitchRow
+            id="s-picture-words"
+            label={t('picture.settingSwitch')}
+            hint={t('picture.settingSwitchHint')}
+            checked={pictureWords}
+            highlighted={highlightId === 's-picture-words'}
+            onChange={v => { setPictureWords(v); setPracticeFlag('pictureWords', v); refreshShortcuts(); onSaved?.(); }}
           />
         </div>
       </SettingsCard>

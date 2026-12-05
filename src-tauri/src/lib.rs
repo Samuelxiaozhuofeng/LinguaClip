@@ -24,6 +24,7 @@ mod import;
 mod import_queue;
 mod ja_dict;
 mod paths;
+mod picture;
 mod podcast;
 mod repeat_fix;
 mod shadow;
@@ -36,6 +37,7 @@ mod sync_webdav_io;
 mod sync_webdav_xml;
 mod tts;
 mod tts_article;
+mod tts_cache;
 mod tts_gec;
 mod gpus;
 mod web_fetch;
@@ -153,11 +155,14 @@ pub fn run() {
       sync_webdav::sync_webdav_get_gz,
       sync_webdav::sync_webdav_put_gz,
       sync_webdav::sync_webdav_delete,
+      sync_webdav::sync_upload_picture,
+      sync_webdav::sync_webdav_get_bytes,
       sync_packs::sync_upload_clip_pack,
       sync_packs::sync_download_clip_pack,
       sync_packs::sync_write_merge_pack,
       sync_packs::sync_write_merge_json,
       sync_packs::sync_read_merge_pack,
+      sync_packs::sync_read_merge_pack_picture,
       sync_packs::sync_unpack_merge_pack,
       sync_packs::sync_rekey_files,
       sync_audio::sync_upload_audio,
@@ -167,6 +172,13 @@ pub fn run() {
       youtube_window::youtube_pick_error,
       yt_tools::youtube_tool_status,
       yt_tools::install_youtube_tool,
+      picture::picture_import_path,
+      picture::picture_import_bytes,
+      picture::picture_file,
+      picture::picture_b64,
+      picture::picture_pack_import,
+      tts_cache::tts_cache_get,
+      tts_cache::tts_cache_put,
       trash_file
     ])
     .on_window_event(|window, event| {

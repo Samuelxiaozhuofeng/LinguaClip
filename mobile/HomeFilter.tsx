@@ -13,6 +13,9 @@ interface HomeFilterProps {
   pills: readonly HomeLangFilter[];
   lang: HomeLangFilter;
   onLangChange: (next: HomeLangFilter) => void;
+  pictureCount?: number;
+  scope?: 'all' | 'picture';
+  onScopeChange?: (next: 'all' | 'picture') => void;
 }
 
 export const HomeFilter: React.FC<HomeFilterProps> = ({
@@ -22,15 +25,43 @@ export const HomeFilter: React.FC<HomeFilterProps> = ({
   pills,
   lang,
   onLangChange,
+  pictureCount = 0,
+  scope = 'all',
+  onScopeChange,
 }) => {
   const t = useT();
   const ui = getLang();
+  const showPictures = pictureCount > 0 && !!onScopeChange;
 
-  if (!showSearch && pills.length === 0) return null;
+  if (!showSearch && pills.length === 0 && !showPictures) return null;
 
   return (
     <div className="flex flex-col gap-2.5" data-testid="home-filter">
-      {showSearch && (
+      {showPictures && (
+        <div className="flex gap-1.5" role="radiogroup" aria-label={t('pictureSync.shelfTitle')} data-testid="home-scope-pills">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scope === 'all'}
+            data-testid="home-filter-all"
+            onClick={() => onScopeChange('all')}
+            className={`shrink-0 min-h-[40px] px-3.5 rounded-full text-[13px] ${scope === 'all' ? 'bg-ink text-inverse font-medium' : 'bg-page text-ink shadow-card'}`}
+          >
+            {t('cards.all')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scope === 'picture'}
+            data-testid="home-filter-picture"
+            onClick={() => onScopeChange('picture')}
+            className={`shrink-0 min-h-[40px] px-3.5 rounded-full text-[13px] ${scope === 'picture' ? 'bg-ink text-inverse font-medium' : 'bg-page text-ink shadow-card'}`}
+          >
+            {t('pictureSync.tabPictures')} ({pictureCount})
+          </button>
+        </div>
+      )}
+      {scope !== 'picture' && showSearch && (
         <div className="relative flex items-center">
           <Search size={16} className="absolute left-3.5 text-mute pointer-events-none" />
           <input
@@ -56,7 +87,7 @@ export const HomeFilter: React.FC<HomeFilterProps> = ({
         </div>
       )}
 
-      {pills.length > 0 && (
+      {scope !== 'picture' && pills.length > 0 && (
         <div
           className="flex gap-1.5 overflow-x-auto pb-0.5"
           role="radiogroup"

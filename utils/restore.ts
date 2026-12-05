@@ -10,11 +10,12 @@ import { getAllVideosFromDB, replaceAllVideos } from './fileSystemAccess';
 import { readAll, replaceAll } from './review';
 import { appVersion, backupRead, backupRemove, backupStage, backupUnpack, ownDir } from './desktop';
 import {
-  LICENSE_KEY, PENDING_KEY, STAGED, checkBackup, planLocalStorage, remapPath,
+  LICENSE_KEY, PENDING_KEY, STAGED, checkBackup, effectiveSyncConfigAfterRestore, planLocalStorage, remapPath,
   type Data, type Manifest, type Pending, type Problem,
 } from './backup';
 import { autoBackup, saveBackup } from './backupData';
 import { AUTO_ADD_DEFAULT_KEY } from './autoAddReview';
+import { isPictureId } from './picture/ids';
 import { dialog } from '../components/Dialog';
 import { t } from './i18n';
 
@@ -36,16 +37,37 @@ const parse = async (path: string, version: string) => {
 
 const dropStaged = () => backupRemove([STAGED]).catch(console.error);
 
-export interface Candidate { staged: string; manifest: Manifest; now: { videos: number; cards: number } }
+export interface Candidate {
+  staged: string;
+  manifest: Manifest;
+  now: { videos: number; cards: number };
+  pictureCount: number;
+  willSyncPictures: boolean;
+}
+
+const snapshotLocalStorage = (): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(localStorage)) out[k] = localStorage.getItem(k) ?? '';
+  return out;
+};
 
 // Picked file (anywhere, backups/ included) → copied to backups/restore-staged.zip, read and checked.
 // The original is never touched, so rotation can't take what is being restored. Touches no data.
 export async function openBackup(path: string): Promise<Candidate> {
   const staged = await backupStage(path);
   try {
-    const { manifest } = await parse(staged, await appVersion());
+    const { manifest, data } = await parse(staged, await appVersion());
     const [videos, review] = await Promise.all([getAllVideosFromDB(), readAll()]);
-    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length } };
+    const pictureCount = data.videos.filter(
+      v => v && typeof v === 'object' && (v.mediaKind === 'image' || (typeof v.id === 'string' && isPictureId(v.id))),
+    ).length;
+    const effSync = effectiveSyncConfigAfterRestore(
+      snapshotLocalStorage(),
+      data.localStorage,
+      manifest.platform === 'android' ? { crossPlatform: true, target: 'desktop' } : undefined,
+    );
+    const willSyncPictures = pictureCount > 0 && effSync.enabled && effSync.pictureToPhone !== false;
+    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length }, pictureCount, willSyncPictures };
   } catch (e) {
     await dropStaged();
     throw e;
@@ -55,12 +77,18 @@ export async function openBackup(path: string): Promise<Candidate> {
 export const cancelBackup = () => dropStaged();
 
 // The user said yes: refuse while an import runs, keep the current state, then reload into the restore.
-export async function startRestore(c: Candidate): Promise<void> {
+export async function startRestore(c: Candidate, opts?: { disablePictureToPhone?: boolean }): Promise<void> {
   const importing = (await getAllVideosFromDB()).some(r => r.importJob && !r.importJob.error);
   if (importing) throw new RestoreError('busy', 'import');
   const pre = await saveBackup('pre') // fails: nothing touched
     .catch(e => { throw new RestoreError('pre', e instanceof Error ? e.message : String(e)); });
-  const pending: Pending = { staged: c.staged, pre: pre?.path ?? null, use: 'staged', tries: 0 };
+  const pending: Pending = {
+    staged: c.staged,
+    pre: pre?.path ?? null,
+    use: 'staged',
+    tries: 0,
+    ...(opts?.disablePictureToPhone ? { disablePictureToPhone: true } : {}),
+  };
   localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   location.reload();
 }
@@ -88,12 +116,14 @@ async function run(p: Pending): Promise<void> {
   await replaceAllVideos(data.videos.map(move));
   // An old card without its reasons list: review.ts filters / searches it, so give it one.
   await replaceAll(data.cards.map(move).map(c => (Array.isArray(c.reasons) ? c : { ...c, reasons: [] })), data.reviewMeta);
-  const current: Record<string, string> = {};
-  for (const k of Object.keys(localStorage)) current[k] = localStorage.getItem(k) ?? '';
+  const current = snapshotLocalStorage();
   const plan = planLocalStorage(
     current,
     data.localStorage,
-    manifest.platform === 'android' ? { crossPlatform: true, target: 'desktop' } : undefined,
+    {
+      ...(manifest.platform === 'android' ? { crossPlatform: true, target: 'desktop' as const } : {}),
+      ...(p.use === 'staged' && p.disablePictureToPhone ? { disablePictureToPhone: true } : {}),
+    },
   );
   for (const [k, v] of plan.set) localStorage.setItem(k, v);
   for (const k of plan.remove) localStorage.removeItem(k);

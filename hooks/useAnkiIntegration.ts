@@ -10,6 +10,7 @@ import { lineCardId, markAnkiSent, wordCardId } from '../utils/review';
 import { wordClipB64 } from '../utils/wordAudio';
 import { wordVoiceB64 } from '../utils/wordVoice';
 import { loadWords } from '../utils/wordTimes';
+import { isPictureId, langFromPictureId } from '../utils/picture/ids';
 
 export type AnkiStatus = 'idle' | 'recording' | 'adding' | 'success' | 'error';
 
@@ -24,7 +25,7 @@ export interface UseAnkiIntegrationParams {
 export const withLangDeck = async (template: AnkiCardTemplateConfig, videoId?: string | null): Promise<AnkiCardTemplateConfig> => {
   if (!template.deckByLang || !videoId) return template;
   const record = await getVideoFromDB(videoId).catch(() => null);
-  const lang = record ? videoLang(record) : 'other';
+  const lang = record ? videoLang(record) : (langFromPictureId(videoId) ?? 'other');
   const deck = lang === 'other' ? '' : template.deckByLang[lang];
   return deck ? { ...template, deckName: deck } : template;
 };
@@ -248,7 +249,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
       let audioBase64 = undefined;
       let audioExt = undefined;
 
-      if (!template) return { screenshotBase64, audioBase64, audioExt };
+      if (!template || (videoId && isPictureId(videoId))) return { screenshotBase64, audioBase64, audioExt };
 
       const mappingValues = Object.values(template.fieldMapping);
       const needsScreenshot = mappingValues.includes('screenshot');
@@ -287,7 +288,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
       }
 
       return { screenshotBase64, audioBase64, audioExt };
-  }, [ankiConfig, videoRef, captureAudioClip]);
+  }, [ankiConfig, videoRef, captureAudioClip, videoId]);
 
   // Add current subtitle to Anki
   const handleAddToAnki = useCallback(async (subtitle: Subtitle) => {
@@ -304,7 +305,8 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
       return;
     }
 
-    const needsAudio = Object.values(template.fieldMapping).includes('audio');
+    const isPic = !!videoId && isPictureId(videoId);
+    const needsAudio = !isPic && Object.values(template.fieldMapping).includes('audio');
     setStatus(needsAudio ? 'recording' : 'adding');
 
     let media: Awaited<ReturnType<typeof captureMedia>>;
@@ -323,7 +325,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
         await Anki.addNote(ankiConfig.url, await withLangDeck(template, videoId), {
             sentence: subtitle.text,
             videoName: videoFileName || 'Unknown',
-            timestamp: Storage.formatTimeCode(subtitle.startTime),
+            timestamp: isPic ? '' : Storage.formatTimeCode(subtitle.startTime),
             screenshotBase64,
             audioBase64,
             audioExt,
@@ -353,7 +355,9 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
         throw new Error('Anki card not configured');
       }
 
-      const needsAudio = Object.values(template.fieldMapping).includes('audio');
+      const isPic = !!videoId && isPictureId(videoId);
+      const wantsAudioField = Object.values(template.fieldMapping).includes('audio');
+      const needsAudio = !isPic && wantsAudioField;
       if (needsAudio) {
         if (statusRef.current === 'recording' || statusRef.current === 'adding') throw new Error('Anki busy');
         setStatus('recording');
@@ -369,9 +373,12 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
       }
       const { screenshotBase64, audioBase64, audioExt } = media;
       // The word's own sound, cut from the file (docs/word-audio.md); unknown or guessed place = none.
-      const said = audioBase64 && videoId && Storage.getWordVoice() === 'tts' ? await wordVoiceB64(word, videoId) : undefined;
-      const path = !said && audioBase64 && videoId ? (await getVideoFromDB(videoId).catch(() => null))?.videoPath : null;
-      const wordAudioBase64 = said ?? (path
+      // Picture cards have no video/sentence audio: always try dict -> TTS regardless of getWordVoice().
+      const said = isPic
+        ? (wantsAudioField && videoId ? await wordVoiceB64(word, videoId) : undefined)
+        : (audioBase64 && videoId && Storage.getWordVoice() === 'tts' ? await wordVoiceB64(word, videoId) : undefined);
+      const path = !isPic && !said && audioBase64 && videoId ? (await getVideoFromDB(videoId).catch(() => null))?.videoPath : null;
+      const wordAudioBase64 = said?.b64 ?? (path
         ? await wordClipB64({ path, offset: 0 }, subtitle, word, await loadWords(videoId!), `anki_${Date.now()}_w`)
         : undefined);
 
@@ -379,12 +386,12 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
           await Anki.addNote(ankiConfig.url, await withLangDeck(template, videoId), {
               sentence: subtitle.text,
               videoName: videoFileName || 'Unknown',
-              timestamp: Storage.formatTimeCode(subtitle.startTime),
-              screenshotBase64,
-              audioBase64,
-              audioExt,
+              timestamp: isPic ? '' : Storage.formatTimeCode(subtitle.startTime),
+              screenshotBase64: isPic ? undefined : screenshotBase64,
+              audioBase64: isPic ? undefined : audioBase64,
+              audioExt: isPic ? undefined : audioExt,
               wordAudioBase64,
-              wordAudioExt: said ? 'mp3' : undefined,
+              wordAudioExt: said?.ext,
               word,
               definition,
               example

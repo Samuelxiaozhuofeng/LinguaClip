@@ -3,13 +3,19 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use sha2::{Digest, Sha256};
 use tauri_plugin_http::reqwest::{self, Method};
 
-use crate::sync_webdav::{map_http_error, net_err, Endpoint};
+use crate::cache::valid_id;
+use crate::picture::valid_picture_name;
+use crate::sync_webdav::{build_client, map_http_error, net_err, Endpoint};
+
+pub(crate) const MAX_PICTURE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// MOVE refusals that a plain overwrite-PUT can still satisfy. 409/412: Jianguoyun ignores
 /// `Overwrite: T` and answers 409 DuplicateName once the target exists (every sync after the first).
@@ -255,4 +261,51 @@ pub(crate) async fn download_to_file_sha256(
   file.sync_all().await.map_err(|e| format!("sync:io:{e}"))?;
   let hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
   Ok((total, hex))
+}
+
+pub(crate) async fn upload_picture_in(
+  own: &Path,
+  ep: &Endpoint,
+  rel_path: &str,
+  image_name: &str,
+) -> Result<Option<String>, String> {
+  if !valid_picture_name(image_name) {
+    return Err(format!("sync:invalid_path:{image_name}"));
+  }
+  let Some(rest) = rel_path.strip_prefix("pictures/") else {
+    return Err(format!("sync:invalid_path:{rel_path}"));
+  };
+  let Some((dev_id, target_name)) = rest.split_once('/') else {
+    return Err(format!("sync:invalid_path:{rel_path}"));
+  };
+  if !valid_id(dev_id) || target_name != image_name {
+    return Err(format!("sync:invalid_path:{rel_path}"));
+  }
+  let src = own.join("images").join(image_name);
+  let bytes = tokio::fs::read(&src).await.map_err(|e| format!("sync:io:{e}"))?;
+  if bytes.is_empty() || bytes.len() as u64 > MAX_PICTURE_BYTES {
+    return Err("sync:corrupt:too_large".into());
+  }
+  let client = build_client(ep.is_local, 60)?;
+  match put_bytes_atomic(&client, ep, rel_path, bytes.clone(), "image/jpeg").await {
+    Err(ref e) if e == "sync:notfound" || e.starts_with("sync:http:409:") => {
+      ensure_subdir(&client, ep, "pictures").await?;
+      ensure_subdir(&client, ep, &format!("pictures/{dev_id}")).await?;
+      put_bytes_atomic(&client, ep, rel_path, bytes, "image/jpeg").await
+    }
+    res => res,
+  }
+}
+
+pub(crate) async fn get_bytes_b64(ep: &Endpoint, rel_path: &str, max_bytes: u64) -> Result<String, String> {
+  let client = build_client(ep.is_local, 60)?;
+  let mut res = get_checked(&client, ep, rel_path, max_bytes).await?;
+  let mut buf = Vec::new();
+  while let Some(chunk) = res.chunk().await.map_err(net_err)? {
+    if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+      return Err("sync:corrupt:too_large".into());
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  Ok(B64.encode(&buf))
 }

@@ -22,8 +22,8 @@ const MAX_JSON_BACKUP_BYTES = 50 * 1024 * 1024;
 export type { DictCheck, DictProgress, JaDictStatus, LocalDict };
 export type {
   AiStreamErrorCode, AiStreamEvent, AiStreamRequest, DictMetaItem, EpubBook, EpubChapter, FetchArticleResult,
-  MergePackContents, RemoteEntry, ShadowTranscribeArgs, ShadowTranscript, ShadowWord,
-  TtsArticleProgress, TtsArticleResult, TtsArticleWord, UploadedSyncAudio, WebDavTestResult, WhisperDaemonStatus,
+  ImportedPicture, MergePackContents, RemoteEntry, ShadowTranscribeArgs, ShadowTranscript, ShadowWord,
+  SyncWebdavListSubpath, TtsArticleProgress, TtsArticleResult, TtsArticleWord, TtsCacheHit, UploadedSyncAudio, WebDavTestResult, WhisperDaemonStatus,
 } from './desktopStream.android';
 
 const urls = new Map<string, string>();
@@ -404,9 +404,12 @@ export {
   epubSupported, parseEpub, resolveBookCoverSrc,
   whisperDaemonStatus, whisperDaemonStart, whisperDaemonStop,
   syncWebdavSupported, syncWebdavTest, syncWebdavList, syncWebdavGetGz, syncWebdavPutGz, syncWebdavDelete,
+  syncUploadPicture, syncWebdavGetBytes,
   syncUploadAudio, syncDownloadAudio, syncUploadClipPack, syncDownloadClipPack,
-  syncWriteMergePack, syncWriteMergeJson, syncReadMergePack, syncUnpackMergePack,
+  syncWriteMergePack, syncWriteMergeJson, syncReadMergePack, syncReadMergePackPicture, syncUnpackMergePack,
   syncRekeyFiles, syncClipNetworkOk, pickSyncPackDest,
+  pictureImportPath, pictureImportBytes, pictureFile, pictureB64, picturePackImport,
+  ttsCustomSupported, ttsCacheGet, ttsCachePut,
 } from './desktopStream.android';
 
 export async function pickEpubFile(): Promise<string | null> {

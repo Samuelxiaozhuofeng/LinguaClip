@@ -24,7 +24,8 @@ import {
   triggerMobileSyncNow,
 } from '../SyncHost';
 import { btnPrimary, btnSmall, btnSoft, sheet } from '../ui';
-import { ConfigSyncSheet, PackPreviewSheet, PastePairSheet, SafetyConfirmSheet } from './SyncDialogs';
+import { ConfigSyncSheet, PackPreviewSheet, SafetyConfirmSheet } from './SyncDialogs';
+import { PairSheet } from './PairSheet';
 
 function formatSyncWhen(ts: number, lang: string): string {
   if (!ts) return '';
@@ -82,7 +83,8 @@ export const SyncSection: React.FC = () => {
     finally { setBusy(false); }
   };
 
-  const handleConnected = (msg: string) => { refreshCfg(); void runSyncNow(msg); };
+  // A code without a drive part (AI only) must not start a sync of its own.
+  const handleConnected = (msg: string, connected = true) => { refreshCfg(); if (connected) void runSyncNow(msg); else setNote(msg); };
 
   const handleConfirmSafety = async () => {
     if (busy) return;
@@ -248,7 +250,7 @@ export const SyncSection: React.FC = () => {
 
       {webdav && (
         <>
-          <PastePairSheet open={pasteOpen} onClose={() => setPasteOpen(false)} onApplied={handleConnected} />
+          <PairSheet open={pasteOpen} onClose={() => setPasteOpen(false)} onApplied={handleConnected} />
           <ConfigSyncSheet open={configOpen} initial={cfg} onClose={() => setConfigOpen(false)}
             onSaved={handleConnected} onDisabled={() => { refreshCfg(); setNote(t('sync.off')); }} />
           <SafetyConfirmSheet alert={safetyOpen ? status.pendingAlert : null} busy={busy}

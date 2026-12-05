@@ -198,8 +198,12 @@ const DefinitionPanel: React.FC<{
   spotNow.current = spot;
   const sayWord = () => {
     if (!canSay || !say) return;
-    const url = tts && def.word ? wordVoiceUrl(def.word, say.videoId, 2000) : Promise.resolve(null);
-    clip.playVoice(url, () => { const s = spotNow.current; if (s?.src && s.at) clip.play(s.src, s.at.from, s.at.to); });
+    const url = tts && def.word ? wordVoiceUrl(def.word, say.videoId) : Promise.resolve(null);
+    clip.playVoice(url, () => {
+      const s = spotNow.current;
+      if (s?.src && s.at) clip.play(s.src, s.at.from, s.at.to);
+      else if (tts && def.word) clip.speakText(def.word, wordLang);
+    });
   };
   const sayBtn = say && (
     <Btn square size="sm" flat disabled={!canSay} onClick={() => { sayWord(); }}

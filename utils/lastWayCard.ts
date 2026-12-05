@@ -1,7 +1,7 @@
 import { LearningMode, VideoRecord } from '../types';
 import { isAudioRecord } from './desktop';
 import type { DictKey } from './i18n';
-import { isTextOnly } from './mediaKind';
+import { isImage, isTextOnly } from './mediaKind';
 import { getReadPos } from './readLooked';
 import { formatTimeCode, getCustomPos, getWatchPos, getWatchPrefs, LastWay } from './storage';
 
@@ -14,11 +14,23 @@ export const lastWaySec = (videoId: string, way: LastWay | null): number | undef
 
 // The i18n key naming what a click starts; matches defaultChoiceForNew when `way` is null.
 export const lastWayName = (v: VideoRecord, way: LastWay | null, hasListen = true): DictKey => {
+  if (isImage(v)) return 'picture.cardMode';
   if (isTextOnly(v)) return 'home.readMode';
   const eff = way ?? (isAudioRecord(v) || getWatchPrefs().chosen ? 'watch' : 'all');
   return eff === 'watch' ? (hasListen && isAudioRecord(v) ? 'custom.listen' : 'custom.watch') : eff === 'read' ? 'home.readMode'
     : v.learningMode === LearningMode.BLUR ? 'home.blur' : 'home.dictate';
 };
+
+// Mode key used on Home cards / TodayBar / ReviewPage resume: picture records always resolve to picture mode.
+export const cardModeKey = (v: VideoRecord, way: LastWay | null, hasListen = true): DictKey =>
+  isImage(v) ? 'picture.cardMode' : v.podcast && hasListen ? 'custom.listen' : lastWayName(v, way, hasListen);
+
+// Action label for continuing a record ("继续看图学词" / "Continue · Picture words" for picture records).
+export const continueModeLabel = (
+  v: VideoRecord,
+  modeLabel: string,
+  t: (key: DictKey, vars?: Record<string, string | number>) => string,
+): string => (isImage(v) ? t('picture.continueMode') : t('home.continueMode', { mode: modeLabel }));
 
 // Where a record sits, worked out on Home from its subtitles and getLastWay.
 export type ShelfPos = { part: number; parts: number; line: number; lines: number; customSec?: number; customPct?: number; listen?: boolean; watch?: boolean; read?: boolean; readLine?: number };

@@ -31,6 +31,7 @@ import { Settings } from './Settings';
 import { Study } from './Study';
 import { Review } from './Review';
 import { CardLibrary } from './CardLibrary';
+import { PicturePractice } from './picture/PicturePractice';
 import { TabBar, type TabId } from './TabBar';
 import { ImportSheet, type ImportSheetConfirm } from './ImportSheet';
 import {
@@ -55,7 +56,8 @@ type Page =
   | { name: 'review' }
   | { name: 'cards' }
   | { name: 'settings'; needKey?: boolean; back?: Page }
-  | { name: 'study'; id: string; back: Page };
+  | { name: 'study'; id: string; back: Page }
+  | { name: 'picture'; id: string; back: Page };
 
 type PendingShareImport = { reqId: number; uri: string; probe: ProbeTracksResult };
 type PendingLaunch = { go: LaunchTarget; fromUrl: boolean; id: number };
@@ -70,7 +72,7 @@ function activeTabOf(p: Page): TabId {
 }
 
 function pageBackTarget(p: Page): Page | null {
-  if (p.name === 'study') return p.back;
+  if (p.name === 'study' || p.name === 'picture') return p.back;
   if (p.name === 'episodes') return { name: 'podcast' };
   if (p.name === 'cards') return { name: 'review' };
   if (p.name === 'settings') return p.back ?? { name: 'home' };
@@ -365,6 +367,9 @@ export function App() {
     patchVideoRecord(id, { lastPracticed: Date.now() }).then(load, console.error);
     navigate(p => ({ name: 'study', id, back: p.name === 'study' ? p.back : p }));
   }, [load, navigate]);
+  const openPicture = useCallback((id: string) => {
+    navigate(p => ({ name: 'picture', id, back: p.name === 'picture' ? p.back : p }));
+  }, [navigate]);
   const needKey = useCallback(() => navigate(p => ({ name: 'settings', needKey: true, back: p })), [navigate]);
   const openSettings = useCallback(() => navigate({ name: 'settings' }), [navigate]);
   const home = useCallback(() => navigate({ name: 'home' }), [navigate]);
@@ -399,7 +404,7 @@ export function App() {
   }, [load, navigate]);
 
   const studyRecord = page.name === 'study' && Array.isArray(records) ? records.find(x => x.id === page.id) : undefined;
-  const showTabBar = Array.isArray(records) && !studyRecord && page.name !== 'cards';
+  const showTabBar = Array.isArray(records) && !studyRecord && page.name !== 'cards' && page.name !== 'picture';
 
   const wrap = (body: React.ReactNode) => (
     <div className={`min-h-[100vh] supports-[height:1dvh]:min-h-[100dvh] flex flex-col pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${showTabBar ? 'pb-[calc(62px+env(safe-area-inset-bottom))]' : ''}`}>
@@ -417,7 +422,7 @@ export function App() {
         </div>
       )}
       {body}
-      {Array.isArray(records) && <SyncHost busy={page.name === 'study' || page.name === 'review'} />}
+      {Array.isArray(records) && <SyncHost busy={page.name === 'study' || page.name === 'review' || page.name === 'picture'} />}
       {showTabBar && <TabBar active={activeTabOf(page)} due={cardStats.due} onSelect={selectTab} />}
       {shareImport && (
         <ImportSheet
@@ -453,6 +458,8 @@ export function App() {
       return wrap(<Review onOpenLibrary={() => navigate({ name: 'cards' })} onOpenRecord={open} />);
     case 'cards':
       return wrap(<CardLibrary onBack={() => navigate({ name: 'review' })} />);
+    case 'picture':
+      return wrap(<PicturePractice sceneId={page.id} onBack={() => navigate(page.back)} />);
   }
 
   return wrap(<>
@@ -464,6 +471,7 @@ export function App() {
       due={cardStats.due}
       remembered={cardStats.remembered}
       onOpen={open}
+      onOpenPicture={openPicture}
       onReview={() => navigate({ name: 'review' })}
       onPodcast={() => navigate({ name: 'podcast' })}
       onNeedKey={needKey}

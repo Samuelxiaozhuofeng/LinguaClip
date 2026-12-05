@@ -3,19 +3,20 @@
  * sharing the exact same merge & apply engine as WebDAV sync (docs/sync.md).
  * Zero @tauri-apps/* imports (100% PWA-safe).
  */
-import {
-  pickSyncPackDest, shareSyncPackFile, syncReadMergePack, syncRekeyFiles,
-  syncUnpackMergePack, syncWriteMergeJson, syncWriteMergePack,
-} from './desktop';
+import * as desktop from './desktop';
 import type { ReviewCard, setClip } from './review';
 import {
   applyMergeToLocal, buildLocalSnapshot, filterDownloadableClips, mountExtractedClips,
   parsePeerSnapshot, remergeWithoutUnreadyRekeys, withClipsUnpacking, withRestoreLock,
 } from './syncApply';
-import { getSyncState } from './syncConfig';
+import { getSyncConfig, getSyncState } from './syncConfig';
 import { mergeSnapshots } from './syncMerge';
 import { notifyVideosChanged } from './fileSystemAccess';
 import { notifySyncDirty } from './syncMeta';
+import {
+  applyOfflinePictures, buildOfflinePictureExport, isDesktopPlatform, parsePictureManifest,
+  type ParsedOfflinePictures,
+} from './picture/syncCodec';
 import {
   SYNC_FORMAT, type DeviceSnapshot, type MergeSummary, type NeededClip,
   type SafetyAlert, type SyncPlatform,
@@ -39,6 +40,7 @@ export type PickedSyncPack = { kind: 'zip'; path: string; cleanup?: () => Promis
 
 export interface OfflineMergePreview {
   peerPlatform: SyncPlatform; peerVideos: number; peerCards: number; localVideos: number; localCards: number;
+  pictureCount?: number;
   summary: MergeSummary; safetyAlert: SafetyAlert | null; newerFormat: boolean;
   apply: () => Promise<{ summary: MergeSummary; clipsUnpacked: number }>; cancel: () => Promise<void>;
 }
@@ -53,54 +55,72 @@ export function registerOfflineAppliedHook(fn: () => void): void { onAppliedHook
 /** Export an offline sync merge pack (Desktop/Android `.zip` or `.json` for iPhone PWA, PWA `.json`). */
 export async function exportOfflineSyncPack(opts: {
   platform: SyncPlatform; ownDir: string; format?: 'zip' | 'json'; shareTitle?: string; dest?: string | null;
-}): Promise<{ videos: number; cards: number; path?: string; json?: string } | null> {
-  const now = Date.now(), state = getSyncState();
+  now?: number; maxPictureJsonBytes?: number;
+}): Promise<{ videos: number; cards: number; path?: string; json?: string; omittedImages?: number } | null> {
+  const now = opts.now ?? Date.now(), state = getSyncState();
   const local = await buildLocalSnapshot({ platform: opts.platform, ownDir: opts.ownDir, clipPacks: state.clipPacks, lastMergedAt: state.lastMergedAt, now });
   const date = new Date(now).toLocaleDateString('sv-SE');
   const counts = { videos: local.snapshot.videos.length, cards: local.snapshot.cards.length };
   const fmt = opts.platform === 'pwa' ? 'json' : (opts.format ?? 'zip');
+  const readPictureB64 = typeof desktop.pictureB64 === 'function' ? desktop.pictureB64 : undefined;
+  const picExp = await buildOfflinePictureExport({
+    platform: opts.platform,
+    pictureToPhone: getSyncConfig().pictureToPhone !== false,
+    format: fmt,
+    now,
+    maxJsonBytes: opts.maxPictureJsonBytes,
+    readPictureB64,
+  });
 
   if (fmt === 'json') {
     const vocab = Object.keys(local.vocabByHash).length > 0 ? local.vocabByHash : undefined;
+    const pictures = picExp ? { manifest: picExp.manifest, images: picExp.jsonImages ?? {} } : undefined;
     const json = JSON.stringify({
       format: SYNC_PACK_JSON_FORMAT, v: SYNC_FORMAT, snapshot: local.snapshot, subs: local.subsByHash,
       ...(vocab ? { vocab } : {}),
+      ...(pictures ? { pictures } : {}),
     });
+    const omitted = picExp && picExp.omittedImages > 0 ? { omittedImages: picExp.omittedImages } : {};
     const name = `LinguaClip-sync-${date}.json`;
     if (opts.platform === 'pwa') {
       if (typeof File !== 'undefined' && typeof document !== 'undefined') {
         const file = new File([json], name, { type: 'application/json' });
         if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
-          try { await navigator.share({ files: [file], title: opts.shareTitle ?? name }); return { ...counts, json }; }
+          try { await navigator.share({ files: [file], title: opts.shareTitle ?? name }); return { ...counts, json, ...omitted }; }
           catch (e) { if (e instanceof DOMException && e.name === 'AbortError') return null; }
         }
         const url = URL.createObjectURL(file), a = document.createElement('a');
         a.href = url; a.download = name; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
-      return { ...counts, json };
+      return { ...counts, json, ...omitted };
     }
     let dest: string | null = opts.dest ?? null;
     if ((opts.platform === 'mac' || opts.platform === 'windows') && opts.dest === undefined) {
-      dest = await pickSyncPackDest(name, 'json');
+      dest = await desktop.pickSyncPackDest(name, 'json');
       if (!dest) return null;
     }
-    const written = await syncWriteMergeJson(dest, json);
-    if (opts.platform === 'android') await shareSyncPackFile(written, opts.shareTitle ?? 'LinguaClip Sync', 'application/json');
-    return { ...counts, path: written, json };
+    const written = await desktop.syncWriteMergeJson(dest, json);
+    if (opts.platform === 'android') await desktop.shareSyncPackFile(written, opts.shareTitle ?? 'LinguaClip Sync', 'application/json');
+    return { ...counts, path: written, json, ...omitted };
   }
 
   let dest: string | null = opts.dest ?? null;
   if ((opts.platform === 'mac' || opts.platform === 'windows') && opts.dest === undefined) {
-    dest = await pickSyncPackDest(`LinguaClip-sync-${date}.zip`, 'zip');
+    dest = await desktop.pickSyncPackDest(`LinguaClip-sync-${date}.zip`, 'zip');
     if (!dest) return null;
   }
   const vocabPairs = Object.entries(local.vocabByHash) as [string, string][];
-  const written = await syncWriteMergePack(
+  const pictureManifest: [string, string] | undefined = picExp
+    ? [local.snapshot.devId, JSON.stringify(picExp.manifest)]
+    : undefined;
+  const pictureFiles = picExp && picExp.imageFiles.length > 0 ? picExp.imageFiles : undefined;
+  const written = await desktop.syncWriteMergePack(
     dest, JSON.stringify(local.snapshot), Object.entries(local.subsByHash) as [string, string][],
     local.localClipFiles, vocabPairs.length > 0 ? vocabPairs : undefined,
+    pictureManifest, pictureFiles,
   );
-  if (opts.platform === 'android') await shareSyncPackFile(written, opts.shareTitle ?? 'LinguaClip Sync', 'application/zip');
+  if (opts.platform === 'android') await desktop.shareSyncPackFile(written, opts.shareTitle ?? 'LinguaClip Sync', 'application/zip');
   return { ...counts, path: written };
 }
 
@@ -124,22 +144,36 @@ function assertReferencedVocabPresent(
   }
 }
 
-async function parseOfflinePack(picked: PickedSyncPack): Promise<{
+async function parseOfflinePack(picked: PickedSyncPack, platform: SyncPlatform): Promise<{
   peerSnap: DeviceSnapshot;
   packSubs: Record<string, string>;
   packVocab: Record<string, Record<string, VocabEntry>>;
   packClips: Set<string>;
+  packPictures: ParsedOfflinePictures[];
 }> {
+  const skipPictures = isDesktopPlatform(platform);
   if (picked.kind === 'zip') {
-    const content = await syncReadMergePack(picked.path), peerSnap = parsePeerSnapshot(content.snapshotJson);
+    const content = await desktop.syncReadMergePack(picked.path), peerSnap = parsePeerSnapshot(content.snapshotJson);
     if (!peerSnap) throw new Error('sync:corrupt:snapshot');
     const packVocab = content.vocab ? verifyPackVocabEntries(content.vocab) : {};
     assertReferencedVocabPresent(peerSnap, packVocab);
-    return { peerSnap, packSubs: Object.fromEntries(content.subs), packVocab, packClips: new Set(content.clipNames) };
+    const packPictures: ParsedOfflinePictures[] = [];
+    if (!skipPictures) {
+      const availableNames = new Set(content.pictureImageNames ?? []);
+      const readImageB64 = (name: string): Promise<string | null> =>
+        availableNames.has(name) && typeof desktop.syncReadMergePackPicture === 'function'
+          ? desktop.syncReadMergePackPicture(picked.path, name)
+          : Promise.resolve(null);
+      for (const [from, rawManifest] of content.pictureManifests ?? []) {
+        const manifest = parsePictureManifest(rawManifest);
+        if (manifest) packPictures.push({ from, manifest, readImageB64 });
+      }
+    }
+    return { peerSnap, packSubs: Object.fromEntries(content.subs), packVocab, packClips: new Set(content.clipNames), packPictures };
   }
   let raw: unknown;
   try { raw = JSON.parse(picked.text); } catch { throw new Error('sync:corrupt:json'); }
-  const obj = raw as { format?: unknown; v?: unknown; snapshot?: unknown; subs?: unknown; vocab?: unknown } | null;
+  const obj = raw as { format?: unknown; v?: unknown; snapshot?: unknown; subs?: unknown; vocab?: unknown; pictures?: unknown } | null;
   if (!obj || typeof obj !== 'object' || obj.format !== SYNC_PACK_JSON_FORMAT) throw new Error('sync:corrupt:format');
   if (typeof obj.v === 'number' && obj.v > SYNC_FORMAT) throw new Error('sync:newer_format');
   const peerSnap = parsePeerSnapshot(JSON.stringify(obj.snapshot));
@@ -154,12 +188,26 @@ async function parseOfflinePack(picked: PickedSyncPack): Promise<{
     packVocab = verifyPackVocabEntries(Object.entries(obj.vocab as Record<string, unknown>));
   }
   assertReferencedVocabPresent(peerSnap, packVocab);
-  return { peerSnap, packSubs, packVocab, packClips: new Set<string>() };
+  const packPictures: ParsedOfflinePictures[] = [];
+  if (!skipPictures && obj.pictures && typeof obj.pictures === 'object' && !Array.isArray(obj.pictures)) {
+    const pic = obj.pictures as { manifest?: unknown; images?: unknown };
+    const manifest = parsePictureManifest(pic.manifest);
+    if (manifest) {
+      const images: Record<string, string> = {};
+      if (pic.images && typeof pic.images === 'object' && !Array.isArray(pic.images)) {
+        for (const [name, b64] of Object.entries(pic.images as Record<string, unknown>)) {
+          if (typeof b64 === 'string') images[name] = b64;
+        }
+      }
+      packPictures.push({ from: peerSnap.devId, manifest, images });
+    }
+  }
+  return { peerSnap, packSubs, packVocab, packClips: new Set<string>(), packPictures };
 }
 
 /** Parse and dry-run an offline `.zip` or `.json` sync pack, re-merging fresh local state at apply time. */
 export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: OfflineMergeOptions): Promise<OfflineMergePreview> {
-  const { peerSnap, packSubs, packVocab, packClips } = await parseOfflinePack(picked);
+  const { peerSnap, packSubs, packVocab, packClips, packPictures } = await parseOfflinePack(picked, opts.platform);
   const nowFn = opts.now ?? (() => Date.now());
   const previewNow = nowFn(), state = getSyncState();
   const local = await buildLocalSnapshot({ platform: opts.platform, ownDir: opts.ownDir, clipPacks: state.clipPacks, lastMergedAt: state.lastMergedAt, now: previewNow });
@@ -169,10 +217,12 @@ export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: Offli
     vocabEntriesByHash: { ...local.vocabEntriesByHash, ...packVocab },
   });
   const cleanup = async () => { if (picked.kind === 'zip') await picked.cleanup?.().catch(() => {}); };
+  const pictureCount = packPictures.reduce((n, p) => n + p.manifest.scenes.length, 0);
 
   return {
     peerPlatform: peerSnap.platform, peerVideos: peerSnap.videos.length, peerCards: peerSnap.cards.length,
     localVideos: local.snapshot.videos.length, localCards: local.snapshot.cards.length,
+    ...(pictureCount > 0 ? { pictureCount } : {}),
     summary: previewRes.summary, safetyAlert: previewRes.safetyAlert, newerFormat: previewRes.newerFormat, cancel: cleanup,
     apply: async () => {
       try {
@@ -200,21 +250,29 @@ export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: Offli
           await applyMergeToLocal({
             result: freshRes, downloadedSubs: combinedSubs, downloadedVocabBases: packVocab,
             platform: opts.platform, localOwnDir: opts.ownDir,
-            candidatePathExists: opts.pathExists, rekeyFiles: syncRekeyFiles, onWatchPosUpdated: opts.onWatchPosUpdated,
+            candidatePathExists: opts.pathExists, rekeyFiles: desktop.syncRekeyFiles, onWatchPosUpdated: opts.onWatchPosUpdated,
           });
         });
         notifySyncDirty();
         notifyVideosChanged(); // video-list readers (cross-appear index) reload, like after a WebDAV sync
+        let pictureErr: unknown = null;
+        if (packPictures.length > 0) {
+          try { await applyOfflinePictures(opts.platform, packPictures); }
+          catch (e) { pictureErr = e; }
+        }
         let clipsUnpacked = 0;
         if (picked.kind === 'zip' && appliedNeededClips.length > 0 && packClips.size > 0) {
           const cardMap = new Map(appliedCards.map(c => [c.id, c]));
           const toUnpack = await filterDownloadableClips(appliedNeededClips.filter(x => packClips.has(x.clip.file)), cardMap, opts.clipsRuntime?.findVideo);
           if (toUnpack.length > 0) {
             clipsUnpacked = await withClipsUnpacking(async () =>
-              mountExtractedClips(toUnpack, await syncUnpackMergePack(picked.path, clipWantedNames(toUnpack)), opts.clipsRuntime?.setClip));
+              mountExtractedClips(toUnpack, await desktop.syncUnpackMergePack(picked.path, clipWantedNames(toUnpack)), opts.clipsRuntime?.setClip));
           }
         }
         onAppliedHook?.();
+        if (pictureErr !== null) {
+          throw new Error(`sync:picture_apply_failed:${errStr(pictureErr)}`);
+        }
         return { summary: appliedSummary, clipsUnpacked };
       } finally { await cleanup(); }
     },

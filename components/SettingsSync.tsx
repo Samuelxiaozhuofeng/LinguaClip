@@ -11,6 +11,7 @@ import { enableLocalSaveClipsIfUnset } from '../utils/storage';
 import { downloadConvertTool, loadConvertTool } from '../utils/convertTool';
 import { retryClips } from '../utils/clips';
 import { getSyncConfig, JIANGUOYUN_URL, saveSyncConfig, type WebDavConfig } from '../utils/syncConfig';
+import { notifySyncDirty } from '../utils/syncMeta';
 import { clearAudioBudgetNotice, formatAudioMB, getMonthlyAudioUsage, getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import {
   disableSync, exportOfflineSyncPack, getSyncRuntimeStatus, previewOfflineSyncPack,
@@ -167,6 +168,13 @@ const SettingsSync: React.FC<{
     setCfg(next);
   };
 
+  const togglePictureToPhone = (v: boolean) => {
+    const next: WebDavConfig = { ...getSyncConfig(), pictureToPhone: v };
+    saveSyncConfig(next);
+    notifySyncDirty();
+    setCfg(next);
+  };
+
   const handleSyncNow = async () => {
     if (busy || status.syncing) return;
     setBusy(true);
@@ -182,10 +190,9 @@ const SettingsSync: React.FC<{
       const opts = await getDesktopSyncOpts();
       const done = await exportOfflineSyncPack({ platform: opts.platform, ownDir: opts.ownDir, format });
       if (done) {
-        await dialog.alert(
-          t('sync.title'),
-          t(format === 'json' ? 'sync.packExportedJson' : 'sync.packExported', { videos: done.videos, cards: done.cards }),
-        );
+        const base = t(format === 'json' ? 'sync.packExportedJson' : 'sync.packExported', { videos: done.videos, cards: done.cards });
+        const body = done.omittedImages ? `${base}\n${t('pictureSync.packOmitted', { n: done.omittedImages })}` : base;
+        await dialog.alert(t('sync.title'), body);
       }
     } catch (err) {
       await dialog.alert(t('sync.title'), formatSyncError(err instanceof Error ? err.message : String(err), t));
@@ -318,6 +325,13 @@ const SettingsSync: React.FC<{
                   <p className="text-accent leading-relaxed">{t('sync.audioBudgetHit')}</p>
                 )}
               </div>
+              <div className="pt-2 border-t border-line/60 space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-ink font-medium">{t('pictureSync.toPhone')}</span>
+                  <Toggle checked={cfg.pictureToPhone !== false} disabled={busy} label={t('pictureSync.toPhone')} onChange={togglePictureToPhone} />
+                </div>
+                <p className="leading-relaxed">{t('pictureSync.toPhoneHint')}</p>
+              </div>
             </>
           )}
         </div>
@@ -386,6 +400,14 @@ const SettingsSync: React.FC<{
                       {t('sync.audioMonthlyUsed', { used: formatAudioMB(usage.bytes), limit: formatAudioMB(usage.budgetBytes) })}
                     </p>
                   )}
+                </div>
+                <div className="pt-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-ink">{t('pictureSync.toPhone')}</span>
+                    <Toggle checked={draft.pictureToPhone !== false} disabled={testing} label={t('pictureSync.toPhone')}
+                      onChange={v => setDraft(d => ({ ...d, pictureToPhone: v }))} />
+                  </div>
+                  <p className="mt-1.5 text-xs text-mute leading-relaxed">{t('pictureSync.toPhoneHint')}</p>
                 </div>
                 {formError && <p className="text-xs text-accent leading-relaxed">{formError}</p>}
               </div>

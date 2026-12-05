@@ -768,3 +768,136 @@ async fn audio_streaming_download_verifies_sha256_and_protects_media_dir() {
   let _ = fs::remove_dir_all(&src_own);
   let _ = fs::remove_dir_all(&dst_own);
 }
+
+#[test]
+fn pictures_rel_path_and_list_subpath_whitelist() {
+  let img = "0123456789abcdef0123456789abcdef.jpg";
+  assert!(validate_rel_path(&format!("pictures/{DEV_A}.json.gz")).is_ok());
+  assert!(validate_rel_path(&format!("pictures/{DEV_A}/{img}")).is_ok());
+  assert!(valid_list_subpath("pictures"));
+  assert!(valid_list_subpath(&format!("pictures/{DEV_A}")));
+
+  for bad in [
+    "pictures/../devices/a.json.gz",
+    "pictures/a/b/c.jpg",
+    &format!("pictures/{img}"),
+    &format!("pictures/{DEV_A}/NOTHEX00000000000000000000000000.jpg"),
+    &format!("pictures/{DEV_A}/0123456789abcdef0123456789abcdef.png"),
+    &format!("pictures/{DEV_A}/short.jpg"),
+    &format!("pictures/{DEV_A}.json"),
+    "pictures/.json.gz",
+    &format!("pictures/{DEV_A}/../{img}"),
+  ] {
+    assert!(validate_rel_path(bad).is_err(), "expected invalid picture path: {bad}");
+  }
+  for bad_sub in ["pictures/a/b", "pictures/..", "pictures/", "other"] {
+    assert!(!valid_list_subpath(bad_sub), "expected invalid list subpath: {bad_sub}");
+  }
+}
+
+#[tokio::test]
+async fn pictures_webdav_publish_receive_retract_and_missing_parent_dir() {
+  use base64::engine::general_purpose::STANDARD as B64;
+  use base64::Engine as _;
+
+  // Mock WebDAV server that rejects PUT into pictures/ or pictures/<devId>/ with 409 (old user server without pictures/)
+  // until each level is created via MKCOL in order.
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+  let state = Arc::new(Mutex::new(ServerState::default()));
+  let st = state.clone();
+  let handle = tokio::spawn(async move {
+    loop {
+      let Ok((mut stream, _)) = listener.accept().await else { break };
+      let st = st.clone();
+      tokio::spawn(async move {
+        let Some((method, target, headers, body)) = read_http_request(&mut stream).await else { return };
+        let path = percent_decode(target.split('?').next().unwrap_or(&target));
+        let (status, reason, extra_hdrs, resp_body) = {
+          let mut g = st.lock().unwrap();
+          g.log.push((method.clone(), path.clone()));
+          let pics_root = "/dav/LinguaClip/LinguaClipSync/pictures";
+          let dev_dir = format!("{pics_root}/{DEV_A}");
+          if method == "MKCOL" {
+            let key = path.trim_end_matches('/').to_string();
+            // Two-level enforcement: creating pictures/<devId> without pictures/ returns 409!
+            if key == dev_dir && !g.dirs.contains(pics_root) {
+              (409, "Conflict", vec![], b"missing parent pictures dir".to_vec())
+            } else if g.dirs.insert(key) {
+              (201, "Created", vec![], vec![])
+            } else {
+              (405, "Method Not Allowed", vec![], vec![])
+            }
+          } else if method == "PUT" {
+            if path.starts_with(&format!("{dev_dir}/")) && (!g.dirs.contains(pics_root) || !g.dirs.contains(&dev_dir)) {
+              (409, "Conflict", vec![], b"missing nested pictures dir".to_vec())
+            } else if path.starts_with(&format!("{pics_root}/")) && !g.dirs.contains(pics_root) {
+              (409, "Conflict", vec![], b"missing pictures dir".to_vec())
+            } else {
+              handle_dav_op(&mut g, &method, &path, &headers, body)
+            }
+          } else {
+            handle_dav_op(&mut g, &method, &path, &headers, body)
+          }
+        };
+        let mut resp = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n", resp_body.len());
+        for (k, v) in extra_hdrs {
+          resp.push_str(&format!("{k}: {v}\r\n"));
+        }
+        resp.push_str("\r\n");
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.write_all(&resp_body).await;
+      });
+    }
+  });
+
+  let cfg = cfg_for(&format!("http://127.0.0.1:{port}/dav/"));
+  let ep = Endpoint::from_config(&cfg).unwrap();
+  let own = temp_own("pics");
+  fs::create_dir_all(own.join("images")).unwrap();
+  let jpg_bytes = b"\xff\xd8\xff\xe0picture-bytes-payload".to_vec();
+  let img_hash: String = Sha256::digest(&jpg_bytes).iter().map(|b| format!("{b:02x}")).collect();
+  let img_name = format!("{}.jpg", &img_hash[..32]);
+  fs::write(own.join("images").join(&img_name), &jpg_bytes).unwrap();
+
+  let img_rel = format!("pictures/{DEV_A}/{img_name}");
+  let manifest_rel = format!("pictures/{DEV_A}.json.gz");
+
+  // 1) Old user server has NO pictures/ yet: upload_picture_in creates pictures/ then pictures/<devId>/ and uploads.
+  let etag = upload_picture_in(&own, &ep, &img_rel, &img_name).await.unwrap();
+  assert!(etag.is_some());
+  {
+    let g = state.lock().unwrap();
+    assert!(g.dirs.contains("/dav/LinguaClip/LinguaClipSync/pictures"));
+    assert!(g.dirs.contains(&format!("/dav/LinguaClip/LinguaClipSync/pictures/{DEV_A}")));
+  }
+
+  // 2) Publish manifest (pictures/<devId>.json.gz)
+  let manifest_json = format!(r#"{{"v":1,"at":1234,"scenes":[{{"id":"img-en-1","image":"{img_name}"}}]}}"#);
+  sync_webdav_put_gz(cfg.clone(), manifest_rel.clone(), manifest_json.clone()).await.unwrap();
+
+  // 3) Phone lists pictures/ and pictures/<devId>, reads manifest & downloads image bytes as base64
+  let root_entries = sync_webdav_list(cfg.clone(), "pictures".into()).await.unwrap();
+  assert_eq!(root_entries.len(), 1);
+  assert_eq!(root_entries[0].name, format!("{DEV_A}.json.gz"));
+
+  let dev_entries = sync_webdav_list(cfg.clone(), format!("pictures/{DEV_A}")).await.unwrap();
+  assert_eq!(dev_entries.len(), 1);
+  assert_eq!(dev_entries[0].name, img_name);
+
+  let got_manifest = sync_webdav_get_gz(cfg.clone(), manifest_rel.clone()).await.unwrap();
+  assert_eq!(got_manifest, manifest_json);
+
+  let got_b64 = sync_webdav_get_bytes(cfg.clone(), img_rel.clone()).await.unwrap();
+  assert_eq!(B64.decode(&got_b64).unwrap(), jpg_bytes);
+
+  // 4) Retract: publish empty manifest, then delete unused image
+  let empty_manifest = r#"{"v":1,"at":2000,"scenes":[]}"#.to_string();
+  sync_webdav_put_gz(cfg.clone(), manifest_rel.clone(), empty_manifest.clone()).await.unwrap();
+  sync_webdav_delete(cfg.clone(), img_rel.clone()).await.unwrap();
+  assert_eq!(sync_webdav_get_gz(cfg.clone(), manifest_rel).await.unwrap(), empty_manifest);
+  assert_eq!(sync_webdav_get_bytes(cfg.clone(), img_rel).await.unwrap_err(), "sync:notfound");
+
+  handle.abort();
+  let _ = fs::remove_dir_all(&own);
+}

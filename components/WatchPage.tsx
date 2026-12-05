@@ -6,6 +6,7 @@ import WatchLine from './WatchLine';
 import { type Looked } from './WatchSummary';
 import { aiNoteOf } from './DefinitionPanel';
 import SubtitleMask, { useMaskMenu } from './SubtitleMask';
+import { useFrameSnap } from './FrameSnap';
 import WayBar from './WayBar';
 import { useWatchFullscreen, WatchControls, WatchOverlays } from './WatchOverlays';
 import type { TutorTarget } from './AiTutorDrawer';
@@ -125,6 +126,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     clearLoopGap: () => { loop.clearGap(); clearOneShotRef.current(true); }, navRef: shadowNav,
   });
   usePracticeClock('watch', dictLang, shadow.phase === 'recording');
+  const snap = useFrameSnap({ media: videoRef, sourceId: record.id, name: record.displayName, lang: () => dictLang }); // docs/picture.md「看剧时截一帧」
   const relistenRecorded = useRef(false);
   const relistenBase = useRef({ mine: 0, looked: 0 });
   useEffect(() => { relistenRecorded.current = false; relistenBase.current = { mine: 0, looked: 0 }; }, [record.id]);
@@ -367,6 +369,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     };
     else if (matches(e, 'watch.full')) act = toggleFull;
     else if (matches(e, 'watch.anki') && ankiReady) act = toAnki;
+    else if (matches(e, 'watch.snap') && snap.items.length && def.word === null && !e.repeat) act = snap.run;
     else if (matches(e, 'watch.tutor') && tutorReady && target && def.word === null) act = openWatchTutor;
     if (!act) return;
     e.preventDefault();
@@ -437,6 +440,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
       </header>
 
       {toast.view}
+      {snap.view}
       {recording && (
         <div className="absolute left-1/2 -translate-x-1/2 top-5 z-20 pointer-events-none">
           <Stamp tone="accent-soft" className="!px-3 !py-1.5 !text-sm blink">{t('transport.recordingBanner')}</Stamp>
@@ -461,7 +465,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
         onToggleLoop={onToggleLoop} onToggleFull={toggleFull} prefs={prefs} setPrefs={setPrefs}
         toggleAutoPause={toggleAutoPause} toggleBilingual={toggleBilingual} speed={speed} setSpeed={setSpeed}
         ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
-        onAskTutor={tutorReady ? openWatchTutor : undefined} maskItems={maskItems} keyOf={key} legend={legend}
+        onAskTutor={tutorReady ? openWatchTutor : undefined} maskItems={[...snap.items, ...maskItems]} keyOf={key} legend={legend}
       />
       </div>
 

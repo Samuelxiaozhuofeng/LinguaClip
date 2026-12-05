@@ -12,8 +12,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::cache::valid_id;
 use crate::clips::safe_name;
 use crate::paths::own_dir;
+use crate::picture::valid_picture_name;
 pub(crate) use crate::sync_packs_clips::{download_clip_pack_in, upload_clip_pack_in};
-use crate::sync_packs_clips::{unpack_clips_from_zip, MAX_ZIP_ENTRIES};
+use crate::sync_packs_clips::{read_merge_pack_picture_at as read_picture_zip_entry, unpack_clips_from_zip, MAX_ZIP_ENTRIES};
 use crate::sync_webdav::{
   gzip_compress, gzip_decompress_utf8, valid_sha256_hex, WebDavConfig, MAX_VOCAB_GZ_BYTES,
 };
@@ -25,6 +26,9 @@ const MERGE_SUBS_TOTAL_MAX: u64 = 256 * 1024 * 1024;
 const MERGE_VOCAB_TOTAL_MAX: u64 = 64 * 1024 * 1024;
 const MERGE_CLIP_MAX_FILE: u64 = 50 * 1024 * 1024;
 const MERGE_CLIP_MAX_TOTAL: u64 = 500 * 1024 * 1024;
+const MERGE_PIC_MANIFEST_MAX: u64 = 8 * 1024 * 1024;
+const MERGE_PIC_IMAGE_MAX: u64 = 20 * 1024 * 1024;
+const MERGE_PIC_IMAGES_TOTAL_MAX: u64 = 500 * 1024 * 1024;
 const REKEY_CACHE_KINDS: [&str; 9] = [
   "words", "cloze", "breakdown", "segments", "levels", "trans", "keywords", "phrases", "topics",
 ];
@@ -37,6 +41,10 @@ pub struct MergePackContents {
   pub clip_names: Vec<String>,
   #[serde(default)]
   pub vocab: Vec<(String, String)>,
+  #[serde(default)]
+  pub picture_manifests: Vec<(String, String)>,
+  #[serde(default)]
+  pub picture_image_names: Vec<String>,
 }
 
 fn tmp_sibling(dest: &Path) -> PathBuf {
@@ -60,6 +68,7 @@ pub(crate) fn write_merge_pack_in(
   write_merge_pack_with_vocab_in(own, dest, snapshot_json, subs, clip_files, None)
 }
 
+#[cfg(test)]
 pub(crate) fn write_merge_pack_with_vocab_in(
   own: &Path,
   dest: Option<String>,
@@ -67,6 +76,19 @@ pub(crate) fn write_merge_pack_with_vocab_in(
   subs: &[(String, String)],
   clip_files: &[String],
   vocab: Option<&[(String, String)]>,
+) -> Result<String, String> {
+  write_merge_pack_full_in(own, dest, snapshot_json, subs, clip_files, vocab, None, None)
+}
+
+pub(crate) fn write_merge_pack_full_in(
+  own: &Path,
+  dest: Option<String>,
+  snapshot_json: &str,
+  subs: &[(String, String)],
+  clip_files: &[String],
+  vocab: Option<&[(String, String)]>,
+  picture_manifest: Option<&(String, String)>,
+  picture_files: Option<&[String]>,
 ) -> Result<String, String> {
   if snapshot_json.len() as u64 > MERGE_SNAPSHOT_MAX {
     return Err("sync:corrupt:snapshot_too_large".into());
@@ -140,6 +162,39 @@ pub(crate) fn write_merge_pack_with_vocab_in(
         std::io::copy(&mut File::open(&src_path).map_err(io_err)?, &mut z).map_err(io_err)?;
       }
     }
+    if let Some((dev_id, json)) = picture_manifest {
+      if !valid_id(dev_id) {
+        return Err(format!("sync:invalid_path:pictures/{dev_id}.json"));
+      }
+      if json.len() as u64 > MERGE_PIC_MANIFEST_MAX {
+        return Err("sync:corrupt:too_large".into());
+      }
+      z.start_file(format!("pictures/{dev_id}.json"), deflate).map_err(io_err)?;
+      z.write_all(json.as_bytes()).map_err(io_err)?;
+    }
+    if let Some(pic_names) = picture_files {
+      let images_dir = own.join("images");
+      let mut seen_pics = HashSet::new();
+      let mut pic_total = 0u64;
+      for name in pic_names {
+        if !valid_picture_name(name) {
+          return Err(format!("sync:invalid_path:pictures/{name}"));
+        }
+        if !seen_pics.insert(name.as_str()) {
+          continue;
+        }
+        let src_path = images_dir.join(name);
+        if src_path.is_file() {
+          let len = fs::metadata(&src_path).map_err(io_err)?.len();
+          if len == 0 || len > MERGE_PIC_IMAGE_MAX || pic_total.saturating_add(len) > MERGE_PIC_IMAGES_TOTAL_MAX {
+            continue;
+          }
+          pic_total = pic_total.saturating_add(len);
+          z.start_file(format!("pictures/{name}"), stored).map_err(io_err)?;
+          std::io::copy(&mut File::open(&src_path).map_err(io_err)?, &mut z).map_err(io_err)?;
+        }
+      }
+    }
     z.finish().map_err(io_err)?.sync_all().map_err(io_err)
   })();
   match res {
@@ -163,6 +218,7 @@ pub(crate) fn read_merge_pack_at(path: &Path) -> Result<MergePackContents, Strin
     return Err("sync:corrupt:too_many_entries".into());
   }
   let (mut snapshot_json, mut subs, mut clip_names, mut vocab) = (None, Vec::new(), Vec::new(), Vec::new());
+  let (mut picture_manifests, mut picture_image_names) = (Vec::new(), Vec::new());
   let (mut subs_total, mut vocab_total) = (0u64, 0u64);
   for i in 0..z.len() {
     let mut entry = z.by_index(i).map_err(|e| format!("sync:corrupt:{e}"))?;
@@ -219,10 +275,28 @@ pub(crate) fn read_merge_pack_at(path: &Path) -> Result<MergePackContents, Strin
       if safe_name(clip).is_ok() {
         clip_names.push(clip.to_string());
       }
+    } else if let Some(rest) = name.strip_prefix("pictures/") {
+      if let Some(dev_id) = rest.strip_suffix(".json") {
+        if valid_id(dev_id) && entry.size() <= MERGE_PIC_MANIFEST_MAX {
+          let mut s = String::new();
+          if (&mut entry).take(MERGE_PIC_MANIFEST_MAX + 1).read_to_string(&mut s).is_ok()
+            && s.len() as u64 <= MERGE_PIC_MANIFEST_MAX
+          {
+            picture_manifests.push((dev_id.to_string(), s));
+          }
+        }
+      } else if valid_picture_name(rest) && entry.size() > 0 && entry.size() <= MERGE_PIC_IMAGE_MAX {
+        // Preview never reads picture bytes into RAM; phone loads each needed image lazily at apply time.
+        picture_image_names.push(rest.to_string());
+      }
     }
   }
   let snapshot_json = snapshot_json.ok_or_else(|| "sync:corrupt:missing_sync_json".to_string())?;
-  Ok(MergePackContents { snapshot_json, subs, clip_names, vocab })
+  Ok(MergePackContents { snapshot_json, subs, clip_names, vocab, picture_manifests, picture_image_names })
+}
+
+pub(crate) fn read_merge_pack_picture_at(path: &Path, image_name: &str) -> Result<Option<String>, String> {
+  read_picture_zip_entry(path, image_name, MERGE_PIC_IMAGE_MAX)
 }
 
 pub(crate) fn unpack_merge_pack_in(own: &Path, path: &Path, wanted_files: Vec<String>) -> Result<Vec<String>, String> {
@@ -356,10 +430,21 @@ pub async fn sync_write_merge_pack(
   subs: Vec<(String, String)>,
   clip_files: Vec<String>,
   vocab: Option<Vec<(String, String)>>,
+  picture_manifest: Option<(String, String)>,
+  picture_files: Option<Vec<String>>,
 ) -> Result<String, String> {
   let own = own_dir()?;
   tauri::async_runtime::spawn_blocking(move || {
-    write_merge_pack_with_vocab_in(&own, dest, &snapshot_json, &subs, &clip_files, vocab.as_deref())
+    write_merge_pack_full_in(
+      &own,
+      dest,
+      &snapshot_json,
+      &subs,
+      &clip_files,
+      vocab.as_deref(),
+      picture_manifest.as_ref(),
+      picture_files.as_deref(),
+    )
   })
   .await
   .map_err(io_err)?
@@ -375,7 +460,12 @@ pub async fn sync_write_merge_json(dest: Option<String>, content: String) -> Res
 
 #[tauri::command]
 pub async fn sync_read_merge_pack(path: String) -> Result<MergePackContents, String> {
-  tauri::async_runtime::spawn_blocking(move || read_merge_pack_at(Path::new(&path)))
+  tauri::async_runtime::spawn_blocking(move || read_merge_pack_at(Path::new(&path))).await.map_err(io_err)?
+}
+
+#[tauri::command]
+pub async fn sync_read_merge_pack_picture(path: String, image_name: String) -> Result<Option<String>, String> {
+  tauri::async_runtime::spawn_blocking(move || read_merge_pack_picture_at(Path::new(&path), &image_name))
     .await
     .map_err(io_err)?
 }

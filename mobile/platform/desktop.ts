@@ -10,15 +10,18 @@ import type {
   EpubBook,
   EpubChapter,
   FetchArticleResult,
+  ImportedPicture,
   MergePackContents,
   RekeyFilesResult,
   RemoteEntry,
   ShadowTranscribeArgs,
   ShadowTranscript,
   ShadowWord,
+  SyncWebdavListSubpath,
   TtsArticleProgress,
   TtsArticleResult,
   TtsArticleWord,
+  TtsCacheHit,
   UploadedSyncAudio,
   WebDavTestResult,
   WhisperDaemonStatus,
@@ -37,15 +40,18 @@ export type {
   EpubBook,
   EpubChapter,
   FetchArticleResult,
+  ImportedPicture,
   MergePackContents,
   RekeyFilesResult,
   RemoteEntry,
   ShadowTranscribeArgs,
   ShadowTranscript,
   ShadowWord,
+  SyncWebdavListSubpath,
   TtsArticleProgress,
   TtsArticleResult,
   TtsArticleWord,
+  TtsCacheHit,
   UploadedSyncAudio,
   WebDavTestResult,
   WhisperDaemonStatus,
@@ -110,12 +116,15 @@ export const syncWebdavSupported = (): boolean => false;
 export const syncWebdavTest = (_config: WebDavConfig): Promise<WebDavTestResult> => unsupportedSync();
 export const syncWebdavList = (
   _config: WebDavConfig,
-  _subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab',
+  _subpath: SyncWebdavListSubpath,
 ): Promise<RemoteEntry[]> => unsupportedSync();
 export const syncWebdavGetGz = (_config: WebDavConfig, _relPath: string): Promise<string> => unsupportedSync();
 export const syncWebdavPutGz = (_config: WebDavConfig, _relPath: string, _content: string): Promise<string | null> =>
   unsupportedSync();
 export const syncWebdavDelete = (_config: WebDavConfig, _relPath: string): Promise<void> => unsupportedSync();
+export const syncUploadPicture = (_config: WebDavConfig, _relPath: string, _imageName: string): Promise<string | null> =>
+  unsupportedSync();
+export const syncWebdavGetBytes = (_config: WebDavConfig, _relPath: string): Promise<string> => unsupportedSync();
 export const syncUploadAudio = (
   _config: WebDavConfig,
   _srcPath: string,
@@ -146,9 +155,12 @@ export const syncWriteMergePack = (
   _subs: [string, string][],
   _clipFiles: string[],
   _vocab?: [string, string][],
+  _pictureManifest?: [string, string],
+  _pictureFiles?: string[],
 ): Promise<string> => unsupportedSync();
 export const syncWriteMergeJson = (_dest: string | null, _content: string): Promise<string> => unsupportedSync();
 export const syncReadMergePack = (_path: string): Promise<MergePackContents> => unsupportedSync();
+export const syncReadMergePackPicture = (_path: string, _imageName: string): Promise<string | null> => unsupportedSync();
 export const syncUnpackMergePack = (_path: string, _wantedFiles: string[]): Promise<string[]> => unsupportedSync();
 export const syncRekeyFiles = async (_fromId: string, _toId: string): Promise<RekeyFilesResult> => ({ moved: 0, mediaPaths: [] });
 export const syncClipNetworkOk = async (_wifiOnly: boolean): Promise<boolean> => true;
@@ -313,6 +325,21 @@ export async function parseEpub(_path: string, _bookId: string): Promise<EpubBoo
 export const pickEpubFile = async (): Promise<string | null> => null;
 export const pickAudioPath = async (): Promise<string | null> => null;
 export const resolveBookCoverSrc = async (_bookId: string): Promise<string | null> => null;
+
+// Picture-word image import is desktop-only; phone web receives read-only copies via sync/packs.
+const desktopOnlyPicture = () => Promise.reject(new Error('picture:desktop_only'));
+export const pictureImportPath = (_src: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const pictureImportBytes = (_b64: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const pictureFile = async (_name: string): Promise<string | null> => null;
+export const pictureB64 = (_name: string, _maxSide?: number): Promise<string> => desktopOnlyPicture();
+export const picturePackImport = (_packId: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const isPictureFile = (_path: string): boolean => false;
+export const pickPicturePath = async (): Promise<string | null> => null;
+
+// Custom TTS is desktop-only (docs/tts-providers.md): mobile web stays on Edge/system speech.
+export const ttsCustomSupported = (): boolean => false;
+export const ttsCacheGet = async (_key: string, _ext?: string): Promise<TtsCacheHit | null> => null;
+export const ttsCachePut = async (_key: string, _ext: string, _b64: string): Promise<void> => {};
 
 // PWA blind-ASR shadowing diagnosis: reuses mobile/transcribe.ts (Groq, zero prompt).
 export async function shadowTranscribe(args: ShadowTranscribeArgs): Promise<ShadowTranscript> {

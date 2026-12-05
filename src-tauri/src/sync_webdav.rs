@@ -10,17 +10,19 @@ use tauri_plugin_http::reqwest::{self, Method, Url};
 
 use crate::cache::{valid_id, valid_kind};
 use crate::clips::safe_name;
+use crate::paths::own_dir;
+use crate::picture::valid_picture_name;
 
 pub(crate) use crate::sync_webdav_io::{
-  download_to_file_limited, download_to_file_sha256, ensure_subdir, get_checked, gzip_compress,
-  gzip_decompress_utf8, put_bytes_atomic, put_file_atomic,
+  download_to_file_limited, download_to_file_sha256, ensure_subdir, get_bytes_b64, get_checked, gzip_compress,
+  gzip_decompress_utf8, put_bytes_atomic, put_file_atomic, upload_picture_in, MAX_PICTURE_BYTES,
 };
 pub(crate) use crate::sync_webdav_xml::{encode_path_segment, first_text, parse_propfind, percent_decode};
 
 const UA: &str = "LinguaClip-Sync/1.0";
 const MAX_GZ_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_VOCAB_GZ_BYTES: u64 = 8 * 1024 * 1024;
-const SYNC_SUBDIRS: [&str; 6] = ["devices", "subs", "caches", "clip-packs", "audio", "vocab"];
+const SYNC_SUBDIRS: [&str; 7] = ["devices", "subs", "caches", "clip-packs", "audio", "vocab", "pictures"];
 const PROPFIND_BODY: &str = concat!(
   r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:">"#,
   r#"<d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/></d:prop></d:propfind>"#,
@@ -114,13 +116,13 @@ impl Endpoint {
 
   pub(crate) fn dir_url(&self, subpath: &str) -> String {
     let mut segs = self.sync_root_segments();
-    segs.push(subpath.to_string());
+    segs.extend(subpath.split('/').filter(|s| !s.is_empty()).map(str::to_string));
     self.build_url(&segs, true)
   }
 
   fn decoded_dir_path(&self, subpath: &str) -> String {
     let mut segs = self.sync_root_segments();
-    segs.push(subpath.to_string());
+    segs.extend(subpath.split('/').filter(|s| !s.is_empty()).map(str::to_string));
     format!("/{}", segs.join("/"))
   }
 
@@ -242,6 +244,10 @@ pub(crate) fn validate_rel_path(rel_path: &str) -> Result<(), String> {
       }) && (count == 2 || count == 3)
     }),
     Some(("vocab", rest)) => rest.strip_suffix(".json.gz").is_some_and(valid_sha256_hex),
+    Some(("pictures", rest)) => {
+      rest.strip_suffix(".json.gz").is_some_and(valid_id)
+        || rest.split_once('/').is_some_and(|(dev, img)| valid_id(dev) && valid_picture_name(img))
+    }
     _ => false,
   };
   ok.then_some(()).ok_or_else(|| format!("sync:invalid_path:{rel_path}"))
@@ -341,10 +347,14 @@ pub async fn sync_webdav_test(config: WebDavConfig) -> Result<WebDavTestResult, 
   Ok(WebDavTestResult { ok: true, remote_root: ep.remote_root_url(), existing_devices })
 }
 
+fn valid_list_subpath(subpath: &str) -> bool {
+  SYNC_SUBDIRS.contains(&subpath) || subpath.strip_prefix("pictures/").is_some_and(valid_id)
+}
+
 #[tauri::command]
 pub async fn sync_webdav_list(config: WebDavConfig, subpath: String) -> Result<Vec<RemoteEntry>, String> {
   let ep = Endpoint::from_config(&config)?;
-  if !SYNC_SUBDIRS.contains(&subpath.as_str()) {
+  if !valid_list_subpath(&subpath) {
     return Err(format!("sync:invalid_path:{subpath}"));
   }
   propfind_dir(&build_client(ep.is_local, 60)?, &ep, &subpath).await
@@ -385,10 +395,17 @@ pub async fn sync_webdav_put_gz(config: WebDavConfig, rel_path: String, content:
     return Err("sync:corrupt:too_large".into());
   }
   let client = build_client(ep.is_local, 60)?;
-  if rel_path.starts_with("vocab/") {
+  let lazy_dir = if rel_path.starts_with("vocab/") {
+    Some("vocab")
+  } else if rel_path.starts_with("pictures/") {
+    Some("pictures")
+  } else {
+    None
+  };
+  if let Some(dir) = lazy_dir {
     match put_bytes_atomic(&client, &ep, &rel_path, compressed.clone(), "application/gzip").await {
       Err(ref e) if e == "sync:notfound" || e.starts_with("sync:http:409:") => {
-        ensure_subdir(&client, &ep, "vocab").await?;
+        ensure_subdir(&client, &ep, dir).await?;
         put_bytes_atomic(&client, &ep, &rel_path, compressed, "application/gzip").await
       }
       res => res,
@@ -396,6 +413,27 @@ pub async fn sync_webdav_put_gz(config: WebDavConfig, rel_path: String, content:
   } else {
     put_bytes_atomic(&client, &ep, &rel_path, compressed, "application/gzip").await
   }
+}
+
+#[tauri::command]
+pub async fn sync_upload_picture(
+  config: WebDavConfig,
+  rel_path: String,
+  image_name: String,
+) -> Result<Option<String>, String> {
+  let ep = Endpoint::from_config(&config)?;
+  validate_rel_path(&rel_path)?;
+  upload_picture_in(&own_dir()?, &ep, &rel_path, &image_name).await
+}
+
+#[tauri::command]
+pub async fn sync_webdav_get_bytes(config: WebDavConfig, rel_path: String) -> Result<String, String> {
+  let ep = Endpoint::from_config(&config)?;
+  validate_rel_path(&rel_path)?;
+  if !rel_path.starts_with("pictures/") || !rel_path.ends_with(".jpg") {
+    return Err(format!("sync:invalid_path:{rel_path}"));
+  }
+  get_bytes_b64(&ep, &rel_path, MAX_PICTURE_BYTES).await
 }
 
 #[tauri::command]

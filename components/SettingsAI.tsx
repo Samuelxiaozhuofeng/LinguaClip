@@ -11,11 +11,29 @@ import { Btn, Field, Seg, Stamp, inputCls } from './ui';
 import SettingsFold from './SettingsFold';
 import { highlightCls, SettingsCard, SettingsPageHeader } from './SettingsRows';
 import { AiAfterImportFold } from './SettingsAIImport';
-import { useT } from '../utils/i18n';
+import SettingsPicture from './SettingsPicture';
+import { SyncPairModal } from './SyncPairModal';
+import { getSyncConfig } from '../utils/syncConfig';
+import { useT, type DictKey } from '../utils/i18n';
 import type { AIConfig } from '../types';
 import { AiKind, LIMIT_DEFAULTS, LIMIT_MAX } from '../utils/aiLimit';
 
 const LIMIT_KINDS: AiKind[] = ['segment', 'breakdown', 'cloze'];
+
+const USAGE_FEAT_KEYS: Record<string, DictKey> = {
+  lookup: 'm.aiFeat_lookup',
+  breakdown: 'm.aiFeat_breakdown',
+  translate: 'm.aiFeat_translate',
+  segment: 'm.aiFeat_segment',
+  cloze: 'm.aiFeat_cloze',
+  keywords: 'm.aiFeat_keywords',
+  picture: 'settingsAI.usageFeat_picture',
+  tutor: 'settingsAI.usageFeat_tutor',
+  rewrite: 'settingsAI.usageFeat_rewrite',
+  story: 'settingsAI.usageFeat_story',
+  guide: 'settingsAI.usageFeat_guide',
+  speak: 'settingsAI.usageFeat_speak',
+};
 
 // Models are picked from the provider's own list ("Fetch models"), or typed when manual mode is on.
 // A plain <select>: WKWebView does not pop a datalist open; any saved model outside the list stays selectable.
@@ -53,6 +71,9 @@ export interface SettingsAIProps {
   onAdvancedOpenChange?: (open: boolean) => void;
   importOpen?: boolean;
   onImportOpenChange?: (open: boolean) => void;
+  pictureOpen?: boolean;
+  onPictureOpenChange?: (open: boolean) => void;
+  onSaved?: () => void;
   highlightId?: string | null;
 }
 
@@ -69,10 +90,14 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
   onAdvancedOpenChange,
   importOpen,
   onImportOpenChange,
+  pictureOpen,
+  onPictureOpenChange,
+  onSaved,
   highlightId = null,
 }) => {
   const t = useT();
   const [localModels, setLocalModels] = useState<string[]>(() => getCachedModels());
+  const [pairOpen, setPairOpen] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState('');
   const [fetchedCount, setFetchedCount] = useState<number | null>(null);
@@ -168,7 +193,8 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
       {aiReady ? (
         <div className="rounded-xl bg-shade border border-line px-4 py-2.5 flex items-center gap-2 text-xs text-mute">
           <CheckCircle2 size={14} className="text-ink shrink-0" aria-hidden />
-          <span>{t('settingsAI.readyBar')}</span>
+          <span className="flex-1">{t('settingsAI.readyBar')}</span>
+          <Btn id="s-ai-pair" type="button" size="sm" flat title={t('pair.sendAiHint')} onClick={() => setPairOpen(true)}>{t('pair.sendAi')}</Btn>
         </div>
       ) : (
         <div className="rounded-2xl bg-accent-soft border border-accent/25 px-5 py-4 space-y-1">
@@ -338,6 +364,19 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
                     })
                   : t('settingsAI.usageEmpty')}
               </p>
+              {monthUsage.calls > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {Object.entries(monthUsage.byFeature)
+                    .filter(([, b]) => b.input + b.output > 0 || b.calls > 0)
+                    .sort(([, a], [, b]) => (b.input + b.output) - (a.input + a.output))
+                    .map(([feat, b]) => (
+                      <span key={feat} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-page border border-line text-[11px] text-mute font-mono">
+                        <span className="font-sans">{USAGE_FEAT_KEYS[feat] ? t(USAGE_FEAT_KEYS[feat]) : feat}</span>
+                        <span>{(b.input + b.output).toLocaleString()}</span>
+                      </span>
+                    ))}
+                </div>
+              )}
             </div>
             {(monthUsage.calls > 0 || todayTokens > 0) && (
               <Btn type="button" size="sm" flat onClick={() => { clearUsage(); setUsageVer((v) => v + 1); }}>
@@ -433,6 +472,9 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
         onOpenChange={onImportOpenChange}
         highlightId={highlightId}
       />
+
+      <SettingsPicture mainConfig={config} mainModels={models} open={pictureOpen} onOpenChange={onPictureOpenChange} highlightId={highlightId} onSaved={onSaved} />
+      {pairOpen && <SyncPairModal config={getSyncConfig()} from="ai" onClose={() => setPairOpen(false)} />}
     </div>
   );
 };

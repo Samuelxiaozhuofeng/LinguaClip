@@ -25,7 +25,7 @@ await build({
     },
   }],
 });
-const { buildSrt, mostlyCjk, resegment, ruleStarts, enforceCeiling } = await import(out);
+const { buildSrt, mostlyCjk, resegment, ruleStarts, enforceCeiling, acceptFix, readReply } = await import(out);
 
 const words = (...spec) => spec.map(([w, from, to]) => ({ w, from, to }));
 
@@ -132,6 +132,64 @@ const pieces = (starts, count) => starts.map((a, i) => (i + 1 < starts.length ? 
   assert.deepEqual(enforceCeiling([0, 2], plain(10)), [0, 2]);
 }
 
+// Bad cuts are skipped: not after "the" / "very," / "and", not between "many, many".
+{
+  const named = names => names.map((w, i) => ({ w, from: i * 100, to: i * 100 + 90 }));
+  // 18 words, comma only after "very," (index 3): the old rule cut "It's a very, / very…".
+  const v = named("It's a very, very important point here because there's a lot of confusion around the native fluency".split(' '));
+  const s = enforceCeiling([0], v);
+  assert.equal(s.length, 2);
+  assert.notEqual(v[s[1] - 1].w, 'very,', 'not after very,');
+  assert.equal(v[s[1]].w, 'because', 'cut before the clause starter');
+  // "many, many": the comma between repeated words is no cut point.
+  const m = named('and we have a great companion guide with the examples we showed and many, many other things'.split(' '));
+  const sm = enforceCeiling([0], m);
+  assert.ok(!(m[sm[1] - 1].w === 'many,' && m[sm[1]].w === 'many'), 'repeated word kept together');
+  // No punctuation, even pauses: the even cut moves off "the".
+  const t = named('w0 w1 w2 w3 w4 w5 w6 w7 w8 the w10 w11 w12 w13 w14 w15 w16 w17'.split(' '));
+  const st = enforceCeiling([0], t);
+  assert.notEqual(t[st[1] - 1].w, 'the', 'not after an article');
+  // A sentence end inside an over-long run wins over a comma.
+  const e = named('w0 w1 w2 w3, w5 w6 w7 w8 w9 w10 w11 done. w13 w14 w15 w16 w17'.split(' '));
+  assert.deepEqual(enforceCeiling([0], e), [0, 12]);
+  // Review cases. A comma after a leaning word is still a good cut ("too, / but", "do, / but").
+  const cutAfter = (text) => { const ws = named(text.split(' ')); const s = enforceCeiling([0], ws); return ws[s[1] - 1].w; };
+  assert.equal(cutAfter('I really wanted to go with them to the party tonight too, but my mother said we had to stay home'), 'too,');
+  assert.equal(cutAfter('I know exactly what to do, but nobody in this room has given me enough time to explain it yet.'), 'do,');
+  assert.equal(cutAfter('My grandfather told me that he did not want to die, and he fought the illness for many years'), 'die,');
+  // A curly closing quote still ends the sentence.
+  assert.equal(cutAfter('He smiled and quietly said “I can wait.” Tomorrow morning the staff will bring the paperwork to his apartment.'), 'wait.”');
+  // "yes. / Yes" is two sentences, not a repeated word.
+  assert.equal(cutAfter('She turned to me and said yes. Yes you can take the last train home from the city tonight.'), 'yes.');
+  // "Mr." is no sentence end to prefer.
+  assert.notEqual(cutAfter('I spoke with Mr. Smith yesterday about the plan we have for the new office building near the river'), 'Mr.');
+}
+
+// Punctuation / capital fixes: only edge punctuation and case may change.
+{
+  assert.equal(acceptFix('greek', 'Greek.'), true);
+  assert.equal(acceptFix('so', 'So'), true);
+  assert.equal(acceptFix('columns', 'columns:'), true);
+  assert.equal(acceptFix('its', "it's"), false, 'no inner apostrophe');
+  assert.equal(acceptFix('there', 'their'), false, 'no new spelling');
+  assert.equal(acceptFix('a', 'a lot'), false, 'no added word');
+  assert.equal(acceptFix('ok', 'ok'), false, 'no-op dropped');
+  assert.equal(acceptFix('...', 'x'), false, 'punctuation-only word is not rewritten');
+  assert.equal(acceptFix('C++', 'C.'), false, 'symbols carry meaning');
+  assert.equal(acceptFix('$50', '€50'), false);
+  assert.equal(acceptFix('music', '<music>'), false, 'would vanish as a tag');
+  assert.equal(acceptFix('50', '50%'), false);
+  assert.equal(acceptFix('dijo', '¿dijo?'), true, 'Spanish marks are punctuation');
+  const w = [{ w: 'here', from: 0, to: 1 }, { w: 'you', from: 1, to: 2 }, { w: 'see', from: 2, to: 3 }];
+  const r = readReply('```json\n{"starts":[0,1],"fix":{"0":"here.","1":"You","2":"saw","9":"x"}}\n```', w);
+  assert.deepEqual(r.starts, [0, 1]);
+  assert.deepEqual([...r.fix], [[0, 'here.'], [1, 'You']], 'bad and out-of-range fixes dropped');
+  // A broken fix map does not cost the cuts.
+  assert.deepEqual(readReply('{"starts":[0,2],"fix":{"0":"here.",}', w).starts, [0, 2]);
+  assert.deepEqual(readReply('{"starts":[0,2],"fix":{"1":"', w).starts, [0, 2], 'cut off mid-fix keeps the starts');
+  assert.throws(() => readReply('{"fix":{}}', w));
+}
+
 // End to end with a mocked router: failed batches fall back, two failures in a
 // row stop further asking, and the SRT still holds every word in order.
 const store = {};
@@ -200,6 +258,17 @@ console.error = () => { errors++; };
   const srt = await resegment(w);
   assert.match(srt, /\nHello there\n/);
   assert.match(srt, /2\n00:00:51,000 --> 00:00:51,800\nworld\.\n/);
+}
+
+{
+  // Fixes land in the line text; a letter-changing one does not.
+  setAI(1);
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content:
+    JSON.stringify({ starts: [0, 3], fix: { 2: 'patterns.', 3: 'Here', 4: 'yo' } }) } }] }));
+  const w = words(['it', 0, 300], ['extracted', 300, 600], ['patterns', 600, 900], ['here', 900, 1200], ['you', 1200, 1500], ['see', 1500, 1800]);
+  const srt = await resegment(w);
+  assert.match(srt, /\nit extracted patterns\.\n/);
+  assert.match(srt, /\nHere you see\n/);
 }
 
 console.error = realError;

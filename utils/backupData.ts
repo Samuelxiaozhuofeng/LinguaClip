@@ -9,7 +9,7 @@ import { readAll } from './review';
 import { appVersion, backupList, backupRemove, backupWrite, ownDir } from './desktop';
 import { IS_WINDOWS } from './platform';
 import {
-  FORMAT, LICENSE_KEY, PENDING_KEY, SECRET_KEYS, backupKeys, checkBackup, clipFiles, dueForAuto, isEmpty, rotate,
+  FORMAT, LICENSE_KEY, PENDING_KEY, SECRET_KEYS, backupKeys, checkBackup, clipFiles, dueForAuto, isEmpty, pictureFiles, rotate,
   type Data, type Kind, type Listed, type Manifest,
 } from './backup';
 
@@ -47,7 +47,8 @@ export async function saveBackup(kind: Kind, dest: string | null = null) {
   const problem = checkBackup(manifest, data, manifest.app);
   if (problem) throw new BackupError(problem.why);
   if (kind !== 'manual' && isEmpty(data)) return null;
-  const path = await backupWrite(dest, kind === 'pre' ? 'pre' : 'auto', JSON.stringify(manifest), JSON.stringify(data), kind === 'manual');
+  const images = kind === 'manual' ? pictureFiles(data.videos) : [];
+  const path = await backupWrite(dest, kind === 'pre' ? 'pre' : 'auto', JSON.stringify(manifest), JSON.stringify(data), kind === 'manual', images);
   if (kind !== 'manual') {
     const drop = rotate(await listBackups());
     if (drop.length) await backupRemove(drop).catch(console.error); // a backup still came out

@@ -7,6 +7,7 @@
  * all its cards, and old cards need no migration.
  */
 import { detectLang, type DictLang } from './dictionary';
+import { langFromPictureId } from './picture/ids';
 import { parseSRT } from './srtParser';
 import type { ReviewCard } from './review';
 
@@ -19,6 +20,8 @@ export interface LangSource { id: string; lang?: DictLang; subtitleText?: string
 const guessed = new Map<string, DictLang | null>();
 export const videoLang = (r: LangSource): DeckLang => {
   if (r.lang) return r.lang;
+  const picLang = langFromPictureId(r.id);
+  if (picLang) return picLang;
   const key = `${r.id}|${r.subtitleText?.length ?? 0}`;
   if (!guessed.has(key)) guessed.set(key, r.subtitleText ? detectLang(parseSRT(r.subtitleText).map(s => s.text)) : null);
   return guessed.get(key) ?? 'other';
@@ -29,7 +32,12 @@ export const videoLang = (r: LangSource): DeckLang => {
 export const cardLangs = (cards: ReviewCard[], records: LangSource[]): Map<string, DeckLang> => {
   const byVideo = new Map<string, DeckLang>(records.map(r => [r.id, videoLang(r)]));
   const orphanTexts = new Map<string, string[]>();
-  for (const c of cards) if (c.videoId && !byVideo.has(c.videoId)) orphanTexts.set(c.videoId, [...(orphanTexts.get(c.videoId) ?? []), c.text]);
+  for (const c of cards) {
+    if (!c.videoId || byVideo.has(c.videoId)) continue;
+    const picLang = langFromPictureId(c.videoId);
+    if (picLang) { byVideo.set(c.videoId, picLang); continue; }
+    orphanTexts.set(c.videoId, [...(orphanTexts.get(c.videoId) ?? []), c.text]);
+  }
   for (const [id, texts] of orphanTexts) byVideo.set(id, detectLang(texts) ?? 'other');
   return new Map(cards.map(c => [c.id, byVideo.get(c.videoId) ?? detectLang([c.text]) ?? 'other']));
 };

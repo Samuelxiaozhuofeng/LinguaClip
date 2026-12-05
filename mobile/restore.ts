@@ -9,6 +9,7 @@
 import { getAllVideosFromDB, replaceAllVideos } from '../utils/fileSystemAccess';
 import { readAll, replaceAll } from '../utils/review';
 import { PENDING_KEY } from '../utils/backup';
+import { isPictureId } from '../utils/picture/ids';
 import { t } from '../utils/i18n';
 import { BackupProblem, checkMobile, fromDesktopBackup, makeBackup, parseBackup, planLocal, readPending, type MobileBackup, type Pending } from './backup';
 import { isAndroidNative } from './platform/androidBridge';
@@ -21,6 +22,16 @@ const RESULT_KEY = 'linguaclip_phone_restore_result';
 const INTENT_KEY = 'linguaclip_phone_restore_intent';
 const AUDIO_DB = 'linguaclip_audio';
 const AUDIO_STORES = ['audio', 'cache', 'pre'] as const;
+// Desktop-only AI picture & TTS provider keys must never land on mobile via backup restore (docs/picture.md red line 10).
+const MOBILE_SKIP_KEYS = new Set(['linguaclip_picture_ai', 'linguaclip_tts_config']);
+const isPictureVideo = (v: Record<string, unknown>): boolean =>
+  v.mediaKind === 'image' || (typeof v.id === 'string' && isPictureId(v.id));
+export const filterMobileVideos = (videos: Record<string, unknown>[]): Record<string, unknown>[] =>
+  videos.filter(v => !isPictureVideo(v));
+export const filterMobileLocalPlan = (plan: { set: [string, string][]; remove: string[] }) => ({
+  set: plan.set.filter(([k]) => !MOBILE_SKIP_KEYS.has(k)),
+  remove: plan.remove.filter(k => !MOBILE_SKIP_KEYS.has(k)),
+});
 const locked = <T>(fn: () => Promise<T>): Promise<T> => (navigator.locks ? navigator.locks.request(LOCK, fn) : fn());
 const never = () => new Promise<never>(() => {});
 const reloading = () => { location.reload(); return never(); };
@@ -189,7 +200,8 @@ export async function pickAndReadAndroidBackup(): Promise<PickedBackup | null> {
   }
   const cross = (picked.manifest as { platform?: string } | null)?.platform !== 'android';
   try {
-    const backup = fromDesktopBackup(picked.manifest, picked.data, picked.appVersion, { crossPlatform: cross });
+    const rawBackup = fromDesktopBackup(picked.manifest, picked.data, picked.appVersion, { crossPlatform: cross });
+    const backup: MobileBackup = { ...rawBackup, videos: filterMobileVideos(rawBackup.videos) };
     return { backup, zip: picked.stagedZip, cross };
   } catch (e) {
     await cleanupAndroidStagedZip().catch(console.error);
@@ -230,13 +242,14 @@ async function run(p: Pending): Promise<void> {
   if (p.use === 'staged' && p.zip) {
     await unpackAndroidZip(p.zip);
   }
-  await replaceAllVideos(b.videos);
+  const videos = filterMobileVideos(b.videos);
+  await replaceAllVideos(videos);
   await replaceAll(b.review.cards.map(c => (Array.isArray(c.reasons) ? c : { ...c, reasons: [] })), b.review.meta);
-  const plan = planLocal(
+  const plan = filterMobileLocalPlan(planLocal(
     allLocal(),
     b.local,
     p.cross ? { crossPlatform: true, target: 'android' } : p.zip ? { includeKeys: true } : undefined,
-  );
+  ));
   for (const [k, v] of plan.set) localStorage.setItem(k, v);
   for (const k of plan.remove) localStorage.removeItem(k);
   await replaceAllCache(b.cache);
@@ -246,7 +259,7 @@ async function run(p: Pending): Promise<void> {
   try {
     sessionStorage.setItem(RESULT_KEY, JSON.stringify({
       kind,
-      videos: b.videos.length,
+      videos: videos.length,
       cards: b.review.cards.length,
     } satisfies RestoreResult));
   } catch { /* sessionStorage unavailable */ }

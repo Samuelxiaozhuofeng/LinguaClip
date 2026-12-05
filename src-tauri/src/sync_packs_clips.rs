@@ -4,10 +4,13 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::clips::safe_name;
+use crate::picture::valid_picture_name;
 use crate::sync_webdav::{
   build_client, download_to_file_limited, put_bytes_atomic, validate_rel_path, Endpoint, WebDavConfig,
 };
@@ -196,4 +199,26 @@ pub(crate) async fn download_clip_pack_in(
   })
   .await
   .map_err(io_err)?
+}
+
+pub(crate) fn read_merge_pack_picture_at(path: &Path, image_name: &str, max_bytes: u64) -> Result<Option<String>, String> {
+  if !valid_picture_name(image_name) {
+    return Err(format!("sync:invalid_path:pictures/{image_name}"));
+  }
+  let mut z = ZipArchive::new(File::open(path).map_err(io_err)?).map_err(|e| format!("sync:corrupt:bad_zip:{e}"))?;
+  if z.len() > MAX_ZIP_ENTRIES {
+    return Err("sync:corrupt:too_many_entries".into());
+  }
+  let mut entry = match z.by_name(&format!("pictures/{image_name}")) {
+    Ok(e) => e,
+    Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+    Err(e) => return Err(format!("sync:corrupt:{e}")),
+  };
+  if !entry.is_file() { return Ok(None); }
+  if entry.size() > max_bytes { return Err("sync:corrupt:too_large".into()); }
+  let mut buf = Vec::new();
+  (&mut entry).take(max_bytes + 1).read_to_end(&mut buf).map_err(|e| format!("sync:corrupt:{e}"))?;
+  if buf.is_empty() { return Ok(None); }
+  if buf.len() as u64 > max_bytes { return Err("sync:corrupt:too_large".into()); }
+  Ok(Some(B64.encode(&buf)))
 }

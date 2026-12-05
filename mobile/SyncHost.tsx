@@ -120,6 +120,9 @@ export function formatSyncError(err: unknown, tr: typeof tFn): string {
   if (msg.startsWith('sync:corrupt:')) {
     return tr('sync.packBad', { why: msg.slice('sync:corrupt:'.length).trim() || 'corrupt' });
   }
+  if (msg.startsWith('sync:picture_apply_failed:')) {
+    return tr('pictureSync.packApplyFailed', { why: msg.slice('sync:picture_apply_failed:'.length).trim() || 'error' });
+  }
   return tr('sync.errGeneric', { why: msg.replace(/^sync:/, '').slice(0, 140) });
 }
 

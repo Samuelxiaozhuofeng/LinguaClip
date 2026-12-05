@@ -33,7 +33,7 @@ type AnkiPatch = {
 
 // Desktop Settings shell (docs/settings.md): left directory + single right page, bilingual search,
 // cross-page jumps with fold expansion & brief highlight, and controlled AI/Anki state.
-const Settings: React.FC<{ initialPage?: SettingsPageId }> = ({ initialPage }) => {
+const Settings: React.FC<{ initialPage?: SettingsPageId; initialFolds?: string[] }> = ({ initialPage, initialFolds }) => {
   const t = useT();
   const [deckName, setDeckName] = useState('');
   const [modelName, setModelName] = useState('');
@@ -46,7 +46,9 @@ const Settings: React.FC<{ initialPage?: SettingsPageId }> = ({ initialPage }) =
   const [clipsVer, setClipsVer] = useState(0);
 
   const [activePage, setActivePage] = useState<SettingsPageId>(initialPage ?? 'general');
-  const [openFolds, setOpenFolds] = useState<Record<string, boolean>>({});
+  const [openFolds, setOpenFolds] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries((initialFolds ?? []).map(id => [id, true])),
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -179,7 +181,8 @@ const Settings: React.FC<{ initialPage?: SettingsPageId }> = ({ initialPage }) =
     windows: IS_WINDOWS,
     localTranscribe: getTranscribeConfig().mode === 'local',
     customAi: providerOf(aiCfg) === 'custom',
-  }) : []), [searching, searchQuery, aiCfg]);
+    aiReady,
+  }) : []), [searching, searchQuery, aiCfg, aiReady]);
 
   const ankiSummary =
     ankiConnection.status === 'success'
@@ -261,6 +264,9 @@ const Settings: React.FC<{ initialPage?: SettingsPageId }> = ({ initialPage }) =
             onAdvancedOpenChange={v => setFoldOpen('ai-adv', v)}
             importOpen={!!openFolds['ai-import']}
             onImportOpenChange={v => setFoldOpen('ai-import', v)}
+            pictureOpen={!!openFolds['ai-picture']}
+            onPictureOpenChange={v => setFoldOpen('ai-picture', v)}
+            onSaved={flashSaved}
             highlightId={highlightId}
           />
         ) : activePage === 'import' ? (

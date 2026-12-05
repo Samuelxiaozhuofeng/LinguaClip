@@ -313,4 +313,40 @@ assert.deepEqual(B.clipFiles([card(), card({ clip: { kind: 'audio', file: 'b.m4a
   assert.equal(check(b), null, 'backup containing speaking_* meta rows passes checkBackup');
 }
 
+// --- restore effective pictureToPhone preview and final override (#1) ---
+{
+  const syncOn = JSON.stringify({ enabled: true, preset: 'jianguoyun', url: 'https://dav.jianguoyun.com/dav/', username: 'u', password: 'p', rootDir: 'LinguaClip', syncClips: true, wifiOnlyClips: false });
+  const syncOffPic = JSON.stringify({ enabled: true, preset: 'jianguoyun', url: 'https://dav.jianguoyun.com/dav/', username: 'u', password: 'p', rootDir: 'LinguaClip', syncClips: true, wifiOnlyClips: false, pictureToPhone: false });
+  const syncDisabled = JSON.stringify({ enabled: false, preset: 'jianguoyun', url: 'https://dav.jianguoyun.com/dav/', username: 'u', password: 'p', rootDir: 'LinguaClip', syncClips: true, wifiOnlyClips: false });
+
+  // Fresh desktop (no local sync_auth) restoring a backup with sync enabled -> effective sync WILL upload pictures!
+  assert.equal(typeof B.effectiveSyncConfigAfterRestore, 'function', 'effectiveSyncConfigAfterRestore helper exists');
+  const effFresh = B.effectiveSyncConfigAfterRestore({}, { linguaclip_sync_auth: syncOn });
+  assert.equal(effFresh.enabled, true, 'fresh machine inherits backup sync enabled');
+  assert.notEqual(effFresh.pictureToPhone, false, 'fresh machine inherits default pictureToPhone=true');
+
+  // If user chooses "don't send to phone", planLocalStorage applies pictureToPhone:false onto the restored sync_auth
+  // without losing backup credentials.
+  const planFreshOff = B.planLocalStorage({}, { linguaclip_sync_auth: syncOn }, { disablePictureToPhone: true });
+  const freshAuth = JSON.parse(Object.fromEntries(planFreshOff.set).linguaclip_sync_auth);
+  assert.equal(freshAuth.enabled, true, 'backup sync stays enabled');
+  assert.equal(freshAuth.username, 'u', 'backup sync credentials preserved');
+  assert.equal(freshAuth.pictureToPhone, false, 'user choice pictureToPhone:false persists onto restored sync_auth');
+
+  // Machine that already has sync enabled locally (backup omits or also enables sync) -> disablePictureToPhone still sets false.
+  const effExisting = B.effectiveSyncConfigAfterRestore({ linguaclip_sync_auth: syncOn }, {});
+  assert.equal(effExisting.enabled && effExisting.pictureToPhone !== false, true);
+  const planExistingOff = B.planLocalStorage({ linguaclip_sync_auth: syncOn }, {}, { disablePictureToPhone: true });
+  const existingAuth = JSON.parse(Object.fromEntries(planExistingOff.set).linguaclip_sync_auth);
+  assert.equal(existingAuth.pictureToPhone, false, 'user choice overrides existing local sync_auth');
+
+  // Machine with local sync disabled keeps local disabled even when backup has sync enabled -> no picture prompt needed.
+  const effLocalOff = B.effectiveSyncConfigAfterRestore({ linguaclip_sync_auth: syncDisabled }, { linguaclip_sync_auth: syncOn });
+  assert.equal(effLocalOff.enabled, false, 'local disabled sync_auth is not overwritten by backup');
+
+  // Fresh machine restoring backup that already has pictureToPhone:false -> no picture prompt needed.
+  const effBackupPicOff = B.effectiveSyncConfigAfterRestore({}, { linguaclip_sync_auth: syncOffPic });
+  assert.equal(effBackupPicOff.pictureToPhone, false);
+}
+
 console.log('test-backup: all passed');

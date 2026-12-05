@@ -116,7 +116,8 @@ await build({
             BookMarked = Icon, BookOpen = Icon, ChevronDown = Icon, Film = Icon, Headphones = Icon,
             Plus = Icon, Crop = Icon, Keyboard = Icon, Mic = Icon, Star = Icon, Sparkles = Icon, Youtube = Icon, Square = Icon, Check = Icon, Search = Icon,
             SlidersHorizontal = Icon, Trash2 = Icon, ArrowUpRight = Icon, Filter = Icon, MoreHorizontal = Icon,
-            Upload = Icon, Send = Icon, Eye = Icon, EyeOff = Icon, ChevronLeft = Icon, ChevronRight = Icon;
+            Upload = Icon, Send = Icon, Eye = Icon, EyeOff = Icon, ChevronLeft = Icon, ChevronRight = Icon,
+            Image = Icon, ImageOff = Icon, CheckCircle2 = Icon, Pencil = Icon, RefreshCw = Icon, Settings = Icon, VolumeX = Icon;
         `,
       }));
       b.onResolve({ filter: /^\.\.\/utils\/speakOutput$/ }, a =>

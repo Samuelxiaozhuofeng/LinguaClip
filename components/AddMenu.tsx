@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookMarked, BookOpen, ChevronDown, Film, Headphones, Plus, Sparkles, Youtube } from 'lucide-react';
+import { BookMarked, BookOpen, ChevronDown, Film, Headphones, Image as ImageIcon, Plus, Sparkles, Youtube } from 'lucide-react';
 import { epubSupported } from '../utils/desktop';
 import { useT } from '../utils/i18n';
 import { requestAddArticle } from '../utils/importArticle';
 import { requestImportEpub } from '../utils/importEpub';
-import { getStoryStudio } from '../utils/storage';
+import { getPictureWords, getStoryStudio } from '../utils/storage';
 import { openYouTube, useYouTubeEntry } from '../utils/youtube';
 import { dialog } from './Dialog';
 import StoryStudioModal from './StoryStudioModal';
@@ -16,10 +16,12 @@ const AddMenu: React.FC<{
   onAddPodcast?: () => void;
   onAddArticle?: () => void;
   onAddEpub?: () => void;
-}> = ({ onAddLocal, onAddPodcast, onAddArticle, onAddEpub }) => {
+  onAddPicture?: () => void;
+}> = ({ onAddLocal, onAddPodcast, onAddArticle, onAddEpub, onAddPicture }) => {
   const t = useT();
   const ytOn = useYouTubeEntry();
   const storyOn = getStoryStudio();
+  const pictureOn = getPictureWords();
   const [open, setOpen] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -99,6 +101,20 @@ const AddMenu: React.FC<{
               <span className="min-w-0 flex flex-col">
                 <span className="text-sm text-ink leading-snug">{t('home.addEpubMenu')}</span>
                 <span className="text-xs text-mute leading-snug">{t('home.addEpubSub')}</span>
+              </span>
+            </button>
+          )}
+          {pictureOn && onAddPicture && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={run(onAddPicture)}
+              className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left hover:bg-shade transition-colors"
+            >
+              <ImageIcon size={16} className="shrink-0 text-mute" />
+              <span className="min-w-0 flex flex-col">
+                <span className="text-sm text-ink leading-snug">{t('picture.menuLabel')}</span>
+                <span className="text-xs text-mute leading-snug">{t('picture.menuSub')}</span>
               </span>
             </button>
           )}

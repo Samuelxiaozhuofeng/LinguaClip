@@ -1,5 +1,5 @@
 import { parseSRT } from './srtParser';
-import { MAX_WORDS, MIN_PIECE, Word, enforceCeiling, mostlyCjk, ruleStarts, stamp } from './resegment';
+import { MAX_WORDS, MIN_PIECE, Word, abbrev, enforceCeiling, mostlyCjk, ruleStarts, stamp } from './resegment';
 
 // Subtitles the user brings (their own .srt, a track inside the video) often hold a
 // 30-word line. On a new import, every line over MAX_WORDS is cut the way transcripts
@@ -9,12 +9,7 @@ import { MAX_WORDS, MIN_PIECE, Word, enforceCeiling, mostlyCjk, ruleStarts, stam
 
 type Line = { start: number; end: number; text: string };
 
-// "Mr." "Dr." "Yes." "U.S.": a full stop here is no sure sentence end, so no cut after it.
-// Judged without what wraps the word: quotes, brackets, a leading ellipsis ("Mr. / (U.S.) / …Dr.).
-const ABBREV = /^(?:[A-Z][a-z]{0,2}|(?:[A-Za-z]\.)+[A-Za-z])\.$/;
-const WRAP_HEAD = /^(?:["'“”‘’「」『』«»‹›(\[{¿¡]|…|\.{2,})+/u;
-const WRAP_TAIL = /["'“”‘’「」『』«»‹›)\]}]+$/u;
-const abbrev = (w: string) => ABBREV.test(w.replace(WRAP_HEAD, '').replace(WRAP_TAIL, ''));
+// "Mr." "Dr." "Yes." "U.S.": no cut after them (abbrev, in resegment.ts).
 const letters = (w: string) => Math.max(1, w.replace(/[^\p{L}\p{N}]/gu, '').length);
 
 // Writing systems told apart; Chinese characters, kana and Hangul count as one (Japanese mixes them).

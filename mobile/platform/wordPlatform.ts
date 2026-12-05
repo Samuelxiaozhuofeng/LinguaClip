@@ -53,7 +53,17 @@ export async function lookupOnlineWord(word: string, lang: DictLang | null, ja: 
   }
 }
 
-export async function speakWordAux(_word: string, _lang: DictLang | null): Promise<boolean> {
+export type WordVoiceAudio = { bytes: ArrayBuffer; ext: string };
+
+export async function fetchWordVoice(_word: string, _lang: DictLang | null, _waitMs?: number): Promise<WordVoiceAudio | null> {
+  return null;
+}
+
+export async function speakWordAux(
+  _word: string,
+  _lang: DictLang | null,
+  _opts?: { ignoreClipMode?: boolean },
+): Promise<boolean> {
   return false;
 }
 

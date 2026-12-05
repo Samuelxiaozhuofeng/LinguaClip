@@ -3,6 +3,7 @@
  * alignment (±1.5s), video header merge, and cross-platform `videoPath` isolation.
  */
 import { DEVICE_ONLY, LICENSE_KEY, PENDING_KEY, SECRET_KEYS, remapPath } from './backup';
+import { isPictureId } from './picture/ids';
 import { lineCardId, wordCardId, type ReviewCard } from './review';
 import { parseSRT } from './srtParser';
 import { compareStamp, epNormKey, episodeUuid } from './syncClock';
@@ -284,6 +285,8 @@ export function remapSnapshot(
   const resolveId = (id: string) => redirects[id] ?? id;
   const videos = new Map<string, SyncVideoHeader>();
   for (const rawV of s.videos) {
+    // Picture records never enter sync snapshots; ignore any arriving from older peers (docs/picture.md red line 4).
+    if (rawV.mediaKind === 'image' || isPictureId(rawV.id)) continue;
     const vid = resolveId(rawV.id);
     const v: SyncVideoHeader = vid === rawV.id ? rawV : { ...rawV, id: vid };
     const prev = videos.get(vid);
@@ -311,6 +314,8 @@ export function remapSnapshot(
 
   const vTombs: Record<string, VideoTombstone> = {};
   for (const [vid, tomb] of Object.entries(s.tombstones.videos ?? {})) {
+    // Ignore img-* video tombstones from older peers deleting unopenable picture entries.
+    if (isPictureId(vid)) continue;
     const id = resolveId(vid);
     const prev = vTombs[id];
     if (!prev || tomb.at > prev.at) vTombs[id] = { at: tomb.at, ...(tomb.keepCards ? { keepCards: true } : {}) };

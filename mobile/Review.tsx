@@ -22,6 +22,9 @@ import { useT } from '../utils/i18n';
 import { countLine, usePracticeClock } from '../utils/today';
 import { loadWords } from '../utils/wordTimes';
 import { CAN_SPEAK_WORD, speakWordAux, stopWordAux } from './platform/wordPlatform';
+import { isPictureId } from '../utils/picture/ids';
+import { PictureFace } from './picture/PictureFace';
+import { speakPictureText, stopPictureVoice, usePictureVoiceAvailable } from './picture/voice';
 import { holdCardClips, refillClipsAfterRestore, warmClipsRuntime } from './review/nativeRuntime';
 import { removeCardFromQueue, roundSummaryCounts, shouldDeferCard } from './review/cardFilter';
 import { useReviewBatch } from './review/useReviewBatch';
@@ -94,13 +97,14 @@ export const Review: React.FC<{
       f => { if (live) setFound(f); },
       () => { if (live) setFound({ id: card.id, src: null, offset: 0, trans: null }); },
     );
-    return () => { live = false; stopWordAux(); };
+    return () => { live = false; stopWordAux(); stopPictureVoice(); };
   }, [card]);
 
   const here = found?.id === card?.id ? found : null;
   const src = here?.src && here.src !== clip.bad ? here.src : null;
   const missing = !!here && !src;
   const isWord = card?.deck === 'word';
+  const isPicCard = !!card && isPictureId(card.videoId);
 
   const playCard = () => {
     if (!card || !src || !here) return;
@@ -124,6 +128,7 @@ export const Review: React.FC<{
     if (l && l !== 'other') return l;
     return detectLang([card.text, card.word ?? '']);
   }, [card, langs]);
+  const picVoiceAvail = usePictureVoiceAvailable(isPicCard ? cardDictLang : null);
   usePracticeClock('review', cardDictLang);
 
   const countLineOnce = (cardId: string) => {
@@ -139,6 +144,10 @@ export const Review: React.FC<{
     const id = card.id;
     const stale = () => shownCard.current !== id; // the learner moved on while the sound was fetched
     try {
+      if (isPicCard) {
+        await speakPictureText(card.word, cardDictLang);
+        return;
+      }
       const ok = await speakWordAux(card.word, cardDictLang);
       if (ok || stale()) return;
       if (!src || !here) return;
@@ -155,7 +164,7 @@ export const Review: React.FC<{
     }
   };
 
-  const canSpeakWord = !!card?.word && (CAN_SPEAK_WORD || !!src);
+  const canSpeakWord = !!card?.word && (isPicCard ? picVoiceAvail : (CAN_SPEAK_WORD || !!src));
   const silentFace = !isWord && missing && suggest === undefined;
   const listenOnlyFace = !isWord && !missing && listenOnly && suggest === undefined;
   const grading = !!card && !!here && (isWord || silentFace || listenOnlyFace ? turned : suggest !== undefined);
@@ -176,6 +185,7 @@ export const Review: React.FC<{
     window.clearTimeout(unmountTimer.current);
     return () => {
       stopWordAux();
+      stopPictureVoice();
       unmountTimer.current = window.setTimeout(() => leaving.current());
     };
   }, []);
@@ -184,6 +194,7 @@ export const Review: React.FC<{
   const resetRound = () => {
     clip.stop();
     stopWordAux();
+    stopPictureVoice();
     writes.current = [];
     repeats.current.forEach(id => countedLines.current.add(id));
     repeats.current.clear();
@@ -201,6 +212,7 @@ export const Review: React.FC<{
   const advance = () => {
     clip.stop();
     stopWordAux();
+    stopPictureVoice();
     setSuggest(undefined);
     setWrong(0);
     setTurned(false);
@@ -403,8 +415,18 @@ export const Review: React.FC<{
                 )}
               </div>
             )}
-            {missing && isWord && <p className="text-[13px] text-mute">{t('m.reviewNoAudio')}</p>}
-            {isWord ? (
+            {missing && isWord && !isPicCard && <p className="text-[13px] text-mute">{t('m.reviewNoAudio')}</p>}
+            {isWord && isPicCard ? (
+              <PictureFace
+                card={card}
+                front={front}
+                turned={turned}
+                onTurn={() => { setTurned(true); if (picVoiceAvail && card.word) void speakPictureText(card.word, cardDictLang); }}
+                onReplay={null}
+                onSpeakWord={canSpeakWord ? () => { void speakWord(); } : null}
+                speaking={speaking}
+              />
+            ) : isWord ? (
               <WordFace
                 card={card}
                 front={front}

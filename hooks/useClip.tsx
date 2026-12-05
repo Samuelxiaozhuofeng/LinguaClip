@@ -20,12 +20,17 @@ export const useClip = () => {
   const raf = useRef(0);
   const stopAt = useRef<{ end: number; then?: () => void } | null>(null);
   const voice = useRef<HTMLAudioElement | null>(null); // a read-aloud word (utils/wordVoice.ts)
+  const sysActive = useRef(false); // system speechSynthesis fallback started by this player
   const asked = useRef(0); // bumped by every stop: a read-aloud still on its way is then dropped
   const alive = useRef(true);
 
   const stop = () => {
     asked.current++;
     voice.current?.pause();
+    if (sysActive.current && typeof speechSynthesis !== 'undefined') {
+      sysActive.current = false;
+      speechSynthesis.cancel();
+    }
     cancelAnimationFrame(raf.current);
     stopAt.current = null;
     pending.current = null;
@@ -72,11 +77,22 @@ export const useClip = () => {
     }
     fallback();
   };
+  const speakText = (text: string, lang?: string | null) => {
+    const clean = text.trim();
+    if (!clean || typeof speechSynthesis === 'undefined') return;
+    stop();
+    const u = new SpeechSynthesisUtterance(clean);
+    if (lang) u.lang = lang;
+    sysActive.current = true;
+    u.onend = () => { sysActive.current = false; };
+    u.onerror = () => { sysActive.current = false; };
+    speechSynthesis.speak(u);
+  };
   useEffect(() => { alive.current = true; return () => { alive.current = false; stop(); }; }, []);
 
   const onLoadedMetadata = () => { const go = pending.current; pending.current = null; go?.(); };
   const video = (className: string) => (
     <video ref={ref} crossOrigin="anonymous" src={src ? videoSrcFromPath(src) : undefined} onLoadedMetadata={onLoadedMetadata} className={className} />
   );
-  return { play, playVoice, stop, video, ref };
+  return { play, playVoice, speakText, stop, video, ref };
 };

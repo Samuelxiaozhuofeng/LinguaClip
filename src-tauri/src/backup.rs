@@ -3,6 +3,7 @@
 // the own dir under `files/`. Automatic and before-restore backups live in
 // <own dir>/backups. The frontend (utils/backupData.ts, utils/restore.ts) decides
 // what goes in and which old ones to drop; here we only read, write and copy files.
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::cache::{valid_id, valid_kind};
 use crate::clips::safe_name;
 use crate::paths::own_dir;
+use crate::picture::valid_picture_name;
+
+// Android never stores desktop picture originals under <ownDir>/images/ (docs/picture.md red line 9).
+const ALLOW_IMAGES: bool = !cfg!(target_os = "android");
 
 const STAGED: &str = "restore-staged.zip";
 const MANIFEST_MAX: u64 = 1 << 20;
@@ -33,19 +38,57 @@ fn backups_dir(own: &Path) -> PathBuf {
 
 // The one whitelist, for packing and unpacking alike: a `files/…` entry name →
 // where the file lives, relative to the own dir. Anything else is None.
-fn target(entry: &str) -> Option<PathBuf> {
+// `allow_images`: true on desktop (packs/unpacks `files/images/<32hex>.jpg`), false on Android.
+fn target(entry: &str, allow_images: bool) -> Option<PathBuf> {
   let rest = entry.strip_prefix("files/")?;
   if let Some(name) = rest.strip_prefix("clips/") {
     return safe_name(name).ok().map(|n| Path::new("clips").join(n));
+  }
+  if let Some(name) = rest.strip_prefix("images/") {
+    return (allow_images && valid_picture_name(name)).then(|| Path::new("images").join(name));
   }
   let (id, kind) = rest.strip_suffix(".json")?.split_once('.')?;
   (valid_id(id) && valid_kind(kind)).then(|| PathBuf::from(rest))
 }
 
-// Caches beside the videos and the card clips, the ones the whitelist lets through and
-// no bigger than `max` (bigger ones are left out). An unreadable folder that exists fails
-// the backup (unreadable ≠ empty).
-fn pack_list(own: &Path, max: u64) -> Result<Vec<(String, PathBuf)>, String> {
+fn is_picture_record_val(v: &serde_json::Value) -> bool {
+  if v.get("mediaKind").and_then(|m| m.as_str()) == Some("image") {
+    return true;
+  }
+  v.get("id")
+    .and_then(|id| id.as_str())
+    .and_then(|s| s.strip_prefix("img-"))
+    .and_then(|rest| rest.split_once('-'))
+    .map(|(lang, tail)| lang.len() >= 2 && lang.bytes().all(|b| b.is_ascii_lowercase()) && !tail.is_empty())
+    .unwrap_or(false)
+}
+
+// Fallback extraction of referenced image filenames from backup `data.json` when caller omits `images`.
+fn referenced_images_from_data(data: &str) -> Vec<String> {
+  let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+    return vec![];
+  };
+  let Some(videos) = val.get("videos").and_then(|v| v.as_array()) else {
+    return vec![];
+  };
+  let mut set = BTreeSet::new();
+  for v in videos {
+    if !is_picture_record_val(v) {
+      continue;
+    }
+    if let Some(name) = v.get("picture").and_then(|p| p.get("image")).and_then(|i| i.as_str()) {
+      if valid_picture_name(name) {
+        set.insert(name.to_string());
+      }
+    }
+  }
+  set.into_iter().collect()
+}
+
+// Caches beside the videos, the card clips, and ONLY the explicitly referenced picture images
+// (never scanning `images/`, so photos from deleted scenes never leak into a later backup),
+// filtered by whitelist and `max` bytes. An unreadable folder that exists fails the backup.
+fn pack_list(own: &Path, max: u64, images: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
   let mut out = vec![];
   for (prefix, dir) in [("files/", own.to_path_buf()), ("files/clips/", own.join("clips"))] {
     let rd = match fs::read_dir(&dir) {
@@ -67,9 +110,26 @@ fn pack_list(own: &Path, max: u64) -> Result<Vec<(String, PathBuf)>, String> {
         continue;
       }
       let entry = format!("{prefix}{name}");
-      if target(&entry).is_some() {
+      if target(&entry, false).is_some() {
         out.push((entry, e.path()));
       }
+    }
+  }
+  let mut seen_imgs = BTreeSet::new();
+  for name in images {
+    if !valid_picture_name(name) || !seen_imgs.insert(name.as_str()) {
+      continue;
+    }
+    let entry = format!("files/images/{name}");
+    let Some(rel) = target(&entry, true) else { continue };
+    let path = own.join(rel);
+    let meta = match fs::metadata(&path) {
+      Ok(m) => m,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(e) => return Err(e.to_string()),
+    };
+    if meta.is_file() && meta.len() <= max {
+      out.push((entry, path));
     }
   }
   out.sort();
@@ -119,7 +179,15 @@ fn name_for(kind: &str) -> Result<String, String> {
   }
 }
 
-fn write_in(own: &Path, dest: Option<String>, kind: &str, manifest: &str, data: &str, files: bool) -> Result<PathBuf, String> {
+fn write_in(
+  own: &Path,
+  dest: Option<String>,
+  kind: &str,
+  manifest: &str,
+  data: &str,
+  files: bool,
+  images: Option<&[String]>,
+) -> Result<PathBuf, String> {
   let dest = match dest {
     Some(d) => {
       let p = PathBuf::from(d);
@@ -134,7 +202,19 @@ fn write_in(own: &Path, dest: Option<String>, kind: &str, manifest: &str, data: 
       dir.join(name_for(kind)?)
     }
   };
-  let list = if files { pack_list(own, LIMITS.entry)? } else { vec![] };
+  let list = if files {
+    let ref_images = if ALLOW_IMAGES {
+      match images {
+        Some(list) => list.to_vec(),
+        None => referenced_images_from_data(data),
+      }
+    } else {
+      vec![]
+    };
+    pack_list(own, LIMITS.entry, &ref_images)?
+  } else {
+    vec![]
+  };
   // Never write what backup_read / backup_unpack would refuse.
   let total: u64 = list.iter().filter_map(|(_, p)| fs::metadata(p).ok()).map(|m| m.len()).sum();
   if manifest.len() as u64 > MANIFEST_MAX || data.len() as u64 > DATA_MAX || total > LIMITS.total || list.len() + 2 > LIMITS.count {
@@ -245,11 +325,11 @@ fn read_in(own: &Path, path: &str) -> Result<Contents, String> {
 // Only whitelisted entries, each to the path we build (never the zip's own path);
 // same name overwritten, nothing else in the own dir touched.
 fn unpack_in(own: &Path, path: &str) -> Result<u32, String> {
-  unpack_limited(own, path, &LIMITS)
+  unpack_limited(own, path, &LIMITS, ALLOW_IMAGES)
 }
 
 // Over any limit = the whole unpack fails (files already written stay: same names, whole files).
-fn unpack_limited(own: &Path, path: &str, lim: &Limits) -> Result<u32, String> {
+fn unpack_limited(own: &Path, path: &str, lim: &Limits, allow_images: bool) -> Result<u32, String> {
   let mut z = open(&inside(own, Path::new(path))?)?;
   if z.len() > lim.count {
     return Err("tooBig:entries".into());
@@ -261,7 +341,7 @@ fn unpack_limited(own: &Path, path: &str, lim: &Limits) -> Result<u32, String> {
     if !e.is_file() {
       continue;
     }
-    let Some(rel) = target(e.name()) else { continue };
+    let Some(rel) = target(e.name(), allow_images) else { continue };
     let dest = own.join(rel);
     let dir = dest.parent().ok_or("invalid path")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -331,8 +411,19 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce(&Path) -> Result<T, String> 
 }
 
 #[tauri::command]
-pub async fn backup_write(dest: Option<String>, kind: String, manifest: String, data: String, files: bool) -> Result<String, String> {
-  blocking(move |own| write_in(own, dest, &kind, &manifest, &data, files).map(|p| p.to_string_lossy().into_owned())).await
+pub async fn backup_write(
+  dest: Option<String>,
+  kind: String,
+  manifest: String,
+  data: String,
+  files: bool,
+  images: Option<Vec<String>>,
+) -> Result<String, String> {
+  blocking(move |own| {
+    write_in(own, dest, &kind, &manifest, &data, files, images.as_deref())
+      .map(|p| p.to_string_lossy().into_owned())
+  })
+  .await
 }
 
 #[tauri::command]

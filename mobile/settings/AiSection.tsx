@@ -11,6 +11,9 @@ import type { AIConfig } from '../../types';
 import { btnSmall, sheet } from '../ui';
 import { Chips } from './Chips';
 import { field, keyField } from './TranscribeSection';
+import { syncWebdavSupported } from '../platform/desktop';
+import { PairSheet } from './PairSheet';
+import { triggerMobileSyncNow } from '../SyncHost';
 
 const DEEPSEEK_KEYS_URL = 'https://platform.deepseek.com/api_keys';
 const noAuto = { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false } as const;
@@ -33,6 +36,10 @@ export const AiSection: React.FC = () => {
   const provider = providerOf(cfg);
   // Bumped on every provider switch: a model list that comes back for the old one is dropped.
   const gen = useRef(0);
+  const [pairOpen, setPairOpen] = useState(false);
+  const [pairNote, setPairNote] = useState('');
+  // After a desktop code was filled in (PairSheet), show what is now saved.
+  const reload = () => { gen.current += 1; setFetching(false); setCfg(getAIConfig()); setModels(getCachedModels()); setFetchMsg(null); setManual(false); };
 
   // Every edit is saved at once (trimmed); the field keeps what was typed.
   const patch = (p: Partial<AIConfig>) => {
@@ -98,6 +105,17 @@ export const AiSection: React.FC = () => {
     <section className="flex flex-col gap-2" data-testid="settings-ai">
       <p className="text-[13px] text-mute">{t('m.aiTitle')}</p>
       <p className="text-[13px] text-mute px-1">{t('m.aiHelp')}</p>
+      {syncWebdavSupported() && (
+        <>
+          <button type="button" data-testid="ai-pair-btn" onClick={() => { setPairNote(''); setPairOpen(true); }}
+            className={`${sheet} px-4 py-3 flex flex-col items-start gap-0.5 text-left`}>
+            <span className="text-[15px] text-accent">{t('pair.fromDesktop')}</span>
+            <span className="text-[13px] text-mute">{t('pair.fromDesktopHint')}</span>
+          </button>
+          {pairNote && <p role="status" className="text-[13px] text-accent px-1 whitespace-pre-line">{pairNote}</p>}
+          <PairSheet open={pairOpen} startScanning onClose={() => { setPairOpen(false); reload(); }} onApplied={(msg, connected) => { setPairNote(msg); if (connected) void triggerMobileSyncNow().catch(() => {}); }} />
+        </>
+      )}
 
       <p className="text-[13px] text-mute pt-2">{t('m.aiProvider')}</p>
       <Chips label={t('m.aiProvider')} value={provider} onChange={pickProvider} options={[

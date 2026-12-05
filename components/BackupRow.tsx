@@ -9,7 +9,7 @@ import { getAutoState, listBackups, noteLastAuto, saveBackup, subscribeAuto } fr
 import { getAllCards } from '../utils/review';
 import { cardHasAudio } from '../utils/mediaKind';
 import { getAllVideoRecords } from '../utils/videoStorage';
-import { cancelBackup, describe, openBackup, startRestore } from '../utils/restore';
+import { cancelBackup, describe, openBackup, startRestore, type Candidate } from '../utils/restore';
 import { getPracticeConfig } from '../utils/storage';
 
 // "today 09:12", else the date and time.
@@ -27,14 +27,20 @@ const BackupRow: React.FC = () => {
   const auto = useSyncExternalStore(subscribeAuto, getAutoState);
   const [busy, setBusy] = useState(false);
   const [list, setList] = useState<Listed[] | null>(null); // the restore window, open when set
+  const [picConfirm, setPicConfirm] = useState<{ c: Candidate; turnedOff: boolean } | null>(null);
 
   useEffect(() => { listBackups().then(l => noteLastAuto(lastAuto(l))).catch(console.error); }, []);
   useEffect(() => {
-    if (!list) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setList(null); } };
+    if (!list && !picConfirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (picConfirm && !busy) { setPicConfirm(null); void cancelBackup(); }
+      else if (list) setList(null);
+    };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [list]);
+  }, [list, picConfirm, busy]);
 
   const work = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -71,6 +77,14 @@ const BackupRow: React.FC = () => {
     setList((await listBackups().catch(e => { console.error(e); return []; })).filter(countsOk));
   });
 
+  const proceedRestore = async (c: Candidate, disablePictureToPhone = false) => {
+    try { await startRestore(c, disablePictureToPhone ? { disablePictureToPhone: true } : undefined); } catch (e) {
+      console.error(e);
+      await cancelBackup();
+      await dialog.alert(t('restore.cantTitle'), describe(e));
+    }
+  };
+
   const restoreFrom = (path: string | null) => work(async () => {
     setList(null);
     if (!path) return;
@@ -80,15 +94,15 @@ const BackupRow: React.FC = () => {
       await dialog.alert(t('restore.cantTitle'), describe(e));
       return;
     }
+    if (c.willSyncPictures) {
+      setPicConfirm({ c, turnedOff: false });
+      return;
+    }
     const ok = await dialog.confirm(t('restore.confirmTitle'), t('restore.confirmBody', {
       date: when(c.manifest.createdAt, lang), videos: c.manifest.videos, cards: c.manifest.cards, nowVideos: c.now.videos, nowCards: c.now.cards,
     }), { ok: t('restore.confirmOk'), danger: true });
     if (!ok) { await cancelBackup(); return; }
-    try { await startRestore(c); } catch (e) {
-      console.error(e);
-      await cancelBackup();
-      await dialog.alert(t('restore.cantTitle'), describe(e));
-    }
+    await proceedRestore(c);
   });
 
   const folder = IS_WINDOWS ? (lang === 'zh' ? '视频' : 'Videos') : (lang === 'zh' ? '影片' : 'Movies');
@@ -131,6 +145,67 @@ const BackupRow: React.FC = () => {
             </div>
             <div className="px-6 pt-4 pb-6 flex justify-end">
               <Btn onClick={() => { void pickBackupFile().then(restoreFrom, console.error); }}>{t('restore.pickFile')}</Btn>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {picConfirm && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4 fade-in"
+          onClick={() => { if (!busy) { setPicConfirm(null); void cancelBackup(); } }}
+        >
+          <Card
+            data-testid="restore-picture-confirm-dialog"
+            className="w-full max-w-md shadow-lift text-left"
+            role="dialog" aria-modal="true" aria-label={t('restore.confirmTitle')}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-6 pt-6 pb-2">
+              <h3 className="text-xl font-semibold leading-tight text-ink">{t('restore.confirmTitle')}</h3>
+            </div>
+            <div className="px-6 pb-5 space-y-3 text-sm text-mute leading-relaxed">
+              <p className="whitespace-pre-line">
+                {t('restore.confirmBody', {
+                  date: when(picConfirm.c.manifest.createdAt, lang),
+                  videos: picConfirm.c.manifest.videos,
+                  cards: picConfirm.c.manifest.cards,
+                  nowVideos: picConfirm.c.now.videos,
+                  nowCards: picConfirm.c.now.cards,
+                })}
+              </p>
+              <div className="rounded-xl bg-shade px-3.5 py-2.5 text-xs text-mute flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {picConfirm.turnedOff
+                    ? t('pictureSync.restoreTurnedOff')
+                    : t('pictureSync.restoreNote', { n: picConfirm.c.pictureCount })}
+                </span>
+                {!picConfirm.turnedOff && (
+                  <button
+                    type="button"
+                    className="text-ink underline underline-offset-4 hover:text-accent shrink-0"
+                    onClick={() => {
+                      setPicConfirm(prev => (prev ? { ...prev, turnedOff: true } : null));
+                    }}
+                  >
+                    {t('pictureSync.restoreTurnOff')}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="px-6 pt-2 pb-6 flex justify-end gap-3">
+              <Btn disabled={busy} onClick={() => { setPicConfirm(null); void cancelBackup(); }}>{t('dialog.cancel')}</Btn>
+              <Btn
+                tone="ink"
+                disabled={busy}
+                onClick={() => {
+                  const { c: target, turnedOff } = picConfirm;
+                  setPicConfirm(null);
+                  void work(() => proceedRestore(target, turnedOff));
+                }}
+              >
+                {t('restore.confirmOk')}
+              </Btn>
             </div>
           </Card>
         </div>

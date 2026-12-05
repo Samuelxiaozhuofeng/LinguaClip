@@ -13,6 +13,7 @@ import { getAutoAddReview } from '../utils/autoAddReview';
 import type { WordFront } from '../types';
 import ConvertToolRow from './ConvertToolRow';
 import SettingsFold from './SettingsFold';
+import SettingsTts from './SettingsTts';
 import { highlightCls, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
 
 // Two visual preview cards for the word card front.
@@ -153,6 +154,7 @@ const SettingsCards: React.FC<{
         <div className="divide-y divide-line">
           <WordFrontPicker onSaved={onSaved} highlighted={highlightId === 's-word-front'} />
           <WordVoicePicker onSaved={onSaved} highlighted={highlightId === 's-word-voice'} />
+          <SettingsTts onSaved={onSaved} highlighted={highlightId === 's-tts-mode'} />
           <SettingSwitchRow
             id="s-auto-add-review"
             label={t('settingsGeneral.autoAddReviewLabel')}

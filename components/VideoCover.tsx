@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Film, Headphones } from 'lucide-react';
-import { videoSrcFromPath } from '../utils/desktop';
+import { BookOpen, Film, Headphones, Image as ImageIcon } from 'lucide-react';
+import { pictureFile, videoSrcFromPath } from '../utils/desktop';
 
 // A shelf card's cover: one frame grabbed from the video itself, nothing saved
 // to disk. Frames are grabbed one video at a time and kept for this session.
@@ -62,20 +62,33 @@ function coverOf(path: string): Promise<string | null> {
   return hit;
 }
 
-const VideoCover: React.FC<{ path?: string; audio?: boolean; article?: boolean; image?: string; className?: string; children?: React.ReactNode }> = ({ path, audio, article, image, className = 'aspect-video rounded-xl', children }) => {
+const VideoCover: React.FC<{ path?: string; audio?: boolean; article?: boolean; picture?: string; isPicture?: boolean; image?: string; className?: string; children?: React.ReactNode }> = ({ path, audio, article, picture, isPicture, image, className = 'aspect-video rounded-xl', children }) => {
   const [src, setSrc] = useState<string | null>(null);
+  const [picSrc, setPicSrc] = useState<string | null>(null);
   const [art, setArt] = useState(true); // the podcast picture loaded (or is still loading)
-  const noFrame = !!audio || !!article;
+  const noFrame = !!audio || !!article || !!isPicture;
   useEffect(() => {
     let live = true;
     setSrc(null);
     if (path && !noFrame) coverOf(path).then(url => { if (live) setSrc(url); });
     return () => { live = false; };
   }, [path, noFrame]);
+  useEffect(() => {
+    let live = true;
+    setPicSrc(null);
+    if (isPicture && picture) {
+      pictureFile(picture).then(p => { if (live) setPicSrc(p ? videoSrcFromPath(p) : null); }).catch(() => { if (live) setPicSrc(null); });
+    }
+    return () => { live = false; };
+  }, [isPicture, picture]);
   useEffect(() => setArt(true), [image]);
   return (
     <div className={`relative overflow-hidden ${noFrame ? 'bg-shade' : 'bg-line'} flex items-center justify-center ${className}`}>
-      {article
+      {isPicture
+        ? picSrc
+          ? <img src={picSrc} alt="" onError={() => setPicSrc(null)} className="absolute inset-0 w-full h-full object-cover" />
+          : <ImageIcon size={22} className="text-mute" />
+        : article
         ? <BookOpen size={24} className="text-mute" />
         : audio
           ? image && art

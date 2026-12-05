@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PracticeMode, type VideoRecord } from '../types';
 import { clipOf, useClip } from '../hooks/useClip';
 import { Rating, type Grade } from 'ts-fsrs';
-import { Deck, ReviewCard, recordOutcome, repointVideo, getAllCards, dueQueue, gradeOf, previewDue, schedule, setMastered, removeCard, restoreCard, type Removed } from '../utils/review';
+import { Deck, ReviewCard, recordOutcome, repointVideo, getAllCards, dueQueue, gradeOf, previewDue, schedule, setMastered, removeCard, restoreCard, keepOrphans, wordCardId, type Removed } from '../utils/review';
 import { saveWordGuarded } from '../utils/storyStudio';
 import { cardHasAudio } from '../utils/mediaKind';
 import { patchVideoRecord } from '../utils/videoStorage';
@@ -31,6 +31,10 @@ import { setPeek } from '../utils/subtitleMask';
 import { registerSyncBusyScope } from './SyncHost';
 import { useReviewKeys } from '../hooks/useReviewKeys';
 import { ReviewDone, ReviewFooter, ReviewHeader, ReviewMissing, ReviewProgress, ReviewUndoToast, SilentLineFace } from './ReviewStates';
+import { ReviewPictureFront, ReviewPictureStage, useReviewPicture } from './ReviewPicture';
+import { isSameLookupWord, keepPictureLookupWord } from '../hooks/useWordMarks';
+import { PICTURE_EXAMPLE_SLOT } from '../utils/picture/cards';
+import { isPictureId } from '../utils/picture/ids';
 
 type Held = Removed & { release: () => void };
 
@@ -84,6 +88,7 @@ const ReviewSession: React.FC<{
   const source = card && found?.id === card.id ? found.source : undefined; // undefined = still looking
   const path = source && source.path;
   const isWord = card?.deck === 'word';
+  const isPic = !!card && isPictureId(card.videoId);
   // Japanese cards split as on the practice page: the dictionary plus each video's AI check.
   // A card keeps the split it opened with. A Japanese queue shows no boxes until
   // the dictionary and every video's saved splits are read, all at once, so no
@@ -126,24 +131,40 @@ const ReviewSession: React.FC<{
       if (!live) return;
       const rec = (r as VideoRecord | null) ?? null;
       setCardRec({ id: card.id, rec });
-      const lines = rec ? [...parseSRT(rec.subtitleText)].sort((a, b) => a.startTime - b.startTime) : [];
-      setAround(aroundOf(lines, lines.findIndex(l => Math.abs(l.startTime - card.start) < 0.01)));
+      const lines = rec && !isPictureId(card.videoId) ? [...parseSRT(rec.subtitleText)].sort((a, b) => a.startTime - b.startTime) : [];
+      setAround(lines.length ? aroundOf(lines, lines.findIndex(l => Math.abs(l.startTime - card.start) < 0.01)) : '');
     }).catch(() => { if (live) setCardRec({ id: card.id, rec: null }); });
     return () => { live = false; };
   }, [card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const recReady = !!card && cardRec?.id === card.id;
   const expectAudio = recReady ? cardHasAudio(card!, cardRec.rec) : undefined;
   const silent = expectAudio === false;
+  const reviewPic = useReviewPicture(card, cardRec?.id === card?.id ? cardRec.rec : null);
   const { def, lookup, explain, closeDef } = useLookup(dictLang, card?.text ?? '', around);
   useEffect(closeDef, [card]); // eslint-disable-line react-hooks/exhaustive-deps
   const keepWord = (word: string, definition: string, example: string, ai: string) => {
     if (!card) return;
+    if (isPictureId(card.videoId) && card.start >= 0 && (!card.word || isSameLookupWord(word, card.word))) {
+      return keepPictureLookupWord({
+        videoId: card.videoId, videoName: card.videoName, slot: card.start,
+        slotWord: card.word,
+        word, definition, example, ai, sentence: card.text, lang: dictLang,
+      }).catch(e => { console.error(e); return 'saved' as const; });
+    }
     const videoPath = relinked.current.get(card.videoId) ?? card.videoPath;
+    const isPicOther = isPictureId(card.videoId);
+    const refStart = isPicOther ? PICTURE_EXAMPLE_SLOT : card.start;
+    const refEnd = isPicOther ? PICTURE_EXAMPLE_SLOT : card.end;
     return saveWordGuarded({
-      ref: { videoId: card.videoId, videoName: card.videoName, videoPath, text: card.text, start: card.start, end: card.end },
+      ref: { videoId: card.videoId, videoName: card.videoName, videoPath, text: card.text, start: refStart, end: refEnd },
       word, definition, example, ai,
       generated: cardRec?.rec?.generated,
       lang: dictLang,
+    }).then(res => {
+      if (res === 'saved' && isPicOther) {
+        keepOrphans([wordCardId(card.videoId, refStart, word)]);
+      }
+      return res;
     }).catch(e => { console.error(e); return 'saved' as const; });
   };
 
@@ -165,7 +186,7 @@ const ReviewSession: React.FC<{
   };
 
   const playCard = (then?: () => void, fromRatio?: number, toRatio?: number) => {
-    if (!card || !source) return;
+    if (!card || !source || isPic) return;
     clearLoop();
     if (!then && !isWord) {
       if (fromRatio === undefined) plays.current = 0; // a manual replay counts afresh
@@ -185,27 +206,28 @@ const ReviewSession: React.FC<{
     if (on && loopable.current && clip.ref.current?.paused) playCard();
   };
 
-  const timedWords = useTimedWords(card?.videoId, card?.start ?? 0, card?.end ?? 0);
+  const timedWords = useTimedWords(card && !isPic ? card.videoId : undefined, card?.start ?? 0, card?.end ?? 0);
   // A word card's word alone (docs/word-audio.md): where it is, worked out per card.
   const [spot, setSpot] = useState<{ id: string; at: WordSpot | null } | null>(null);
   useEffect(() => {
-    if (!card?.word || !isWord) return;
+    if (!card?.word || !isWord || isPic) return;
     let live = true;
     loadWords(card.videoId).then(w => { if (live) setSpot({ id: card.id, at: locateWord({ text: card.text, startTime: card.start, endTime: card.end }, card.word!, w) }); });
     return () => { live = false; };
-  }, [card, isWord]);
+  }, [card, isWord, isPic]);
   const wordAt = spot && card && spot.id === card.id ? spot.at : null;
   const now = useRef({ id: '', source, wordAt }); // the fallback plays where the word is by then, not at the click
   now.current = { id: card?.id ?? '', source, wordAt };
   const playWord = () => {
     if (!card?.word) return;
-    const tts = getWordVoice() === 'tts';
+    const tts = isPic || getWordVoice() === 'tts';
     if (!tts && !(source && wordAt)) return;
     clearLoop();
     const id = card.id;
-    clip.playVoice(tts ? wordVoiceUrl(card.word, card.videoId, 2000) : Promise.resolve(null), () => {
+    clip.playVoice(tts ? wordVoiceUrl(card.word, card.videoId) : Promise.resolve(null), () => {
       const n = now.current;
       if (n.id === id && n.source && n.wordAt) clip.play(n.source, n.wordAt.from, n.wordAt.to);
+      else if (tts && n.id === id) clip.speakText(card.word!, dictLang);
     });
   };
 
@@ -360,11 +382,17 @@ const ReviewSession: React.FC<{
 
   return (
     <div ref={rootRef} onKeyDown={e => e.stopPropagation()} className={`fixed inset-0 z-50 ${silent ? 'bg-page' : 'bg-black'} flex flex-col fade-in`}>
-      {/* Same room as practice for audio/video cards; silent cards drop the black video box. */}
+      {/* Same room as practice for audio/video cards; silent cards drop the black video box, picture cards show their highlighted scene. */}
       {silent ? (
-        <div className="relative h-16 shrink-0">
-          <ReviewHeader done={done} canRemove={canRemove} current={idx + 1} total={queue.length} onQuit={quit} onRemove={remove} />
-        </div>
+        !done && reviewPic ? (
+          <ReviewPictureStage pic={reviewPic} turned={turned}>
+            <ReviewHeader done={done} canRemove={canRemove} current={idx + 1} total={queue.length} onQuit={quit} onRemove={remove} />
+          </ReviewPictureStage>
+        ) : (
+          <div className="relative h-16 shrink-0">
+            <ReviewHeader done={done} canRemove={canRemove} current={idx + 1} total={queue.length} onQuit={quit} onRemove={remove} />
+          </div>
+        )
       ) : (
         <div className="relative min-h-0 flex items-center justify-center" style={{ flex: isWord && turned ? '45 1 0' : '60 1 0' }}>
           {clip.video(`block w-full h-full object-contain ${hidden ? 'invisible' : ''}`)}
@@ -376,7 +404,7 @@ const ReviewSession: React.FC<{
         </div>
       )}
 
-      <section className={`relative ${silent ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={silent ? undefined : { flex: isWord && turned ? '55 1 0' : '40 1 0' }}>
+      <section className={`relative ${silent && !(!done && reviewPic) ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={silent && !(!done && reviewPic) ? undefined : { flex: isWord && turned ? '55 1 0' : '40 1 0' }}>
         {!done && <ReviewProgress idx={idx} total={queue.length} videoName={card?.videoName} />}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-6 lg:px-24 py-5 flex flex-col">
@@ -391,15 +419,19 @@ const ReviewSession: React.FC<{
               <ReviewMissing videoName={card!.videoName} onRelink={() => { relink().catch(console.error); }} onSkip={skip} />
             ) : ready && card ? (
               isWord ? (
-                <WordFace
-                  key={`${round}-${idx}`}
-                  card={card}
-                  front={front}
-                  turned={turned}
-                  onLookup={lookup}
-                  onReplay={source ? () => playCard() : null}
-                  onPlayWord={(source && wordAt) || getWordVoice() === 'tts' ? playWord : undefined}
-                />
+                !turned && reviewPic ? (
+                  <ReviewPictureFront key={`${round}-${idx}`} />
+                ) : (
+                  <WordFace
+                    key={`${round}-${idx}`}
+                    card={card}
+                    front={front}
+                    turned={turned}
+                    onLookup={lookup}
+                    onReplay={source ? () => playCard() : null}
+                    onPlayWord={(source && wordAt) || isPic || getWordVoice() === 'tts' ? playWord : undefined}
+                  />
+                )
               ) : silent ? (
                 <SilentLineFace key={`${round}-${idx}`} card={card} turned={turned} onLookup={lookup} />
               ) : (
@@ -436,7 +468,7 @@ const ReviewSession: React.FC<{
       </section>
       {undo && <ReviewUndoToast key={undo.n} deleted={!!undo.gone} onUndo={unmaster} />}
       {defOpen && <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={keepWord}
-        at={card ? { videoId: card.videoId, start: card.start } : null}
+        at={card ? { videoId: card.videoId, start: card.start, ...(isPic && card.word ? { slotWord: card.word } : {}) } : null}
         say={card && source ? { videoId: card.videoId, text: card.text, start: card.start, end: card.end, source } : null} />}
     </div>
   );

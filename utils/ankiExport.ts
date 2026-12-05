@@ -7,6 +7,7 @@ import { getAllVideosFromDB } from './fileSystemAccess';
 import { clipKey, findSource, lineFault } from './clips';
 import { cutClip } from './desktop';
 import { cardHasAudio } from './mediaKind';
+import { isPictureId } from './picture/ids';
 import { formatTimeCode, getAudioPaddingConfig, getWordVoice } from './storage';
 import { wordVoiceB64 } from './wordVoice';
 import { getAllCards, getCard, markAnkiSent, type ReviewCard } from './review';
@@ -123,6 +124,12 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
 
   const media = async (c: ReviewCard): Promise<Media> => {
     if (!wantAudio && !wantShot) return { silent: false };
+    if (isPictureId(c.videoId)) {
+      // Picture cards have no video/sentence clip or screenshot; always try dict -> TTS regardless of getWordVoice().
+      if (!wantAudio) return { silent: false };
+      const said = c.deck === 'word' && c.word ? await wordVoiceB64(c.word, c.videoId) : undefined;
+      return { word: said?.b64, wordExt: said?.ext, silent: !said?.b64 };
+    }
     const src = cardHasAudio(c, recById.get(c.videoId)) ? await findSource(c).catch(() => null) : null;
     if (!src) return { silent: wantAudio };
     const [from, to] = cutSpan(c, src.offset, pad);
@@ -138,10 +145,10 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
     const image = wantShot && shot ? await readB64(shot).catch(() => undefined) : undefined;
     // A word card's own word first (docs/word-audio.md): only where its word times are exact.
     const said = wantAudio && c.deck === 'word' && c.word && getWordVoice() === 'tts' ? await wordVoiceB64(c.word, c.videoId) : undefined;
-    const word = said ?? (wantAudio && c.deck === 'word' && c.word
+    const word = said?.b64 ?? (wantAudio && c.deck === 'word' && c.word
       ? await wordClipB64(src, { text: c.text, startTime: c.start, endTime: c.end }, c.word, await loadWords(c.videoId), `anki_${batch}_${clipKey(c)}_w${nameHash(c.word)}`)
       : undefined);
-    return { audio, ext: 'm4a', image, word, wordExt: said ? 'mp3' : undefined, silent: wantAudio && !audio };
+    return { audio, ext: 'm4a', image, word, wordExt: said?.ext, silent: wantAudio && !audio };
   };
 
   const send = async (c: ReviewCard, m: Media) => {
@@ -149,7 +156,7 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
     await addNote(config.url, deckFor(c), {
       sentence: c.text,
       videoName: c.videoName || 'Unknown',
-      timestamp: c.start >= 0 ? formatTimeCode(c.start) : '',
+      timestamp: !isPictureId(c.videoId) && c.start >= 0 ? formatTimeCode(c.start) : '',
       screenshotBase64: m.image,
       audioBase64: m.audio,
       audioExt: m.ext,

@@ -11,7 +11,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::*;
-use crate::sync_packs::{read_merge_pack_at, write_merge_pack_in, write_merge_pack_with_vocab_in, MergePackContents};
+use crate::sync_packs::{
+  read_merge_pack_at, read_merge_pack_picture_at, write_merge_pack_full_in, write_merge_pack_in,
+  write_merge_pack_with_vocab_in, MergePackContents,
+};
 
 const SHA_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -176,8 +179,9 @@ fn vocab_rel_path_and_mkcol_urls_support_vocab() {
   let ep = Endpoint::from_config(&cfg("https://dav.example.com/dav/")).unwrap();
   let urls = ep.mkcol_urls();
   assert!(urls.iter().any(|u| u.ends_with("/LinguaClipSync/vocab/")), "mkcol_urls must include vocab/, got: {urls:?}");
-  assert_eq!(SYNC_SUBDIRS.len(), 6);
+  assert_eq!(SYNC_SUBDIRS.len(), 7);
   assert!(SYNC_SUBDIRS.contains(&"vocab"));
+  assert!(SYNC_SUBDIRS.contains(&"pictures"));
 }
 
 #[tokio::test]
@@ -317,4 +321,134 @@ fn read_merge_pack_rejects_tampered_vocab_sha256_and_oversized_bomb() {
   assert_eq!(read_merge_pack_at(&bomb_path).unwrap_err(), "sync:corrupt:too_large");
 
   let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn merge_pack_pictures_zip_roundtrip_and_invalid_entries_skipped() {
+  use base64::engine::general_purpose::STANDARD as B64;
+  use base64::Engine as _;
+
+  let own = temp_dir("mp-pics");
+  fs::create_dir_all(own.join("images")).unwrap();
+  let pic_name = "0123456789abcdef0123456789abcdef.jpg".to_string();
+  let jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg-data".to_vec();
+  fs::write(own.join("images").join(&pic_name), &jpg_bytes).unwrap();
+
+  let snap = r#"{"v":1,"videos":[],"cards":[]}"#;
+  let dev_id = "550e8400-e29b-41d4-a716-446655440000".to_string();
+  let manifest_json = format!(r#"{{"v":1,"at":1000,"scenes":[{{"id":"img-en-1","name":"Kitchen","lang":"en","level":"daily","image":"{pic_name}","rev":1,"items":[]}}]}}"#);
+
+  let out = write_merge_pack_full_in(
+    &own,
+    None,
+    snap,
+    &[],
+    &[],
+    None,
+    Some(&(dev_id.clone(), manifest_json.clone())),
+    Some(&[pic_name.clone(), pic_name.clone()]),
+  )
+  .unwrap();
+
+  let read = read_merge_pack_at(&PathBuf::from(&out)).unwrap();
+  assert_eq!(read.picture_manifests, vec![(dev_id.clone(), manifest_json)]);
+  assert_eq!(read.picture_image_names, vec![pic_name.clone()]);
+  assert_eq!(
+    read_merge_pack_picture_at(&PathBuf::from(&out), &pic_name).unwrap(),
+    Some(B64.encode(&jpg_bytes))
+  );
+
+  // Invalid picture filename rejected at write time without leaving .tmp
+  let bad_dest = own.join("tmp/bad-pic.zip");
+  assert!(
+    write_merge_pack_full_in(
+      &own,
+      Some(bad_dest.to_string_lossy().into()),
+      snap,
+      &[],
+      &[],
+      None,
+      None,
+      Some(&["../evil.jpg".into()]),
+    )
+    .is_err()
+  );
+  assert!(!bad_dest.with_file_name("bad-pic.zip.tmp").exists());
+
+  // Unrecognized entries under pictures/ are safely ignored on read
+  let extra_zip = own.join("tmp/extra.zip");
+  let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+  {
+    let mut z = ZipWriter::new(File::create(&extra_zip).unwrap());
+    z.start_file("sync.json", stored).unwrap();
+    z.write_all(snap.as_bytes()).unwrap();
+    z.start_file("pictures/not-a-valid-image.png", stored).unwrap();
+    z.write_all(b"ignored").unwrap();
+    z.start_file("pictures/../escape.jpg", stored).unwrap();
+    z.write_all(b"ignored").unwrap();
+    z.start_file("pictures/sub/nested.json", stored).unwrap();
+    z.write_all(b"{}").unwrap();
+    z.finish().unwrap();
+  }
+  let read_extra = read_merge_pack_at(&extra_zip).unwrap();
+  assert!(read_extra.picture_manifests.is_empty());
+  assert!(read_extra.picture_image_names.is_empty());
+
+  let _ = fs::remove_dir_all(&own);
+}
+
+#[test]
+fn read_merge_pack_preview_does_not_read_picture_bytes() {
+  use base64::engine::general_purpose::STANDARD as B64;
+  use base64::Engine as _;
+
+  let own = temp_dir("mp-lazy-pic");
+  let zip_path = own.join("tmp/lazy.zip");
+  let snap = r#"{"v":1,"videos":[],"cards":[]}"#;
+  let dev_id = "550e8400-e29b-41d4-a716-446655440000";
+  let good_pic = "0123456789abcdef0123456789abcdef.jpg";
+  let corrupt_pic = "fedcba9876543210fedcba9876543210.jpg";
+  let missing_pic = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg";
+  let good_bytes = b"\xff\xd8\xff\xe0good-jpeg-bytes".to_vec();
+  let marker = b"CORRUPT_PIC_PAYLOAD_BYTES_123456";
+  let manifest_json = format!(
+    r#"{{"v":1,"at":1000,"scenes":[{{"id":"img-en-1","name":"A","lang":"en","level":"daily","image":"{good_pic}","rev":1,"items":[]}},{{"id":"img-en-2","name":"B","lang":"en","level":"daily","image":"{corrupt_pic}","rev":1,"items":[]}}]}}"#
+  );
+  let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+  {
+    let mut z = ZipWriter::new(File::create(&zip_path).unwrap());
+    z.start_file("sync.json", stored).unwrap();
+    z.write_all(snap.as_bytes()).unwrap();
+    z.start_file(format!("pictures/{dev_id}.json"), stored).unwrap();
+    z.write_all(manifest_json.as_bytes()).unwrap();
+    z.start_file(format!("pictures/{good_pic}"), stored).unwrap();
+    z.write_all(&good_bytes).unwrap();
+    z.start_file(format!("pictures/{corrupt_pic}"), stored).unwrap();
+    z.write_all(marker).unwrap();
+    z.finish().unwrap();
+  }
+  // Corrupt the stored payload bytes in-place so reading the entry triggers a CRC-32 checksum error.
+  let mut raw = fs::read(&zip_path).unwrap();
+  let pos = raw.windows(marker.len()).position(|w| w == marker).expect("marker in zip");
+  raw[pos] ^= 0xff;
+  fs::write(&zip_path, &raw).unwrap();
+
+  // Preview MUST succeed and list BOTH picture names without reading/decompressing picture bytes.
+  let preview = read_merge_pack_at(&zip_path).unwrap();
+  assert_eq!(preview.picture_manifests.len(), 1);
+  assert_eq!(preview.picture_image_names, vec![good_pic.to_string(), corrupt_pic.to_string()]);
+
+  // On-demand single-image read loads only the requested picture.
+  assert_eq!(
+    read_merge_pack_picture_at(&zip_path, good_pic).unwrap(),
+    Some(B64.encode(&good_bytes))
+  );
+  assert!(
+    read_merge_pack_picture_at(&zip_path, corrupt_pic).is_err(),
+    "reading the corrupted picture entry must fail CRC check"
+  );
+  assert_eq!(read_merge_pack_picture_at(&zip_path, missing_pic).unwrap(), None);
+  assert!(read_merge_pack_picture_at(&zip_path, "../escape.jpg").is_err());
+
+  let _ = fs::remove_dir_all(&own);
 }

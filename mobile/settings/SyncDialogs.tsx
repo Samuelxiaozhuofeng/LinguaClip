@@ -1,9 +1,9 @@
 // Bottom-sheet dialogs for Settings → Cross-Device Sync:
-// desktop pairing-code paste, WebDAV configuration, safety merge confirmation,
+// WebDAV configuration, safety merge confirmation (the pairing-code sheet is PairSheet.tsx),
 // and offline sync-pack preview. Zero @tauri-apps/* imports (PWA-safe).
 import React, { useEffect, useRef, useState } from 'react';
 import { useLang, useT } from '../../utils/i18n';
-import { JIANGUOYUN_URL, decodePairCode, isSafeWebDavUrl, type WebDavConfig } from '../../utils/syncConfig';
+import { JIANGUOYUN_URL, isSafeWebDavUrl, type WebDavConfig } from '../../utils/syncConfig';
 import { disableSync, testAndEnableSync, type OfflineMergePreview } from '../../utils/syncEngine';
 import type { SafetyAlert } from '../../utils/syncTypes';
 import { pushBackClose } from '../backClose';
@@ -26,7 +26,7 @@ function useGuardedBackClose(open: boolean, busy: boolean, onClose: () => void):
   }, [open]);
 }
 
-const SheetShell: React.FC<{
+export const SheetShell: React.FC<{
   open: boolean; busy: boolean; label: string; testId: string; onClose: () => void; children: React.ReactNode;
 }> = ({ open, busy, label, testId, onClose, children }) => {
   useGuardedBackClose(open, busy, onClose);
@@ -51,7 +51,7 @@ const StatCard: React.FC<{ label: string; value: string; accent?: boolean }> = (
   </div>
 );
 
-const SheetActions: React.FC<{
+export const SheetActions: React.FC<{
   busy: boolean; confirmDisabled?: boolean; cancelLabel: string; confirmLabel: string; onCancel: () => void; onConfirm: () => void;
 }> = ({ busy, confirmDisabled, cancelLabel, confirmLabel, onCancel, onConfirm }) => (
   <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -59,68 +59,6 @@ const SheetActions: React.FC<{
     <button type="button" disabled={busy || confirmDisabled} onClick={onConfirm} className={btnPrimary}>{confirmLabel}</button>
   </div>
 );
-
-export const PastePairSheet: React.FC<{
-  open: boolean; onClose: () => void; onApplied: (msg: string) => void;
-}> = ({ open, onClose, onApplied }) => {
-  const t = useT();
-  const lang = useLang();
-  const [raw, setRaw] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-
-  useEffect(() => { if (open) { setRaw(''); setErr(''); setBusy(false); } }, [open]);
-  const parsed = raw.trim() ? decodePairCode(raw) : null;
-  const invalid = raw.trim().length > 0 && !parsed;
-
-  const readClipboard = async () => {
-    setErr('');
-    try { const text = await navigator.clipboard?.readText?.(); if (text) setRaw(text.trim()); }
-    catch { /* user can paste manually */ }
-  };
-
-  const apply = async () => {
-    if (!parsed || busy) return;
-    setBusy(true); setErr('');
-    try {
-      const res = await testAndEnableSync({ ...parsed, wifiOnlyAudio: parsed.wifiOnlyAudio ?? true, enabled: true });
-      const msg = res.existingDevices > 0 ? t('sync.connectedWithPeers', { n: res.existingDevices }) : t('sync.connected');
-      onApplied(msg);
-      onClose();
-    } catch (e) { setErr(formatSyncError(e, t)); }
-    finally { setBusy(false); }
-  };
-
-  return (
-    <SheetShell open={open} busy={busy} label={t('sync.pairPasteTitle')} testId="sync-paste-sheet" onClose={onClose}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[18px] font-semibold text-ink">{t('sync.pairPasteTitle')}</h2>
-        {typeof navigator !== 'undefined' && !!navigator.clipboard?.readText && (
-          <button type="button" disabled={busy} onClick={() => void readClipboard()} className={btnSoft}>
-            {lang === 'zh' ? '从剪贴板读取' : 'Read clipboard'}
-          </button>
-        )}
-      </div>
-      <textarea
-        rows={3} value={raw} disabled={busy} placeholder={t('sync.pairPastePlaceholder')}
-        autoCapitalize="off" autoCorrect="off" spellCheck={false}
-        onChange={e => { setRaw(e.target.value); setErr(''); }}
-        className="rounded-xl border border-line px-3.5 py-2.5 text-[14px] font-mono bg-page outline-none focus:border-ink resize-none"
-      />
-      {invalid && <p role="alert" className="text-[13px] text-accent">{t('sync.pairPasteBad')}</p>}
-      {parsed && (
-        <div className="rounded-xl bg-shade px-3.5 py-3 text-[13px] text-ink whitespace-pre-line break-all leading-relaxed">
-          {t('sync.pairPreview', { url: parsed.url, user: parsed.username, dir: parsed.rootDir || 'LinguaClip' })}
-        </div>
-      )}
-      {err && <p role="alert" className="text-[13px] text-accent leading-relaxed">{err}</p>}
-      <SheetActions
-        busy={busy} confirmDisabled={!parsed} cancelLabel={t('sync.cancel')}
-        confirmLabel={busy ? t('sync.testing') : t('sync.pairApply')} onCancel={onClose} onConfirm={() => void apply()}
-      />
-    </SheetShell>
-  );
-};
 
 export const ConfigSyncSheet: React.FC<{
   open: boolean; initial: WebDavConfig; onClose: () => void; onSaved: (msg: string) => void; onDisabled: () => void;
@@ -285,6 +223,7 @@ export const PackPreviewSheet: React.FC<{
               addV: preview.summary.addedVideos, updV: preview.summary.updatedVideos,
               addC: preview.summary.addedCards, updC: preview.summary.updatedCards,
             })}
+            {preview.pictureCount ? `\n${t('pictureSync.packPicturesCount', { n: preview.pictureCount })}` : ''}
           </p>
           {preview.safetyAlert?.massDeletion && (
             <p role="alert" className="text-[13px] text-accent leading-relaxed">

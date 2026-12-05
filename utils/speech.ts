@@ -1,21 +1,12 @@
 import { synthesizeSpeech } from './desktop';
+import { EDGE_VOICES } from './tts/common';
+import { synthesizeTts } from './tts/route';
 
-// Clean read-aloud for "break it down": Edge's neural voices first, the Mac's
-// own speech synthesis when that fails. One clip plays at a time.
+// Clean read-aloud for "break it down" & speak output: routed through utils/tts/route.ts
+// (Edge by default, or user's own TTS key on desktop) unless a specific Edge voiceOverride
+// is passed (e.g. StoryStudioModal dual-host preview). Falls back to system speechSynthesis.
 
-export const VOICES: Record<string, string> = {
-  en: 'en-US-JennyNeural',
-  es: 'es-ES-ElviraNeural',
-  fr: 'fr-FR-DeniseNeural',
-  de: 'de-DE-KatjaNeural',
-  it: 'it-IT-ElsaNeural',
-  pt: 'pt-BR-FranciscaNeural',
-  ja: 'ja-JP-NanamiNeural',
-  ko: 'ko-KR-SunHiNeural',
-  zh: 'zh-CN-XiaoxiaoNeural',
-  no: 'nb-NO-PernilleNeural',
-  nb: 'nb-NO-PernilleNeural',
-};
+export const VOICES: Record<string, string> = EDGE_VOICES;
 
 // Second distinct Edge neural voice per language for dual-host AI dialogues (A/B).
 export const VOICES_B: Record<string, string> = {
@@ -40,9 +31,13 @@ export function voicePairFor(lang: string): [string, string] {
 export type Clip = { text: string; lang: string; url: string | null };
 
 export async function loadClip(text: string, lang: string, voiceOverride?: string): Promise<Clip> {
-  const voice = voiceOverride || VOICES[lang];
-  const bytes = voice ? await synthesizeSpeech(text, voice) : null;
-  const url = bytes ? URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' })) : null;
+  if (voiceOverride) {
+    const bytes = await synthesizeSpeech(text, voiceOverride);
+    const url = bytes ? URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' })) : null;
+    return { text, lang, url };
+  }
+  const res = await synthesizeTts(text, lang);
+  const url = res.audio ? URL.createObjectURL(new Blob([res.audio.bytes], { type: res.audio.mime })) : null;
   return { text, lang, url };
 }
 

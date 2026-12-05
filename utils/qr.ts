@@ -1,6 +1,6 @@
 /**
  * Minimal pure-TS QR Code generator (ISO/IEC 18004, Byte mode, ECC Level L,
- * Versions 1–12, up to 367 UTF-8 bytes) for local desktop-to-phone sync pairing.
+ * Versions 1–40, up to 2953 UTF-8 bytes) for local desktop-to-phone sync pairing.
  * Zero dependencies, ES2020-compatible.
  */
 
@@ -9,12 +9,28 @@ const VER_L: [number, number, number, number, number, number][] = [
   [26, 7, 1, 19, 0, 0], [44, 10, 1, 34, 0, 0], [70, 15, 1, 55, 0, 0], [100, 20, 1, 80, 0, 0],
   [134, 26, 1, 108, 0, 0], [172, 18, 2, 68, 0, 0], [196, 20, 2, 78, 0, 0], [242, 24, 2, 97, 0, 0],
   [292, 30, 2, 116, 0, 0], [346, 18, 2, 68, 2, 69], [404, 20, 4, 81, 0, 0], [466, 24, 2, 92, 2, 93],
+  [532, 26, 4, 107, 0, 0], [581, 30, 3, 115, 1, 116], [655, 22, 5, 87, 1, 88], [733, 24, 5, 98, 1, 99],
+  [815, 28, 1, 107, 5, 108], [901, 30, 5, 120, 1, 121], [991, 28, 3, 113, 4, 114], [1085, 28, 3, 107, 5, 108],
+  [1156, 28, 4, 116, 4, 117], [1258, 28, 2, 111, 7, 112], [1364, 30, 4, 121, 5, 122], [1474, 30, 6, 117, 4, 118],
+  [1588, 26, 8, 106, 4, 107], [1706, 28, 10, 114, 2, 115], [1828, 30, 8, 122, 4, 123], [1921, 30, 3, 117, 10, 118],
+  [2051, 30, 7, 116, 7, 117], [2185, 30, 5, 115, 10, 116], [2323, 30, 13, 115, 3, 116], [2465, 30, 17, 115, 0, 0],
+  [2611, 30, 17, 115, 1, 116], [2761, 30, 13, 115, 6, 116], [2876, 30, 12, 121, 7, 122], [3034, 30, 6, 121, 14, 122],
+  [3196, 30, 17, 122, 4, 123], [3362, 30, 4, 122, 18, 123], [3532, 30, 20, 117, 4, 118], [3706, 30, 19, 118, 6, 119],
 ];
 
-const ALIGN: number[][] = [
-  [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
-  [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50], [6, 30, 54], [6, 32, 58],
-];
+// Alignment pattern centres per version (ISO/IEC 18004 Annex E, computed).
+const ALIGN: number[][] = VER_L.map((_, i) => {
+  const ver = i + 1;
+  if (ver === 1) return [];
+  const count = Math.floor(ver / 7) + 2;
+  const step = Math.floor((ver * 8 + count * 3 + 5) / (count * 4 - 4)) * 2;
+  const out: number[] = [];
+  for (let k = 0, pos = ver * 4 + 10; k < count - 1; k++, pos -= step) out.unshift(pos);
+  return [6, ...out];
+});
+
+/** Largest payload (UTF-8 bytes) `qrMatrix` can encode. */
+export const QR_MAX_BYTES = 2953;
 
 const EXP = new Uint8Array(512);
 const LOG = new Uint8Array(256);
@@ -206,10 +222,13 @@ export function qrMatrix(text: string): boolean[][] {
   const bytes = new TextEncoder().encode(text);
   let ver = 0;
   for (let v = 1; v <= VER_L.length; v++) {
+    // jsQR (the phone's scanner, mobile/settings/PairScanner.tsx) has version 23's alignment
+    // centres wrong (74 for 78) and cannot read a correct v23 code: use v24 instead.
+    if (v === 23) continue;
     const [, , g1, g1Data, g2, g2Data] = VER_L[v - 1];
     if (bytes.length <= g1 * g1Data + g2 * g2Data - (v < 10 ? 2 : 3)) { ver = v; break; }
   }
-  if (!ver) throw new Error(`QR payload too long (${bytes.length} bytes, max 367)`);
+  if (!ver) throw new Error(`QR payload too long (${bytes.length} bytes, max ${QR_MAX_BYTES})`);
 
   const codewords = encodeCodewords(bytes, ver);
   const { mat: base, fixed } = buildBaseGrid(ver);

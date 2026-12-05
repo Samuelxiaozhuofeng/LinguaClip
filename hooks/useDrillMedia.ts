@@ -10,6 +10,7 @@ import { isAudioPath, pathExists, videoSrcFromPath } from '../utils/desktop';
 import { getAllCards, getCard, lineCardId, type ReviewCard } from '../utils/review';
 import { getAudioPaddingConfig } from '../utils/storage';
 import { clipRangeForDrill, speechLangTag } from '../utils/speakDrillAlign';
+import { isPictureId } from '../utils/picture/ids';
 
 export interface DrillMediaSource extends Source {
   fullFile?: boolean;
@@ -25,7 +26,7 @@ async function resolveDrillSource(item: DrillItem): Promise<{ source: DrillMedia
     return { source: null, missing: false };
   }
 
-  if (!item.videoId || item.start === undefined || item.end === undefined) {
+  if (!item.videoId || isPictureId(item.videoId) || item.start === undefined || item.end === undefined) {
     return { source: null, missing: true };
   }
 

@@ -9,14 +9,17 @@ import type {
   EpubBook,
   EpubChapter,
   FetchArticleResult,
+  ImportedPicture,
   MergePackContents,
   RemoteEntry,
   ShadowTranscribeArgs,
   ShadowTranscript,
   ShadowWord,
+  SyncWebdavListSubpath,
   TtsArticleProgress,
   TtsArticleResult,
   TtsArticleWord,
+  TtsCacheHit,
   UploadedSyncAudio,
   WebDavTestResult,
   WhisperDaemonStatus,
@@ -31,14 +34,17 @@ export type {
   EpubBook,
   EpubChapter,
   FetchArticleResult,
+  ImportedPicture,
   MergePackContents,
   RemoteEntry,
   ShadowTranscribeArgs,
   ShadowTranscript,
   ShadowWord,
+  SyncWebdavListSubpath,
   TtsArticleProgress,
   TtsArticleResult,
   TtsArticleWord,
+  TtsCacheHit,
   UploadedSyncAudio,
   WebDavTestResult,
   WhisperDaemonStatus,
@@ -92,7 +98,7 @@ export const syncWebdavTest = (config: WebDavConfig): Promise<WebDavTestResult> 
   invoke<WebDavTestResult>('sync_webdav_test', { config });
 export const syncWebdavList = (
   config: WebDavConfig,
-  subpath: 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab',
+  subpath: SyncWebdavListSubpath,
 ): Promise<RemoteEntry[]> => invoke<RemoteEntry[]>('sync_webdav_list', { config, subpath });
 export const syncWebdavGetGz = (config: WebDavConfig, relPath: string): Promise<string> =>
   invoke<string>('sync_webdav_get_gz', { config, relPath });
@@ -100,6 +106,10 @@ export const syncWebdavPutGz = (config: WebDavConfig, relPath: string, content: 
   invoke<string | null>('sync_webdav_put_gz', { config, relPath, content });
 export const syncWebdavDelete = (config: WebDavConfig, relPath: string): Promise<void> =>
   invoke<void>('sync_webdav_delete', { config, relPath });
+export const syncUploadPicture = (config: WebDavConfig, relPath: string, imageName: string): Promise<string | null> =>
+  invoke<string | null>('sync_upload_picture', { config, relPath, imageName });
+export const syncWebdavGetBytes = (config: WebDavConfig, relPath: string): Promise<string> =>
+  invoke<string>('sync_webdav_get_bytes', { config, relPath });
 export const syncUploadAudio = (
   config: WebDavConfig,
   srcPath: string,
@@ -130,11 +140,20 @@ export const syncWriteMergePack = (
   subs: [string, string][],
   clipFiles: string[],
   vocab?: [string, string][],
-): Promise<string> => invoke<string>('sync_write_merge_pack', { dest, snapshotJson, subs, clipFiles, ...(vocab?.length ? { vocab } : {}) });
+  pictureManifest?: [string, string],
+  pictureFiles?: string[],
+): Promise<string> => invoke<string>('sync_write_merge_pack', {
+  dest, snapshotJson, subs, clipFiles,
+  ...(vocab?.length ? { vocab } : {}),
+  ...(pictureManifest ? { pictureManifest } : {}),
+  ...(pictureFiles?.length ? { pictureFiles } : {}),
+});
 export const syncWriteMergeJson = (dest: string | null, content: string): Promise<string> =>
   invoke<string>('sync_write_merge_json', { dest, content });
 export const syncReadMergePack = (path: string): Promise<MergePackContents> =>
   invoke<MergePackContents>('sync_read_merge_pack', { path });
+export const syncReadMergePackPicture = (path: string, imageName: string): Promise<string | null> =>
+  invoke<string | null>('sync_read_merge_pack_picture', { path, imageName });
 export const syncUnpackMergePack = (path: string, wantedFiles: string[]): Promise<string[]> =>
   invoke<string[]>('sync_unpack_merge_pack', { path, wantedFiles });
 export const syncRekeyFiles = (fromId: string, toId: string): Promise<{ moved: number; mediaPaths: [string, string][] }> =>
@@ -207,3 +226,16 @@ const ANDROID_NO_DAEMON: WhisperDaemonStatus = {
 export const whisperDaemonStatus = async (_model?: string): Promise<WhisperDaemonStatus> => ANDROID_NO_DAEMON;
 export const whisperDaemonStart = async (_model?: string): Promise<WhisperDaemonStatus> => { throw new Error('whisper_daemon:desktop_only'); };
 export const whisperDaemonStop = async (): Promise<WhisperDaemonStatus> => ANDROID_NO_DAEMON;
+
+// Picture-word image import is desktop-only; Android receives read-only copies via sync/packs.
+const desktopOnlyPicture = () => Promise.reject(new Error('picture:desktop_only'));
+export const pictureImportPath = (_src: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const pictureImportBytes = (_b64: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const pictureFile = async (_name: string): Promise<string | null> => null;
+export const pictureB64 = (_name: string, _maxSide?: number): Promise<string> => desktopOnlyPicture();
+export const picturePackImport = (_packId: string): Promise<ImportedPicture> => desktopOnlyPicture();
+
+// Custom TTS is desktop-only (docs/tts-providers.md): Android keeps its own Edge/dict pipeline.
+export const ttsCustomSupported = (): boolean => false;
+export const ttsCacheGet = async (_key: string, _ext?: string): Promise<TtsCacheHit | null> => null;
+export const ttsCachePut = async (_key: string, _ext: string, _b64: string): Promise<void> => {};

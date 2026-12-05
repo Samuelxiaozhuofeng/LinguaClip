@@ -25,8 +25,10 @@ await build({
   plugins: [{
     name: 'stub',
     setup(b) {
+      b.onResolve({ filter: /^@tauri-apps\/plugin-http$/ }, a => ({ path: a.path, namespace: 'stub' }));
+      b.onLoad({ filter: /^@tauri-apps\/plugin-http$/, namespace: 'stub' }, () => ({ contents: 'export const fetch = globalThis.fetch;' }));
       b.onResolve({ filter: /\/(desktop|videoStorage|deckLang|dictVoice)$/ }, a => ({ path: a.path, namespace: 'stub' }));
-      b.onLoad({ filter: /desktop$/, namespace: 'stub' }, () => ({ contents: 'export const synthesizeSpeech = (...a) => globalThis.__tts(...a);' }));
+      b.onLoad({ filter: /desktop$/, namespace: 'stub' }, () => ({ contents: 'export const synthesizeSpeech = (...a) => globalThis.__tts(...a); export const ttsCustomSupported = () => false; export const ttsCacheGet = async () => null; export const ttsCachePut = async () => {};' }));
       b.onLoad({ filter: /dictVoice$/, namespace: 'stub' }, () => ({ contents: 'export const dictVoice = (...a) => globalThis.__dict(...a);' }));
       b.onLoad({ filter: /deckLang$/, namespace: 'stub' }, () => ({ contents: "export const videoLang = r => r.lang ?? 'other';" }));
       b.onLoad({ filter: /videoStorage$/, namespace: 'stub' }, () => ({ contents: 'export const getVideoRecord = async id => globalThis.__rec[id] ?? null;' }));
@@ -47,11 +49,11 @@ const { createVoices, wordVoiceUrl, wordVoiceB64 } = await import(out);
 const [u1, u2] = await Promise.all([wordVoiceUrl('car', 'a', 2000), wordVoiceUrl('car', 'a', 2000)]);
 assert.ok(u1 && u1 === u2);
 assert.deepEqual(calls, ['dict|en|car', 'en-US-JennyNeural|car']);
-assert.equal(await wordVoiceB64('car', 'a'), 'AQID');
+assert.deepEqual(await wordVoiceB64('car', 'a'), { b64: 'AQID', ext: 'mp3' });
 assert.equal(calls.length, 2, "'none' is remembered");
 // A recording wins over reading aloud.
 dictReply = async () => buf(9, 9);
-assert.equal(await wordVoiceB64('dog', 'a'), 'CQk=');
+assert.deepEqual(await wordVoiceB64('dog', 'a'), { b64: 'CQk=', ext: 'mp3' });
 // No source / voice for the language, or no record → null, nothing asked of read aloud.
 dictReply = async () => 'none'; // what dictVoice says for a language without sources
 assert.equal(await wordVoiceUrl('hej', 'x', 2000), null);

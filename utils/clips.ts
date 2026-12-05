@@ -17,6 +17,7 @@ import { cardHasAudio } from './mediaKind';
 import { getVideoRecord } from './videoStorage';
 import { backupKeptClips, clipPath, cutClip, pathExists, sweepClips } from './desktop';
 import { getPracticeConfig } from './storage';
+import { isPictureId } from './picture/ids';
 
 const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
   [...new Set(cards.flatMap(c => c.clip ? [c.clip.file, ...(c.clip.image ? [c.clip.image] : [])] : []))];
@@ -31,6 +32,7 @@ export const clipSpan = (c: Pick<ReviewCard, 'start' | 'end'>): [number, number]
 
 // The video's current path (the record's wins over the card's snapshot), or null if the file is gone.
 export const findVideo = async (c: ReviewCard): Promise<string | null> => {
+  if (isPictureId(c.videoId)) return null;
   const rec = c.videoId ? await getVideoRecord(c.videoId).catch(() => null) : null;
   const path = rec?.videoPath ?? c.videoPath;
   return path && await pathExists(path) ? path : null;
@@ -40,6 +42,7 @@ export const findVideo = async (c: ReviewCard): Promise<string | null> => {
 // Times in the source are video times minus `offset`; `image` = the still shown with a sound-only clip.
 export interface Source { path: string; offset: number; image?: string }
 export const findSource = async (c: ReviewCard, video?: string | null): Promise<Source | null> => {
+  if (isPictureId(c.videoId)) return null;
   const path = video !== undefined ? video : await findVideo(c).catch(() => null);
   if (path) return { path, offset: 0 };
   if (!c.clip) return null;
@@ -73,6 +76,7 @@ let again = false;
 // Returns 'noVideo' when there was something to cut but no video to cut it from, 'stop' when
 // the cutting tool itself can't be had (offline, download failed): no point trying line after line.
 const settleLine = async (key: string, line: ReviewCard[], kind: 'video' | 'audio', verify = false): Promise<'noVideo' | 'stop' | void> => {
+  if (line.length === 0 || isPictureId(line[0].videoId)) return;
   let lent = line.find(c => c.clip)?.clip;
   if (lent && verify && !await pathExists(await clipPath(lent.file)).catch(() => false)) lent = undefined;
   const group = lent ? line.filter(c => !c.clip) : line.filter(c => !c.clip || verify);
@@ -99,7 +103,7 @@ const fillOnce = async () => {
   const recById = new Map(videos.map(v => [v.id, v]));
   const { saveClips, clipKind = 'video' } = getPracticeConfig();
   const wantsAudio = (c: ReviewCard, clipped: Set<string>) =>
-    cardHasAudio(c, recById.get(c.videoId)) || clipped.has(clipKey(c));
+    !isPictureId(c.videoId) && (cardHasAudio(c, recById.get(c.videoId)) || clipped.has(clipKey(c)));
   const counts = (list: ReviewCard[]) => {
     const clipped = new Set(list.filter(c => c.clip).map(clipKey));
     return { saved: list.filter(c => c.clip).length, total: list.filter(c => wantsAudio(c, clipped)).length };
@@ -173,6 +177,7 @@ export const fillClips = (): Promise<void> => {
 // queue), and a clip whose file went missing is cut again. Returns how many of its cards
 // really have a clip on disk — what the "keep the cards?" question can promise.
 export const clipVideoNow = async (videoId: string): Promise<number> => {
+  if (isPictureId(videoId)) return 0;
   const { clipKind = 'video' } = getPracticeConfig();
   const [all, rec] = await Promise.all([getAllCards(), getVideoRecord(videoId).catch(() => null)]);
   const allMine = all.filter(c => c.videoId === videoId);

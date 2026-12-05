@@ -55,6 +55,7 @@ const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
                     <span className="truncate">{item.meta}</span>
                   </div>
                 </button>
+                {item.errorFooter && <div className="min-w-0">{item.errorFooter}</div>}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {item.tocAction && (

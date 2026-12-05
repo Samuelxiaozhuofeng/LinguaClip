@@ -8,6 +8,7 @@ import { getAllCards } from '../review';
 import type { ReviewCard } from '../reviewSchedule';
 import { parseSRT } from '../srtParser';
 import { getAllVideoRecords } from '../videoStorage';
+import { isPictureId } from '../picture/ids';
 import type { DrillItem, DrillReason, DrillRoundPlan, DrillWordEntry } from './contract';
 import {
   findLineIndexByStart,
@@ -182,14 +183,17 @@ export async function listDrillWordsData(
   };
 
   const toEntry = (c: ReviewCard): DrillWordEntry => {
+    const isPic = isPictureId(c.videoId);
     const rec = c.videoId ? videoById.get(c.videoId) : undefined;
-    const videoMissing = !rec || !rec.subtitleText || !rec.subtitleText.trim();
+    const videoMissing = isPic || !rec || !rec.subtitleText || !rec.subtitleText.trim();
     const lines = videoMissing ? [] : getLines(rec);
     const lineIdx = videoMissing ? -1 : findCardLineIndexInLines(lines, c);
     const lineMissing = !videoMissing && lineIdx < 0;
-    const startSec = !videoMissing && lineIdx >= 0
-      ? lines[lineIdx].startTime
-      : (Number.isFinite(c.start) ? c.start : -1);
+    const startSec = isPic
+      ? -1
+      : !videoMissing && lineIdx >= 0
+        ? lines[lineIdx].startTime
+        : (Number.isFinite(c.start) ? c.start : -1);
     return {
       id: c.id,
       word: (c.word ?? '').trim(),

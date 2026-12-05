@@ -14,15 +14,18 @@ import { clean } from '../utils/cleanHtml';
 import { clipKey, findSource, type Source } from '../utils/clips';
 import { cardLangs, type DeckLang, type LangSource } from '../utils/deckLang';
 import { clipPath, cutClip, pathExists } from '../utils/desktop';
+import type { DictLang } from '../utils/dictionary';
 import { getAllVideosFromDB } from '../utils/fileSystemAccess';
 import { furigana, readingOf, type Ruby } from '../utils/japanese';
 import { cardHasAudio, type MediaRecordLike } from '../utils/mediaKind';
+import { isPictureId, langFromPictureId } from '../utils/picture/ids';
 import type { Word } from '../utils/resegment';
 import { getAllCards, getCard, markAnkiSent, type ReviewCard } from '../utils/review';
 import { formatTimeCode, getAudioPaddingConfig, getWordFront } from '../utils/storage';
 import { locateWord } from '../utils/wordAudio';
 import { loadWords } from '../utils/wordTimes';
 import { callAndroid } from './platform/androidBridge';
+import { arrayBufferToBase64, fetchWordVoice, type WordVoiceAudio } from './platform/wordPlatform';
 import {
   ankiAddMedia,
   ankiAddNote,
@@ -110,7 +113,7 @@ export function buildNoteFields(
     definition,
     example,
     videoName: escHtml(card.videoName || 'Unknown'),
-    timestamp: card.start >= 0 ? escHtml(formatTimeCode(card.start)) : '',
+    timestamp: !isPictureId(card.videoId) && card.start >= 0 ? escHtml(formatTimeCode(card.start)) : '',
   };
   return FIELD_ORDER.map(fieldName => values[LINGUACLIP_FIELDS[fieldName]] ?? '');
 }
@@ -131,6 +134,8 @@ export interface AnkiDroidExportDeps {
   findSource?: (c: ReviewCard) => Promise<Source | null>;
   cutClip?: (src: string, from: number, to: number, name: string, kind: 'video' | 'audio') => Promise<{ file: string; image: string | null }>;
   loadWords?: (videoId: string) => Promise<Word[] | null>;
+  fetchWordVoice?: (word: string, lang: DictLang | null) => Promise<WordVoiceAudio | null>;
+  writeTempVoice?: (bytes: ArrayBuffer, ext: string, fileName: string) => Promise<string>;
   removeTempFile?: (path: string) => Promise<void>;
   status?: typeof ankiStatus;
   ensureModel?: typeof ankiEnsureModel;
@@ -172,6 +177,21 @@ export async function exportToAnkiDroid(
   const locateSource = deps.findSource ?? findSource;
   const doCut = deps.cutClip ?? cutClip;
   const readWords = deps.loadWords ?? loadWords;
+  const getWordVoiceBytes = deps.fetchWordVoice ?? fetchWordVoice;
+  const saveTempVoice = deps.writeTempVoice ?? (async (bytes: ArrayBuffer, ext: string) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const { ownDir } = await invoke<{ ownDir: string }>('android_paths');
+    const rand = new Uint8Array(32);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(rand);
+    } else {
+      for (let i = 0; i < 32; i++) rand[i] = Math.floor(Math.random() * 256);
+    }
+    const key = Array.from(rand, b => b.toString(16).padStart(2, '0')).join('');
+    const safeExt = ext.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3';
+    await invoke('tts_cache_put', { key, ext: safeExt, b64: arrayBufferToBase64(bytes) });
+    return `${ownDir}/tts-cache/${key}.${safeExt}`;
+  });
   const removeTemp = deps.removeTempFile ?? (async (path: string) => {
     await callAndroid('media.removeFile', { path }).catch(() => {});
   });
@@ -224,6 +244,31 @@ export async function exportToAnkiDroid(
     const langs = cardLangs(all, records);
 
     const media = async (c: ReviewCard): Promise<Media> => {
+      if (isPictureId(c.videoId)) {
+        // Picture cards have no video/sentence audio or screenshot: fetch dict/TTS word voice to temp file.
+        let wordPath: string | undefined;
+        let wordExt: string | undefined;
+        const rawWord = c.deck === 'word' ? c.word?.trim() : '';
+        const normWord = rawWord ? rawWord.normalize('NFC') : '';
+        if (normWord && [...normWord].length <= 300) {
+          try {
+            const lang = langFromPictureId(c.videoId) ?? null;
+            const voice = lang ? await getWordVoiceBytes(normWord, lang) : null;
+            if (voice && voice.bytes.byteLength > 0) {
+              const ext = voice.ext.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3';
+              const wName = `anki_${batch}_${clipKey(c)}_w${nameHash(normWord)}.${ext}`;
+              const p = await saveTempVoice(voice.bytes, ext, wName);
+              trackTemp(c.id, p);
+              wordPath = p;
+              wordExt = ext;
+            }
+          } catch (e) {
+            console.error('[ankiDroid picture voice]', e);
+          }
+        }
+        return { word: wordPath, wordExt, silent: !wordPath };
+      }
+
       let audioPath: string | undefined;
       let imagePath: string | undefined;
       let wordPath: string | undefined;
@@ -310,6 +355,7 @@ export async function exportToAnkiDroid(
           } catch (e) {
             if (isFatalAnkiError(e)) throw e;
             console.error('[ankiDroid word media]', e);
+            if (!m.audio) m.silent = true;
           }
         }
         if (m.audio) {

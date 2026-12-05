@@ -1,6 +1,7 @@
 // 双栈 AI 流式对话与 SSE 解析器：经 desktop.ts 统一走桌面/安卓 Rust 通道或 PWA ReadableStream，首字前失败静默回退非流式。
 import { aiRouter, getAIConfig, providerOf, sendsTemperature } from './aiConfig';
 import { AiError, chat, chatCompletionsUrl, type ChatOptions, type ChatResult } from './aiClient';
+import { messageText } from './aiVisionFormat';
 import { estimateTokens, isOverDailyCap, recordUsage } from './aiUsage';
 import { abortAiChat, streamAiChat, type AiStreamEvent } from './desktop';
 
@@ -375,7 +376,7 @@ export async function streamChat(opts: StreamChatOptions): Promise<ChatResult> {
   }
   if (!content) throw new AiError('empty', 'AI 返回了空内容');
 
-  const promptText = opts.messages.map(m => m.content).join('\n');
+  const promptText = opts.messages.map(m => messageText(m.content)).join('\n');
   const hasReal = reportedUsage !== null && (reportedUsage.input > 0 || reportedUsage.output > 0);
   const usage = hasReal
     ? {

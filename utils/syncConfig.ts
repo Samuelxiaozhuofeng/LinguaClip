@@ -31,6 +31,7 @@ export interface WebDavConfig {
   wifiOnlyClips: boolean;
   autoSyncAudio?: boolean;
   wifiOnlyAudio?: boolean;
+  pictureToPhone?: boolean;
 }
 
 export type PairConfig = Pick<
@@ -234,6 +235,7 @@ export function getSyncConfig(storage: StorageLike | null = defaultStorage()): W
       wifiOnlyClips: asBool(p.wifiOnlyClips, DEFAULT_CONFIG.wifiOnlyClips),
       autoSyncAudio: asBool(p.autoSyncAudio, false),
       wifiOnlyAudio: asBool(p.wifiOnlyAudio, true),
+      ...(typeof p.pictureToPhone === 'boolean' ? { pictureToPhone: p.pictureToPhone } : {}),
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -386,14 +388,14 @@ function isSafeRootDir(rootDir: string): boolean {
   return !parts.some(seg => seg === '.' || seg === '..');
 }
 
-function utf8ToBase64Url(text: string): string {
+export function utf8ToBase64Url(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function base64UrlToUtf8(b64url: string): string | null {
+export function base64UrlToUtf8(b64url: string): string | null {
   if (!b64url || !/^[A-Za-z0-9_-]+$/.test(b64url)) return null;
   const pad = b64url.length % 4;
   if (pad === 1) return null;
@@ -410,7 +412,12 @@ function base64UrlToUtf8(b64url: string): string | null {
 
 /** Encode WebDAV settings into a compact `linguaclip-sync://v1/...` pairing string (UTF-8 safe). */
 export function encodePairCode(cfg: PairConfig): string {
-  const payload = {
+  return PAIR_PREFIX + utf8ToBase64Url(JSON.stringify(pairPayload(cfg)));
+}
+
+/** The WebDAV part of a pairing code's JSON (utils/pairBundle.ts adds the AI part beside it). */
+export function pairPayload(cfg: PairConfig): Record<string, unknown> {
+  return {
     p: cfg.preset === 'custom' ? 'c' : 'j',
     u: cfg.url.trim(),
     n: cfg.username,
@@ -420,7 +427,6 @@ export function encodePairCode(cfg: PairConfig): string {
     f: cfg.wifiOnlyClips ? 1 : 0,
     ...(cfg.wifiOnlyAudio !== undefined ? { a: cfg.wifiOnlyAudio ? 1 : 0 } : {}),
   };
-  return PAIR_PREFIX + utf8ToBase64Url(JSON.stringify(payload));
 }
 
 /** Decode and strictly validate a `linguaclip-sync://v1/...` pairing string; returns null if invalid. */

@@ -242,7 +242,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
         }));
         b.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'lucide', namespace: 'lucide-shim' }));
         b.onLoad({ filter: /.*/, namespace: 'lucide-shim' }, () => ({
-          contents: `export const ExternalLink = () => null; export const ChevronDown = () => null; export const ChevronRight = () => null; export const CheckCircle2 = () => null;`,
+          contents: `export const ExternalLink = () => null; export const ChevronDown = () => null; export const ChevronRight = () => null; export const CheckCircle2 = () => null; export const Check = () => null; export const Copy = () => null; export const Loader2 = () => null;`,
         }));
         b.onResolve({ filter: /^@tauri-apps\// }, a => ({ path: a.path, namespace: 'tauri-stub' }));
         b.onLoad({ filter: /.*/, namespace: 'tauri-stub' }, () => ({

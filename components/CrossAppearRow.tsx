@@ -8,6 +8,7 @@ import type { DictLang } from '../utils/dictionary';
 import { useT } from '../utils/i18n';
 import { detectLang } from '../utils/langDetect';
 import { getCrossAppear } from '../utils/storage';
+import { isPictureId } from '../utils/picture/ids';
 
 export interface CrossAppearRowProps {
   word: string;
@@ -29,6 +30,7 @@ export const canPlayCrossAppear = (
   _android: boolean,
   hasPrepareSrc: boolean,
 ): boolean => {
+  if (isPictureId(item.videoId)) return false;
   if (item.clip?.file) return true;
   if (!item.videoPath || item.start < 0 || item.end <= item.start) return false;
   return !item.videoPath.startsWith('blob:') || hasPrepareSrc;
@@ -38,6 +40,7 @@ export async function resolveCrossAppearMedia(
   item: CrossAppearance,
   desktop: DesktopMediaApi = Desktop as DesktopMediaApi,
 ): Promise<{ src: string; from: number } | null> {
+  if (isPictureId(item.videoId)) return null;
   if (item.clip?.file && desktop.resolveCardClipSrc) {
     const clipSrc = await desktop.resolveCardClipSrc(item.clip.file).catch(() => null);
     if (clipSrc) return { src: clipSrc, from: Math.max(0, item.start - item.clip.from) };

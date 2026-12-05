@@ -248,7 +248,7 @@ const M = await import(out);
   const counts = M.filterCounts([sEp2, sEp1, sEp3, ch1, ch2, solo, standaloneOld]);
   assert.deepEqual(
     counts,
-    { all: 4, video: 3, podcast: 0, article: 1 },
+    { all: 4, video: 3, podcast: 0, article: 1, image: 0 },
     'filterCounts must deduplicate series.id exactly like book.id (whitespace series.id stays single)',
   );
 
