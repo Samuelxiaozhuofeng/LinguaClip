@@ -7,7 +7,9 @@ import { getAllCards } from '../review';
 import type { BoxFormat } from './boxes';
 import { encodePictureError } from './errors';
 import { applyDetectedPicture, getPictureRecord, updatePictureData } from './store';
+import { prewarmPictureVoices } from './prewarmVoice';
 import { detectPictureImage, detectSingleBox, fillItemMeanings } from './vision';
+import { filterIgnoredItems, ignoredWordsForPrompt } from './ignore';
 
 const normWord = (w: string) => w.normalize('NFC').trim().toLowerCase();
 const sameBox = (a: PictureBox, b: PictureBox) =>
@@ -19,7 +21,7 @@ interface ActiveDetect {
 }
 
 export type DetectJobResult =
-  | { status: 'applied'; record: VideoRecord }
+  | { status: 'applied'; record: VideoRecord; ignored?: number }
   | { status: 'stale' }
   | { status: 'missing' }
   | { status: 'error'; error: string }
@@ -133,6 +135,7 @@ export function runDetectJob(
         boxFormat: opts?.boxFormat,
         signal: controller.signal,
         background: opts?.background,
+        avoidWords: ignoredWordsForPrompt(lang),
       });
       if (controller.signal.aborted) return { status: 'aborted' };
 
@@ -142,10 +145,28 @@ export function runDetectJob(
         if (c.deck === 'word' && c.videoId === id && c.start >= 0) cardSlots.add(c.start);
       }
 
-      const applied = await applyDetectedPicture(id, detected.items, startRev, cardSlots, expectedImage);
+      // docs/picture.md「不要的词」: the local ignore list (read now, after the request) is the guarantee,
+      // except words this picture already has a review card for (mergeDetected would otherwise mark them gone).
+      const cardWords = new Set(startRec.picture.items.filter(it => cardSlots.has(it.slot)).map(it => normWord(it.word)));
+      const filtered = filterIgnoredItems(detected.items.filter(it => !cardWords.has(normWord(it.word))), lang);
+      const dropped = filtered.dropped;
+      const kept = detected.items.filter(it => cardWords.has(normWord(it.word)) || filtered.kept.includes(it));
+
+      if (kept.length === 0 && dropped.length > 0) {
+        // Everything found is on the ignore list: keep the picture exactly as it is (an empty merge would
+        // wipe uncarded items and mark carded ones gone on 重新识别).
+        const cur = await getPictureRecord(id);
+        if (!cur?.picture || cur.picture.image !== expectedImage) return { status: 'missing' };
+        notices.set(id, t('picture.allIgnored', { n: dropped.length }));
+        return { status: 'applied', record: cur, ignored: dropped.length };
+      }
+
+      const applied = await applyDetectedPicture(id, kept, startRev, cardSlots, expectedImage);
       if (applied.status === 'applied') {
         notices.delete(id);
-        return { status: 'applied', record: applied.record };
+        // Opt-in (docs/picture.md「找出物品后提前准备发音」): fire-and-forget, never blocks the result.
+        prewarmPictureVoices(applied.record);
+        return { status: 'applied', record: applied.record, ignored: dropped.length };
       }
       if (applied.status === 'stale') {
         // Only show stale notice if the record still exists with the same image (user edited boxes).

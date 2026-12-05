@@ -3,10 +3,11 @@ import { Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
-  getCondensedPlay, getLooseJudge, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
-  getWatchPrefs, LISTEN_TRIES, saveWatchPrefs, setPracticeFlag,
+  getCondensedPlay, getLooseJudge, getPicturePrewarmVoice, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
+  getWatchPrefs, LISTEN_TRIES, saveWatchPrefs, setPicturePrewarmVoice, setPracticeFlag,
 } from '../utils/storage';
 import SettingsFold from './SettingsFold';
+import SettingsPictureIgnore from './SettingsPictureIgnore';
 import { SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
 
 interface SettingsPracticeProps {
@@ -36,6 +37,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [condensedPlay, setCondensedPlay] = useState(getCondensedPlay);
   const [vocabMarks, setVocabMarks] = useState(getVocabMarks);
   const [pictureWords, setPictureWords] = useState(getPictureWords);
+  const [prewarmVoice, setPrewarmVoice] = useState(getPicturePrewarmVoice);
 
   const SECTION_OPTS = [
     { value: 0, label: t('settingsGeneral.optFull') },
@@ -93,6 +95,17 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
             highlighted={highlightId === 's-picture-words'}
             onChange={v => { setPictureWords(v); setPracticeFlag('pictureWords', v); refreshShortcuts(); onSaved?.(); }}
           />
+          {pictureWords && (
+            <SettingSwitchRow
+              id="s-picture-prewarm"
+              label={t('picture.prewarmVoice')}
+              hint={t('picture.prewarmVoiceHint')}
+              checked={prewarmVoice}
+              highlighted={highlightId === 's-picture-prewarm'}
+              onChange={v => { setPrewarmVoice(v); setPicturePrewarmVoice(v); onSaved?.(); }}
+            />
+          )}
+          {pictureWords && <SettingsPictureIgnore highlighted={highlightId === 's-picture-ignore'} />}
         </div>
       </SettingsCard>
 

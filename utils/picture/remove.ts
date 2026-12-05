@@ -3,6 +3,7 @@ import { deleteCards, getAllCards, keepOrphans } from '../review';
 import { deleteVideoRecord } from '../videoStorage';
 import { cancelGenPolling } from './genJobs';
 import { cancelDetectJob } from './jobs';
+import { cancelPrewarm } from './prewarmVoice';
 
 /**
  * Remove a picture-word record locally (docs/picture.md §1 删除 & red line 7).
@@ -15,6 +16,7 @@ import { cancelDetectJob } from './jobs';
 export async function removePictureRecord(videoId: string, keepCards: boolean): Promise<{ deletedCards: number }> {
   cancelDetectJob(videoId);
   cancelGenPolling(videoId);
+  cancelPrewarm(videoId);
   await deleteVideoRecord(videoId);
   const mine = (await getAllCards()).filter(c => c.videoId === videoId);
   if (keepCards) {

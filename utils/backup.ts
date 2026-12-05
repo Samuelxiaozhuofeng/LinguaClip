@@ -28,6 +28,7 @@ const LOCAL_ONLY = [
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
 export const DEVICE_ONLY = [
   'linguaclip_keys',
+  'linguaclip_picture_ignore', // desktop-only (phones never detect); an Android backup must not wipe it
   'linguaclip_shortcuts',
   'linguaclip_keys_pinned',
   'linguaclip_volume_dictation',

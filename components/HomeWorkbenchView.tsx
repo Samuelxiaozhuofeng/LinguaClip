@@ -1,6 +1,6 @@
 // 首页样式 V3「左右工作台」：左侧固定 336px「正在练」竖卡 + 右侧筛选胶囊与清爽无框清单；窄屏（< lg）退成上下排列。
 import React from 'react';
-import { Layers, List } from 'lucide-react';
+import { List } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { Btn } from './ui';
 import WeekStats from './WeekStats';
@@ -11,7 +11,6 @@ import {
   LeadCtaBtn,
   LeadTicks,
   ProgressTrack,
-  SeriesBadge,
   type HomeLayoutProps,
   shelfOpenName,
 } from './HomeLayoutParts';
@@ -74,11 +73,6 @@ const HomeWorkbenchView: React.FC<HomeLayoutProps> = (props) => {
                         <List size={14} /> {item.tocAction.label}
                       </Btn>
                     )}
-                    {item.seriesLeadAction && (
-                      <Btn size="sm" flat onClick={item.seriesLeadAction.onClick} className="lg:h-[42px] lg:px-3 lg:rounded-xl lg:border lg:border-line">
-                        <Layers size={14} /> {item.seriesLeadAction.label}
-                      </Btn>
-                    )}
                     {item.more && (
                       <div className="lg:[&>div>button]:h-[42px] lg:[&>div>button]:w-[42px] lg:[&>div>button]:rounded-xl lg:[&>div>button]:border lg:[&>div>button]:border-line">
                         {item.more}
@@ -108,14 +102,13 @@ const HomeWorkbenchView: React.FC<HomeLayoutProps> = (props) => {
           ) : (
             <ul className="list-none flex flex-col gap-0.5 -mx-2.5">
               {props.shelfEntries.map(entry => (
-                <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.kind === 'series' ? `series:${entry.id}` : entry.record.id} entry={entry} props={props}>
+                <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.record.id} entry={entry} props={props}>
                   {(item) => (
                     <li
                       {...item.dataAttr}
                       className="group relative flex items-center gap-3.5 px-2.5 py-[9px] rounded-xl transition-all hover:bg-page hover:shadow-card focus-within:bg-page focus-within:shadow-card hover:z-10 focus-within:z-20"
                     >
                       <div className="relative w-[88px] h-[50px] shrink-0">
-                        {item.isSeries && <span aria-hidden="true" className="absolute -top-[3.5px] left-2 right-2 h-[5px] rounded-t bg-faint/70" />}
                         <button
                           type="button"
                           tabIndex={-1}
@@ -143,7 +136,6 @@ const HomeWorkbenchView: React.FC<HomeLayoutProps> = (props) => {
                             <span className={`text-sm font-medium leading-snug truncate ${item.disabled ? 'text-mute' : 'text-ink'}`} title={item.title}>
                               {item.title}
                             </span>
-                            {item.seriesBadge && <SeriesBadge label={item.seriesBadge} />}
                           </div>
                           {item.meta && <p className="mt-0.5 text-xs text-mute truncate">{item.meta}</p>}
                         </button>

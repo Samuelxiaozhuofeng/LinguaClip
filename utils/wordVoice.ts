@@ -159,7 +159,16 @@ export const createRoutedVoices = (dict: Fetch, tts: AudioFetch, opts: RoutedVoi
     });
   };
 
-  return Object.assign(pick, { clearCooldown });
+  // Background prewarm (docs/picture.md「找出物品后提前准备发音」): dictionary first, TTS only when it has
+  // no recording — never pays for a word the dictionary covers. Resolves after the TTS request settles so the
+  // caller's concurrency slot spans the whole request. Never touches the foreground cooldown (`offlineAt`).
+  const prewarm = async (word: string, lang: string): Promise<boolean> => {
+    if (!isTextWithinLimit(word)) return false;
+    if (toDictAudio(await askDict(word, lang))) return true;
+    return !!toTtsAudio(await tts(word, lang).catch((): AudioGot => 'error'));
+  };
+
+  return Object.assign(pick, { clearCooldown, prewarm });
 };
 
 const readRouted: AudioFetch = async (word, lang) => {
@@ -206,6 +215,14 @@ export const wordVoiceUrlForLang = async (word: string, lang: string, waitMs?: n
     urls.set(data.bytes, URL.createObjectURL(new Blob([data.bytes], { type: data.mime })));
   }
   return urls.get(data.bytes)!;
+};
+
+// Warm the same caches 「听这个词」 reads (same lang lookup as forVideo). No blob URL is made. docs/picture.md「找出物品后提前准备发音」.
+export const prewarmWordVoice = async (word: string, videoId: string): Promise<boolean> => {
+  const r = await getVideoRecord(videoId).catch(() => null);
+  const lang = r ? videoLang(r) : langFromPictureId(videoId);
+  if (!lang) return false;
+  return voiceFor.prewarm(word.trim(), lang).catch(() => false);
 };
 
 // For Anki: base64 audio + file extension; undefined on failure, >300 chars, or after 5 s.

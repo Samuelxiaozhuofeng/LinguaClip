@@ -1,6 +1,6 @@
 // 首页样式 V1「分组列表」：920px 居中单栏、紧凑横卡主推与朱红主钮、下方带内缩细线的白纸分组清单与右侧对齐进度列。
 import React from 'react';
-import { Layers, List } from 'lucide-react';
+import { List } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { Btn } from './ui';
 import WeekStats from './WeekStats';
@@ -11,7 +11,6 @@ import {
   LeadCtaBtn,
   LeadTicks,
   ProgressTrack,
-  SeriesBadge,
   type HomeLayoutProps,
   shelfOpenName,
 } from './HomeLayoutParts';
@@ -63,11 +62,6 @@ const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
                     <List size={14} /> {item.tocAction.label}
                   </Btn>
                 )}
-                {item.seriesLeadAction && (
-                  <Btn size="sm" flat onClick={item.seriesLeadAction.onClick}>
-                    <Layers size={14} /> {item.seriesLeadAction.label}
-                  </Btn>
-                )}
                 <LeadCtaBtn
                   label={item.openLabel}
                   disabled={item.disabled}
@@ -92,14 +86,13 @@ const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
         <section className="rounded-2xl bg-page border border-line shadow-card" aria-label={t(props.shelfHeading)}>
           <ul className="list-none">
             {props.shelfEntries.map(entry => (
-              <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.kind === 'series' ? `series:${entry.id}` : entry.record.id} entry={entry} props={props}>
+              <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.record.id} entry={entry} props={props}>
                 {(item) => (
                   <li
                     {...item.dataAttr}
                     className="group relative flex items-center gap-4 px-3.5 py-[11px] first:rounded-t-[15px] last:rounded-b-[15px] transition-colors hover:bg-shade/70 focus-within:bg-shade/70 hover:z-10 focus-within:z-20 [&+&]:before:content-[''] [&+&]:before:absolute [&+&]:before:top-0 [&+&]:before:left-[122px] [&+&]:before:right-4 [&+&]:before:h-px [&+&]:before:bg-line/70"
                   >
                     <div className="relative w-[92px] h-[52px] shrink-0">
-                      {item.isSeries && <span aria-hidden="true" className="absolute -top-1 left-2 right-2 h-1.5 rounded-t bg-faint/70" />}
                       <button
                         type="button"
                         tabIndex={-1}
@@ -127,7 +120,6 @@ const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
                           <span className={`text-sm font-medium leading-snug truncate ${item.disabled ? 'text-mute' : 'text-ink'}`} title={item.title}>
                             {item.title}
                           </span>
-                          {item.seriesBadge && <SeriesBadge label={item.seriesBadge} />}
                         </div>
                         {item.meta && <p className="mt-0.5 text-xs text-mute truncate">{item.meta}</p>}
                       </button>

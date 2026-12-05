@@ -211,13 +211,6 @@ export interface BookMeta {
   total: number;
 }
 
-export interface SeriesMeta {
-  id: string;
-  title: string;
-  index: number;
-  total: number;
-}
-
 export interface RelistenState {
   round: number;
   dueAt: number;
@@ -258,7 +251,6 @@ export interface VideoRecord {
   generated?: true;                     // AI-generated practice material (excluded from FSRS auto-add)
   book?: BookMeta;                      // EPUB book chapter grouping (B2.1)
   relisten?: RelistenState;             // spaced whole-episode relisten state (strictly 4 bounded scalar keys)
-  series?: SeriesMeta;                  // lightweight series/playlist grouping (utils/seriesGroup.ts; zero base64)
   picture?: PictureData;                // picture-word scene payload (mediaKind === 'image'; docs/picture.md)
 
   // Present while a YouTube/local import is generating subtitles (or failed).

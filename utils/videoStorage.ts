@@ -187,7 +187,7 @@ export const patchVideoRecord = async (
   patch: Partial<Pick<VideoRecord,
     'learningMode' | 'blurPlaybackMode' | 'videoPath' | 'lastPracticed' | 'lang'
     | 'subtitleText' | 'totalSubtitles' | 'subsAt' | 'subsBy' | 'videoFileName'
-    | 'displayName' | 'mediaKind' | 'sourceUrl' | 'generated' | 'book' | 'relisten' | 'series' | 'picture'
+    | 'displayName' | 'mediaKind' | 'sourceUrl' | 'generated' | 'book' | 'relisten' | 'picture'
   >>
 ): Promise<void> => {
   try {

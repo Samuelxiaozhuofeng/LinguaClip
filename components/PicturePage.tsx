@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { ArrowLeft } from 'lucide-react';
 import type { PictureBox, PictureItem, VideoRecord } from '../types';
 import { useLookup } from '../hooks/useLookup';
+import { usePictureDismiss } from '../hooks/usePictureDismiss';
 import { usePictureSession } from '../hooks/usePictureSession';
 import { keepPictureLookupWord } from '../hooks/useWordMarks';
 import { langName } from '../utils/deckLang';
@@ -46,6 +47,8 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
 
   const [record, setRecord] = useState<VideoRecord>(initialRecord);
   const [cards, setCards] = useState<ReviewCard[]>([]);
+  const [cardsLoaded, setCardsLoaded] = useState(false);
+  const addingSlots = useRef(new Set<number>());
   const [imgSrc, setImgSrc] = useState<string | null>(null);
   const [imageMissing, setImageMissing] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -66,16 +69,19 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
 
   const { def, lookup, explain, closeDef } = useLookup(lang, lookupCtx);
 
-  const handleAddReview = useCallback((item: PictureItem) => {
-    void addPictureCard({ id: record.id, name: record.displayName, lang }, item);
+  const addCard = useCallback((item: PictureItem) => {
+    addingSlots.current.add(item.slot); // guards 「不再显示」 until the card lands
+    return addPictureCard({ id: record.id, name: record.displayName, lang }, item)
+      .finally(() => { addingSlots.current.delete(item.slot); });
   }, [record.id, record.displayName, lang]);
+
+  const handleAddReview = useCallback((item: PictureItem) => { void addCard(item); }, [addCard]);
 
   const handleBatchAddReview = useCallback(async (list: readonly PictureItem[]) => {
-    for (const item of list) {
-      await addPictureCard({ id: record.id, name: record.displayName, lang }, item);
-    }
-  }, [record.id, record.displayName, lang]);
+    for (const item of list) await addCard(item);
+  }, [addCard]);
 
+  const dismissRef = useRef<(item: PictureItem) => void>(() => {});
   const session = usePictureSession({
     recordId: record.id,
     lang,
@@ -89,6 +95,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     setDrawing,
     closeDef,
     onAddReview: handleAddReview,
+    onDismiss: (item) => dismissRef.current(item),
     onQuizEmpty: () => sayToast(t('picture.quizNeedWords')),
   });
 
@@ -111,7 +118,11 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     let live = true;
     const load = () => {
       getAllCards()
-        .then(all => { if (live) setCards(all.filter(c => c.deck === 'word' && c.videoId === record.id)); })
+        .then(all => {
+          if (!live) return;
+          setCards(all.filter(c => c.deck === 'word' && c.videoId === record.id));
+          setCardsLoaded(true);
+        })
         .catch(() => {});
     };
     load();
@@ -162,6 +173,16 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
       });
     }
   }, [record.id]);
+
+  const isProtected = useCallback(
+    (slot: number) => !cardsLoaded || hasCard(slot) || addingSlots.current.has(slot),
+    [cardsLoaded, hasCard],
+  );
+  const dismiss = usePictureDismiss({
+    lang, activeItems, isProtected, hasAnyCard: reviewCount > 0, editing,
+    applyEdit, selectedSlot, setSelectedSlot, sayWord: session.sayWord, sayToast,
+  });
+  dismissRef.current = dismiss.dismissOne;
 
   const handleMoveBox = useCallback((slot: number, box: PictureBox) => {
     void applyEdit(cur => ({ ...cur, items: cur.items.map(it => (it.slot === slot ? { ...it, box } : it)) }));
@@ -360,6 +381,9 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
             onSaySentence={session.saySentence}
             onLookupWord={openLookup}
             onAddReview={handleAddReview}
+            onDismiss={dismiss.dismissOne}
+            keepOnlyCount={dismiss.keepOnlyCount}
+            onKeepOnlyAdded={dismiss.keepOnlyAdded}
             onBatchAddReview={(list) => void handleBatchAddReview(list)}
             onInputChange={session.setInputVal}
             onSubmitType={session.handleSubmitType}
@@ -375,6 +399,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
         </div>
       </main>
 
+      {!editing && dismiss.undoView}
       {deletedUndo && (
         <UndoToast
           nonce={deletedUndo.nonce}

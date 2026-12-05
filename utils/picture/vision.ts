@@ -68,8 +68,12 @@ export function buildDetectPrompt(
   uiLang: Lang,
   level: 'daily' | 'advanced',
   boxFormat: BoxFormat,
+  avoidWords: readonly string[] = [],
 ): string {
   const L = LANG_LABEL[lang] ?? LANG_LABEL.en;
+  const avoidHint = avoidWords.length
+    ? `The learner already knows or does not want these words; do not include them, find other objects instead: ${avoidWords.join(', ')}.\n`
+    : '';
   const uiName = uiLang === 'zh' ? 'Simplified Chinese' : 'English';
   const levelHint = level === 'advanced'
     ? 'The learner is advanced (B2–C1). Prefer precise, specific words, parts, materials, and fixtures over basic beginner nouns (e.g. armchair over chair, sconce over lamp, countertop, faucet). Returning fewer precise items is fine.\n'
@@ -78,7 +82,7 @@ export function buildDetectPrompt(
     ? '; ALWAYS include the hiragana reading, and the katakana form if usually written in katakana'
     : '';
   return `Identify every distinct object in this image for a ${L.name} learner.
-${levelHint}Return ONLY a JSON object {"items":[...]} with no prose and no markdown fences. Each element in "items":
+${levelHint}${avoidHint}Return ONLY a JSON object {"items":[...]} with no prose and no markdown fences. Each element in "items":
 {"word":"<${L.name} word>","meaning":"<${uiName} meaning>","phonetic":"<${L.phonetic}>","pos":"n.","alts":["<acceptable answer>"],"box":[a,b,c,d],"sentence":"<short ${L.name} sentence>","sentenceMeaning":"<${uiName} translation of sentence>"}
 Rules:
 - word: the most common natural ${L.name} word WITHOUT any leading article (plural if the image shows a pair/multiple).
@@ -233,6 +237,7 @@ export async function detectPictureImage(
     boxFormat?: BoxFormat;
     signal?: AbortSignal;
     background?: boolean;
+    avoidWords?: readonly string[];
   },
 ): Promise<{ items: DetectedPictureItem[]; droppedBoxes: number; model: string }> {
   const endpoint = opts.endpoint ?? resolveVisionEndpoint();
@@ -242,7 +247,7 @@ export async function detectPictureImage(
   const level = opts.level ?? 'daily';
   const size = opts.imgW && opts.imgH ? { w: opts.imgW, h: opts.imgH } : (jpegSizeFromBase64(imageB64) ?? { w: 1024, h: 1024 });
 
-  const prompt = buildDetectPrompt(opts.lang, uiLang, level, boxFormat);
+  const prompt = buildDetectPrompt(opts.lang, uiLang, level, boxFormat, opts.avoidWords);
   const res = await visionChat({
     endpoint,
     messages: [{

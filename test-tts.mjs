@@ -738,4 +738,32 @@ const baseCfg = (over = {}) => ({
   assert.equal(openaiCalls, 2, 'providers supporting speed still vary cache key by speed');
 }
 
+// Prewarm (docs/picture.md「找出物品后提前准备发音」): slow dictionary hit → 0 paid; no recording → 1 paid
+// and resolves only after it settles; a prewarm failure never sets the foreground cooldown.
+{
+  let paidCalls = 0;
+  let dictMode = 'slowHit';
+  let paidFail = false;
+  const pick = M.createRoutedVoices(
+    async (w) => {
+      if (dictMode === 'slowHit') { await later(150); return bytesOf(1, 1); }
+      if (dictMode === 'error') return 'error';
+      return w === 'cached' ? bytesOf(5) : 'none';
+    },
+    async () => { paidCalls++; await later(30); if (paidFail) return 'error'; return { bytes: bytesOf(2, 2), mime: 'audio/mpeg', ext: 'mp3' }; },
+    { isPaid: () => true, dictHeadStartMs: 60, configSig: () => 'v1' },
+  );
+  assert.equal(await pick.prewarm('apple', 'en'), true);
+  assert.equal(paidCalls, 0, 'prewarm waits for a slow dictionary instead of paying after the head start');
+  dictMode = 'none';
+  assert.equal(await pick.prewarm('pear', 'en'), true);
+  assert.equal(paidCalls, 1, 'no recording → exactly one paid request, awaited');
+  await pick.prewarm('cached', 'en');
+  dictMode = 'error'; paidFail = true;
+  assert.equal(await pick.prewarm('broken', 'en'), false);
+  dictMode = 'none';
+  const after = await pick('cached', 'en', 500);
+  assert.ok(after, 'a failed prewarm must not put foreground playback into the offline cooldown');
+}
+
 console.log('test-tts: all checks passed');

@@ -141,6 +141,8 @@ await build({
       "export * from './utils/picture/remove.ts';",
       "export * from './utils/picture/store.ts';",
       "export * from './utils/picture/cards.ts';",
+      "export * from './utils/picture/prewarmVoice.ts';",
+      "export { addIgnoredWords } from './utils/picture/ignore.ts';",
       "export { DEVICE_ONLY, SECRET_KEYS, planLocalStorage } from './utils/backup.ts';",
       "export { getAllCards } from './utils/review.ts';",
       "export { readSyncMetaFromReviewMeta } from './utils/syncMeta.ts';",
@@ -813,6 +815,170 @@ await test('visionChat respects dailyTokenCap when background=true, records usag
   // Legacy stored Chinese string compatibility
   M.setLang('en');
   assert.equal(M.formatPictureError('坐标格式可能不对，换一个试试'), '坐标格式可能不对，换一个试试');
+});
+
+// 14. Prewarm voices after detect (docs/picture.md「找出物品后提前准备发音」)
+await test('prewarm: collect dedups words/sentences, skips gone/empty/over-limit, words first', async () => {
+  const items = [
+    { slot: 0, word: ' kettle ', meaning: '', box: [0, 0, 1, 1], sentence: 'The kettle is hot.' },
+    { slot: 1, word: 'kettle', meaning: '', box: [0, 0, 1, 1], sentence: 'The kettle is hot.' },
+    { slot: 2, word: 'pan', meaning: '', box: [0, 0, 1, 1], gone: true, sentence: 'gone one' },
+    { slot: 3, word: '', meaning: '', box: [0, 0, 1, 1] },
+    { slot: 4, word: 'cup', meaning: '', box: [0, 0, 1, 1], sentence: 'x'.repeat(400) },
+  ];
+  assert.deepEqual(M.collectPrewarmTasks(items), [
+    { kind: 'word', text: 'kettle' },
+    { kind: 'word', text: 'cup' },
+    { kind: 'sentence', text: 'The kettle is hot.' },
+  ]);
+});
+
+await test('prewarm: one shared queue caps 3 in flight across pictures; newer rev drops queued; switch-off stops queue', async () => {
+  let on = true;
+  M.setPrewarmEnabledForTest(() => on);
+  try {
+    const mkRec = (id, rev, words) => ({ id, lang: 'en', picture: { rev, items: words.map((w, i) => ({ slot: i, word: w, meaning: '', box: [0, 0, 1, 1] })) } });
+    let live = 0; let peak = 0; const seen = [];
+    const deps = {
+      word: async w => { seen.push(w); live++; peak = Math.max(peak, live); await new Promise(r => setTimeout(r, 10)); live--; if (w === 'a2') throw new Error('boom'); },
+      sentence: async () => {},
+    };
+    // two pictures at once + same-rev duplicate + newer rev of picture A
+    M.prewarmPictureVoices(mkRec('img-en-a', 1, ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']), deps);
+    M.prewarmPictureVoices(mkRec('img-en-b', 1, ['b1', 'b2', 'b3']), deps);
+    M.prewarmPictureVoices(mkRec('img-en-a', 1, ['zz']), deps); // re-detect (same rev) supersedes → zz queued
+    M.prewarmPictureVoices(mkRec('img-en-a', 1, ['c1', 'c2']), deps); // supersedes again: drops a4..a6 and zz
+    await M.prewarmIdle();
+    assert.equal(peak, 3, 'never more than 3 in flight across pictures');
+    assert.deepEqual(seen.slice().sort(), ['a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'c1', 'c2']);
+
+    // re-detect that yields no items still cancels the old rev's queued tasks
+    seen.length = 0;
+    M.prewarmPictureVoices(mkRec('img-en-e', 1, ['e1', 'e2', 'e3', 'e4', 'e5']), deps);
+    M.prewarmPictureVoices(mkRec('img-en-e', 2, []), deps);
+    await M.prewarmIdle();
+    assert.deepEqual(seen, ['e1', 'e2', 'e3'], 'empty newer rev drops queued e4/e5');
+
+    // delete while queued: nothing more starts
+    seen.length = 0;
+    M.prewarmPictureVoices(mkRec('img-en-f', 1, ['f1', 'f2', 'f3', 'f4']), deps);
+    M.cancelPrewarm('img-en-f');
+    await M.prewarmIdle();
+    assert.deepEqual(seen, ['f1', 'f2', 'f3']);
+
+    // switch off mid-run: in-flight finish, nothing new starts
+    seen.length = 0;
+    M.prewarmPictureVoices(mkRec('img-en-d', 1, ['d1', 'd2', 'd3', 'd4', 'd5']), deps);
+    on = false;
+    await M.prewarmIdle();
+    assert.deepEqual(seen, ['d1', 'd2', 'd3']);
+  } finally {
+    M.setPrewarmEnabledForTest(null);
+  }
+});
+
+await test('prewarm: detect applied triggers prewarm only when opted in and picture words on', async () => {
+  const calls = [];
+  M.setPrewarmDeps({
+    word: async (w, id) => { calls.push(['word', w, id]); },
+    sentence: async (s, lang) => { calls.push(['sentence', s, lang]); },
+  });
+  try {
+    const endpoint = { protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o' };
+    fetchHandler = async () => jsonResp({
+      model: 'gpt-4o',
+      choices: [{ message: { content: JSON.stringify({ items: [
+        { word: 'spoon', meaning: '勺子', sentence: 'A spoon.', box: [200, 200, 400, 400] },
+        { word: 'fork', meaning: '叉子', box: [500, 500, 700, 700] },
+      ] }) } }],
+    });
+    const mk = () => M.createPictureRecord({
+      displayName: 'K', lang: 'en', image: 'aaaa1111bbbb2222cccc3333dddd4444.jpg', w: 800, h: 600, source: 'photo', items: [],
+    });
+    const run = id => M.runDetectJob(id, { endpoint, boxFormat: 'yxyx-1000', readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+    const settle = () => M.prewarmIdle();
+
+    // default off → nothing
+    const r0 = await mk();
+    assert.equal((await run(r0.id)).status, 'applied');
+    await settle();
+    assert.equal(calls.length, 0, 'default off: no prewarm');
+
+    // on → every word + sentence once
+    localStorage.setItem('linguaclip_practice_config', JSON.stringify({ picturePrewarmVoice: true }));
+    const r1 = await mk();
+    assert.equal((await run(r1.id)).status, 'applied');
+    await settle();
+    assert.deepEqual(calls.sort(), [['sentence', 'A spoon.', 'en'], ['word', 'fork', r1.id], ['word', 'spoon', r1.id]].sort());
+    // re-detect the same picture (rev unchanged by detect) → prewarmed again
+    calls.length = 0;
+    assert.equal((await run(r1.id)).status, 'applied');
+    await settle();
+    assert.equal(calls.length, 3, 're-detect is not skipped');
+
+    // picture words switched off → nothing even when opted in
+    calls.length = 0;
+    localStorage.setItem('linguaclip_practice_config', JSON.stringify({ picturePrewarmVoice: true, pictureWords: false }));
+    const r2 = await mk();
+    assert.equal((await run(r2.id)).status, 'applied');
+    await settle();
+    assert.equal(calls.length, 0, 'picture words off: no prewarm');
+  } finally {
+    M.setPrewarmDeps(null);
+  }
+});
+
+// 15. 不要的词（docs/picture.md「不要的词」）: detect sends recent ignored words in the prompt and drops them locally before writing
+await test('runDetectJob filters ignored words, sends them in the prompt, and notices when all are ignored', async () => {
+  M.setLang('zh');
+  M.addIgnoredWords('es', ['autobús', 'árbol']);
+  const rec = await M.createPictureRecord({
+    displayName: 'Calle', lang: 'es', image: '9999aaaabbbbccccddddeeeeffff0000.jpg', w: 800, h: 600, source: 'photo',
+  });
+  const endpoint = { protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o' };
+  let sentPrompt = '';
+  let reply = [];
+  fetchHandler = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sentPrompt = body.messages[0].content.find(p => p.type === 'text').text;
+    return jsonResp({ model: 'gpt-4o', choices: [{ message: { content: JSON.stringify({ items: reply }) } }] });
+  };
+  const run = () => M.runDetectJob(rec.id, { endpoint, boxFormat: 'yxyx-1000', readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+
+  reply = [
+    { word: 'autobuses', meaning: '公交车', box: [10, 10, 200, 200] },
+    { word: 'el árbol', meaning: '树', box: [300, 300, 500, 500] },
+    { word: 'perro', meaning: '狗', box: [600, 600, 800, 800], alts: ['autobús'] },
+  ];
+  const r1 = await run();
+  assert.equal(r1.status, 'applied');
+  assert.match(sentPrompt, /autobús/);
+  assert.match(sentPrompt, /árbol/);
+  const after = await M.getVideoRecord(rec.id);
+  assert.deepEqual(after.picture.items.map(it => it.word), ['perro'], 'ignored words never written; alts not used for matching');
+  assert.equal(M.getDetectNotice(rec.id), null);
+
+  reply = [{ word: 'Autobús', meaning: '公交车', box: [10, 10, 200, 200] }];
+  const r2 = await run();
+  assert.equal(r2.status, 'applied');
+  const kept = await M.getVideoRecord(rec.id);
+  assert.deepEqual(kept.picture.items.map(it => [it.word, !!it.gone]), [['perro', false]], 'all-ignored re-detect leaves existing items untouched');
+  assert.equal(M.getDetectNotice(rec.id), '识出的 1 个词都在「不再出现」名单里');
+  assert.equal(r2.ignored, 1);
+  M.clearDetectNotice(rec.id);
+
+  // A word ignored elsewhere but already carded in THIS picture stays (not marked gone) on re-detect.
+  M.addIgnoredWords('es', ['perro']);
+  const withCard = await M.createPictureRecord({
+    displayName: 'Parque', lang: 'es', image: '8888aaaabbbbccccddddeeeeffff0000.jpg', w: 800, h: 600, source: 'photo',
+    items: [{ slot: 0, word: 'perro', meaning: '狗', box: [600, 600, 800, 800] }],
+  });
+  await M.addPictureCard({ id: withCard.id, name: 'Parque', lang: 'es' }, { slot: 0, word: 'perro', meaning: '狗', box: [600, 600, 800, 800] });
+  reply = [{ word: 'perro', meaning: '狗', box: [610, 610, 790, 790] }, { word: 'autobús', meaning: '公交车', box: [10, 10, 200, 200] }];
+  const r3 = await M.runDetectJob(withCard.id, { endpoint, boxFormat: 'yxyx-1000', readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+  assert.equal(r3.status, 'applied');
+  const parque = await M.getVideoRecord(withCard.id);
+  assert.deepEqual(parque.picture.items.map(it => [it.word, it.slot, !!it.gone]), [['perro', 0, false]]);
 });
 
 console.log(`test-picture-vision: ${passed} passed`);

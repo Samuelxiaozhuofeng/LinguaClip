@@ -1,6 +1,6 @@
 // 首页样式 V2「双栏画廊」：紧凑左图右文分屏主卡 + 下方两列横卡网格（窄屏自动退成一列）。
 import React from 'react';
-import { Layers, List } from 'lucide-react';
+import { List } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { Btn } from './ui';
 import WeekStats from './WeekStats';
@@ -11,7 +11,6 @@ import {
   LeadCtaBtn,
   LeadTicks,
   ProgressTrack,
-  SeriesBadge,
   type HomeLayoutProps,
   shelfOpenName,
 } from './HomeLayoutParts';
@@ -66,11 +65,6 @@ const HomeGalleryView: React.FC<HomeLayoutProps> = (props) => {
                         <List size={14} /> {item.tocAction.label}
                       </Btn>
                     )}
-                    {item.seriesLeadAction && (
-                      <Btn size="sm" flat onClick={item.seriesLeadAction.onClick}>
-                        <Layers size={14} /> {item.seriesLeadAction.label}
-                      </Btn>
-                    )}
                     <LeadCtaBtn
                       label={item.openLabel}
                       disabled={item.disabled}
@@ -95,14 +89,13 @@ const HomeGalleryView: React.FC<HomeLayoutProps> = (props) => {
       ) : (
         <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3 list-none">
           {props.shelfEntries.map(entry => (
-            <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.kind === 'series' ? `series:${entry.id}` : entry.record.id} entry={entry} props={props}>
+            <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.record.id} entry={entry} props={props}>
               {(item) => (
                 <li
                   {...item.dataAttr}
                   className={`group relative flex items-center gap-3.5 p-[11px] pr-3 bg-page border border-line rounded-[15px] shadow-card transition-all hover:z-10 focus-within:z-20 ${item.disabled ? 'opacity-90' : 'hover:-translate-y-0.5 hover:border-faint'}`}
                 >
                   <div className="relative w-[112px] h-[64px] shrink-0">
-                    {item.isSeries && <span aria-hidden="true" className="absolute -top-1 left-2.5 right-2.5 h-1.5 rounded-t bg-faint/70" />}
                     <button
                       type="button"
                       tabIndex={-1}
@@ -113,7 +106,6 @@ const HomeGalleryView: React.FC<HomeLayoutProps> = (props) => {
                     >
                       {item.renderCover('w-full h-full rounded-[9px]', <>
                         <CoverRing rounded="rounded-[9px]" />
-                        {item.seriesBadge && <SeriesBadge label={item.seriesBadge} onCover />}
                         {!item.disabled && <CoverHoverPlay />}
                       </>)}
                     </button>

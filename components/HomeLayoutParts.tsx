@@ -1,18 +1,16 @@
 // 首页三种新样式（分组列表 / 双栏画廊 / 左右工作台）共用的条目适配与进度、按钮原语。
-import React, { useState } from 'react';
-import { Layers, Play } from 'lucide-react';
+import React from 'react';
+import { Play } from 'lucide-react';
 import type { VideoRecord } from '../types';
 import type { BookGroup } from '../utils/bookChapters';
 import { isAudioRecord } from '../utils/desktop';
 import { useT, type DictKey } from '../utils/i18n';
 import { continueModeLabel, type ShelfPos } from '../utils/lastWayCard';
 import { isImage, mediaKindOf } from '../utils/mediaKind';
-import { seriesProgress } from '../utils/seriesGroup';
 import { podcastRate } from '@pro';
 import type { UnifiedShelfEntry } from './HomeShelfHelpers';
 import { BookCoverBox, BookMoreMenu } from './BookCard';
 import { hasPictureJobFooter, isPictureGenActive, isPictureGenPending } from './HomePictureParts';
-import { SeriesDrawer } from './SeriesShelfCard';
 import VideoCover from './VideoCover';
 
 export interface HomeLayoutProps {
@@ -48,13 +46,10 @@ export interface ResolvedEntry {
   importing?: boolean;
   importError?: boolean;
   disabled?: boolean;
-  isSeries?: boolean;
-  seriesBadge?: string;
   renderCover: (className: string, overlay?: React.ReactNode) => React.ReactNode;
   openLabel: string;
   onOpen: () => void;
   tocAction?: { label: string; onClick: () => void };
-  seriesLeadAction?: { label: string; onClick: () => void };
   more: React.ReactNode;
   errorFooter?: React.ReactNode;
   leadPos?: ShelfPos;
@@ -110,16 +105,6 @@ export const CoverHoverPlay: React.FC<{ accent?: boolean }> = ({ accent = false 
   </span>
 );
 
-export const SeriesBadge: React.FC<{ label: string; onCover?: boolean }> = ({ label, onCover = false }) => (
-  <span className={
-    onCover
-      ? 'absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/70 text-white text-[10px] font-medium inline-flex items-center gap-1 tabular-nums'
-      : 'shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-shade border border-line/70 text-mute text-[11px] font-medium leading-tight tabular-nums'
-  }>
-    <Layers size={onCover ? 9 : 10} /> {label}
-  </span>
-);
-
 export const LeadCtaBtn: React.FC<{
   label: string;
   disabled?: boolean;
@@ -146,7 +131,6 @@ export const EntryShell: React.FC<{
   children: (item: ResolvedEntry) => React.ReactNode;
 }> = ({ entry, lead = false, props, children }) => {
   const t = useT();
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   if (entry.kind === 'book') {
     const chapterLabel = t('book.chapterProgress', { current: entry.activeIndex + 1, total: entry.total });
@@ -177,59 +161,6 @@ export const EntryShell: React.FC<{
             />
           ),
         })}
-      </>
-    );
-  }
-
-  if (entry.kind === 'series') {
-    const active = entry.activeEpisode;
-    const resumeTarget = active.importJob ? (entry.episodes.find(ep => !ep.importJob) ?? active) : active;
-    const prog = seriesProgress(entry);
-    const badge = t('series.badge', { current: prog.current, total: prog.total });
-    const eps = t('series.episodes', { n: entry.episodes.length, done: entry.completedCount });
-    const w = resumeTarget.importJob ? null : props.where(resumeTarget);
-    const drawer = (
-      <SeriesDrawer
-        group={entry}
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        whereOf={props.where}
-        modeOf={props.cardMode}
-        moreOf={props.more}
-        onResume={props.onResume}
-      />
-    );
-    return (
-      <>
-        {children({
-          key: `series:${entry.id}`,
-          dataAttr: { 'data-series-card': entry.id },
-          isSeries: true,
-          kicker: lead ? `${entry.title} · ${eps}` : undefined,
-          title: lead ? resumeTarget.displayName : entry.title,
-          seriesBadge: lead ? undefined : badge,
-          meta: lead
-            ? <>{w?.text ? `${w.text} · ` : ''}{t('series.continueEp', { n: prog.current })} · {props.cardMode(resumeTarget)}</>
-            : eps,
-          pct: w ? clampPct(w.pct) : 0,
-          disabled: lead && !!resumeTarget.importJob,
-          renderCover: (cls, overlay) => (
-            <VideoCover
-              path={resumeTarget.videoPath}
-              audio={isAudioRecord(resumeTarget)}
-              article={mediaKindOf(resumeTarget) === 'article'}
-              image={resumeTarget.podcast?.image}
-              className={cls}
-            >
-              {overlay}
-            </VideoCover>
-          ),
-          openLabel: lead ? t('series.continueEp', { n: prog.current }) : `${entry.title} (${badge})`,
-          onOpen: lead ? () => props.onResume(resumeTarget) : () => setDrawerOpen(true),
-          seriesLeadAction: lead ? { label: badge, onClick: () => setDrawerOpen(true) } : undefined,
-          more: lead ? props.more(resumeTarget, 'sm') : null,
-        })}
-        {drawer}
       </>
     );
   }

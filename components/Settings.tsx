@@ -182,6 +182,7 @@ const Settings: React.FC<{ initialPage?: SettingsPageId; initialFolds?: string[]
     localTranscribe: getTranscribeConfig().mode === 'local',
     customAi: providerOf(aiCfg) === 'custom',
     aiReady,
+    pictureWords: Storage.getPictureWords(),
   }) : []), [searching, searchQuery, aiCfg, aiReady]);
 
   const ankiSummary =

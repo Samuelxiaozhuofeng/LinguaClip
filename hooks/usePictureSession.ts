@@ -21,13 +21,14 @@ export interface UsePictureSessionParams {
   setDrawing: React.Dispatch<React.SetStateAction<boolean>>;
   closeDef: () => void;
   onAddReview: (item: PictureItem) => void;
+  onDismiss?: (item: PictureItem) => void;
   onQuizEmpty?: () => void;
 }
 
 export function usePictureSession(params: UsePictureSessionParams) {
   const {
     recordId, lang, activeItems, editing, drawing, defOpen,
-    selectedSlot, setSelectedSlot, setEditing, setDrawing, closeDef, onAddReview, onQuizEmpty,
+    selectedSlot, setSelectedSlot, setEditing, setDrawing, closeDef, onAddReview, onDismiss, onQuizEmpty,
   } = params;
 
   const [mode, setMode] = useState<PicturePracticeMode>('explore');
@@ -269,6 +270,10 @@ export function usePictureSession(params: UsePictureSessionParams) {
         } else if (e.key === 'Enter' && selectedItem) {
           e.preventDefault();
           onAddReview(selectedItem);
+        } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItem && onDismiss
+          && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          onDismiss(selectedItem);
         }
       } else if (mode === 'tap' && targetItem && !answered && !roundDone && e.key === ' ') {
         e.preventDefault();
@@ -283,7 +288,7 @@ export function usePictureSession(params: UsePictureSessionParams) {
   }, [
     defOpen, closeDef, drawing, editing, setDrawing, setEditing, mode, activeItems,
     selectedSlot, selectedItem, targetItem, answered, firstTry, roundDone,
-    setSelectedSlot, sayWord, onAddReview, advanceQuestion,
+    setSelectedSlot, sayWord, onAddReview, onDismiss, advanceQuestion,
   ]);
 
   const progressLabel = editing || roundDone

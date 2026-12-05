@@ -6,7 +6,6 @@ import { continueModeLabel } from '../utils/lastWayCard';
 import BookCard from './BookCard';
 import { hasPictureJobFooter, isPictureGenActive } from './HomePictureParts';
 import HomeRecordCard from './HomeRecordCard';
-import SeriesShelfCard from './SeriesShelfCard';
 import WeekStats from './WeekStats';
 import type { HomeLayoutProps } from './HomeLayoutParts';
 
@@ -37,8 +36,6 @@ const HomeCoverView: React.FC<HomeLayoutProps> = (props) => {
       {leadEntry?.kind === 'book' ? (
         <BookCard variant="lead" group={leadEntry} deleting={deletingId === leadEntry.bookId}
           onOpenChapter={onOpenChapter} onOpenToc={onOpenToc} onDeleteBook={onDeleteBook} />
-      ) : leadEntry?.kind === 'series' ? (
-        <SeriesShelfCard variant="lead" group={leadEntry} whereOf={where} modeOf={cardMode} moreOf={more} onResume={onResume} />
       ) : leadEntry && (() => {
         const lead = leadEntry.record, w = where(lead), go = continueModeLabel(lead, cardMode(lead), t);
         return <HomeRecordCard v={lead} lead where={w} label={finished(lead) ? t('home.finished') : go} openLabel={go} prepLine={prepLine(lead)}
@@ -56,9 +53,6 @@ const HomeCoverView: React.FC<HomeLayoutProps> = (props) => {
             if (entry.kind === 'book') {
               return <BookCard key={entry.bookId} variant="grid" group={entry} deleting={deletingId === entry.bookId}
                 onOpenChapter={onOpenChapter} onOpenToc={onOpenToc} onDeleteBook={onDeleteBook} />;
-            }
-            if (entry.kind === 'series') {
-              return <SeriesShelfCard key={`series:${entry.id}`} group={entry} whereOf={where} modeOf={cardMode} moreOf={ep => more(ep)} onResume={onResume} />;
             }
             const v = entry.record;
             const picErr = hasPictureJobFooter(v);

@@ -156,7 +156,11 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
     if (!mounted.current) return;
 
     if (res.status === 'applied') {
-      setStep({ pct: 100, text: t('picture.stepDone', { n: res.record.picture?.items.length ?? 0 }), record: res.record });
+      const found = res.record.picture?.items.length ?? 0;
+      const doneText = found === 0 && res.ignored
+        ? t('picture.allIgnored', { n: res.ignored })
+        : t('picture.stepDone', { n: found });
+      setStep({ pct: 100, text: doneText, record: res.record });
       window.setTimeout(() => { if (mounted.current) onCreated(res.record); }, 250);
       return;
     }

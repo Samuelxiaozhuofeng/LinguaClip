@@ -107,6 +107,10 @@ export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
 export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
 export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
 export const getPictureWords = () => getPracticeConfig().pictureWords !== false;
+// Local-only (docs/picture.md「找出物品后提前准备发音」): default off; may spend paid TTS ahead of time.
+export const getPicturePrewarmVoice = () =>
+  (getPracticeConfig() as PracticeConfig & { picturePrewarmVoice?: boolean }).picturePrewarmVoice === true;
+export const setPicturePrewarmVoice = (on: boolean) => patchLocalPracticeField('picturePrewarmVoice', on);
 export type SpeakDrillBand = 'below' | 'same' | 'above';
 type SpeakDrillPracticeFields = PracticeConfig & {
   speakDrill?: boolean;

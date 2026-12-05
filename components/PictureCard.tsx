@@ -34,6 +34,9 @@ export interface PictureCardProps {
   onSaySentence: (sentence: string) => void;
   onLookupWord: (item: PictureItem) => void;
   onAddReview: (item: PictureItem) => void;
+  onDismiss: (item: PictureItem) => void;
+  keepOnlyCount: number;
+  onKeepOnlyAdded: () => void;
   onBatchAddReview: (items: readonly PictureItem[]) => void;
   onInputChange: (val: string) => void;
   onSubmitType: () => void;
@@ -95,6 +98,9 @@ const PictureCard: React.FC<PictureCardProps> = ({
   onSaySentence,
   onLookupWord,
   onAddReview,
+  onDismiss,
+  keepOnlyCount,
+  onKeepOnlyAdded,
   onBatchAddReview,
   onInputChange,
   onSubmitType,
@@ -293,6 +299,12 @@ const PictureCard: React.FC<PictureCardProps> = ({
               </Btn>
             )}
             {renderAddBtn(selectedItem, true)}
+            {!hasCard(selectedItem.slot) && (
+              <Btn size="sm" flat onClick={() => onDismiss(selectedItem)} title={t('picture.dismissTitle')} data-testid="picture-dismiss">
+                {t('picture.dismiss')}
+                <kbd className="ml-0.5 px-1 py-px rounded border border-line text-[10px] font-mono leading-none text-mute">Del</kbd>
+              </Btn>
+            )}
           </div>
         </div>
       );
@@ -393,12 +405,26 @@ const PictureCard: React.FC<PictureCardProps> = ({
     );
   }
 
+  const showKeepOnly = !editing && !roundDone && mode === 'explore' && keepOnlyCount > 0;
+
   return (
     <div className="space-y-2">
       <Card className="p-4 sm:p-5 min-h-[126px]">{body}</Card>
       <div className="flex items-center justify-between gap-4 px-1 text-xs text-mute">
         <span className="truncate">{footerHint}</span>
-        {progressLabel && <span className="shrink-0 tabular-nums">{progressLabel}</span>}
+        <span className="shrink-0 flex items-center gap-3">
+          {showKeepOnly && (
+            <button
+              type="button"
+              data-testid="picture-keep-only"
+              onClick={e => { e.currentTarget.blur(); onKeepOnlyAdded(); }}
+              className="text-mute hover:text-accent underline-offset-2 hover:underline transition-colors"
+            >
+              {t('picture.keepOnlyAdded', { n: keepOnlyCount })}
+            </button>
+          )}
+          {progressLabel && <span className="tabular-nums">{progressLabel}</span>}
+        </span>
       </div>
     </div>
   );

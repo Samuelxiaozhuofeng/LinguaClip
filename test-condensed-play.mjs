@@ -1,7 +1,7 @@
 /**
  * Comprehensive tests for B2.3 audio/video polish:
  * - Condensed playback (`nextCondensedSeek`, default OFF `getCondensedPlay`)
- * - Series collapse (`groupShelfBySeries`, `neighborSeriesEpisode`, `seriesProgress`)
+ * - Home shelf composition (`composeShelf`, `splitShelfLead`, `filterCounts`)
  * - Shared OPML parser & subscription storage (`utils/opml.ts`)
  * - yt-dlp supported video site whitelist (`isSupportedVideoUrl` vs strict `isYouTubeUrl`)
  * - Bilingual i18n key parity (`utils/i18n.zh.ts` vs `utils/i18n.en.ts`)
@@ -57,10 +57,9 @@ await build({
   stdin: {
     contents: `
       export * from './utils/condensedPlay.ts';
-      export * from './utils/seriesGroup.ts';
       export * from './utils/opml.ts';
       export { groupBookshelf } from './utils/bookChapters.ts';
-      export { composeRestShelf, composeShelf, filterCounts, splitShelfLead } from './components/HomeShelfHelpers.ts';
+      export { composeShelf, filterCounts, splitShelfLead } from './components/HomeShelfHelpers.ts';
       export { isYouTubeUrl, isSupportedVideoUrl } from './utils/importJob.ts';
       export { getCondensedPlay, getRelistenOn, getSpeakOutput, setPracticeFlag } from './utils/storage.ts';
       export { zh } from './utils/i18n.zh.ts';
@@ -173,7 +172,7 @@ const M = await import(out);
 }
 
 // =========================================================================
-// 2. Series Collapse (`groupShelfBySeries`, `neighborSeriesEpisode`, `seriesProgress`)
+// 2. Home shelf composition (`composeShelf`, `splitShelfLead`, `filterCounts`)
 // =========================================================================
 {
   const mk = (id, props = {}) => ({
@@ -192,99 +191,42 @@ const M = await import(out);
     ...props,
   });
 
-  const ep3 = mk('s1-e3', { lastPracticed: 2000, completionRate: 0, series: { id: 'friends-s1', title: 'Friends S1', index: 3, total: 10 } });
-  const ep1 = mk('s1-e1', { lastPracticed: 5000, completionRate: 100, series: { id: 'friends-s1', title: 'Friends S1', index: 1, total: 10 } });
-  const ep2 = mk('s1-e2', { lastPracticed: 4000, completionRate: 45, series: { id: 'friends-s1', title: 'Friends S1', index: 2, total: 10 } });
-  const standaloneNew = mk('solo-new', { lastPracticed: 9000 });
-  const standaloneOld = mk('solo-old', { lastPracticed: 100, series: { id: '   ', title: 'blank', index: 1, total: 1 } });
-
-  const shelf = M.groupShelfBySeries([ep3, standaloneOld, ep1, standaloneNew, ep2]);
-  assert.equal(shelf.length, 3, 'collapses 3 series episodes into 1 group + 2 singles');
-  assert.equal(shelf[0].kind, 'single');
-  assert.equal(shelf[0].record.id, 'solo-new');
-  assert.equal(shelf[1].kind, 'series');
-  assert.equal(shelf[1].id, 'friends-s1');
-  assert.equal(shelf[1].title, 'Friends S1');
-  assert.deepEqual(shelf[1].episodes.map(e => e.id), ['s1-e1', 's1-e2', 's1-e3'], 'episodes ordered by series.index');
-  assert.equal(shelf[1].activeEpisode.id, 's1-e2', 'picks latest practiced incomplete episode');
-  assert.equal(shelf[1].completedCount, 1);
-  assert.equal(shelf[1].totalCount, 10);
-  assert.equal(shelf[1].lastPracticed, 5000);
-  assert.deepEqual(M.seriesProgress(shelf[1]), { current: 2, total: 10, completed: 1 });
-  assert.equal(shelf[2].kind, 'single', 'whitespace series.id stays single');
-
-  assert.equal(M.neighborSeriesEpisode([ep3, ep1, ep2], ep2, -1)?.id, 's1-e1');
-  assert.equal(M.neighborSeriesEpisode([ep3, ep1, ep2], ep2, 1)?.id, 's1-e3');
-  assert.equal(M.neighborSeriesEpisode([ep3, ep1, ep2], ep1, -1), null);
-  assert.equal(M.neighborSeriesEpisode([ep3, ep1, ep2], ep3, 1), null);
-  assert.equal(M.neighborSeriesEpisode([ep3, ep1, ep2], standaloneNew, 1), null);
-
-  // Composition with B2.1 BookGroup (`groupBookshelf` -> `composeRestShelf`): books stay BookGroup,
-  // non-book series fold into SeriesGroup, no duplicates even if a chapter also carries `series`.
-  const hero = mk('hero', { lastPracticed: 10000 });
-  const ch1 = mk('b1-c1', { lastPracticed: 7000, mediaKind: 'article', book: { id: 'book-1', title: 'Novel', index: 0, total: 2 }, series: { id: 'dup', title: 'Dup', index: 1, total: 2 } });
+  // Books stay one BookGroup; everything else is a single; ordered newest first.
+  const ch1 = mk('b1-c1', { lastPracticed: 7000, mediaKind: 'article', book: { id: 'book-1', title: 'Novel', index: 0, total: 2 } });
   const ch2 = mk('b1-c2', { lastPracticed: 6000, mediaKind: 'article', book: { id: 'book-1', title: 'Novel', index: 1, total: 2 } });
-  const se1 = mk('se-1', { lastPracticed: 8000, series: { id: 'drama-1', title: 'Drama', index: 1, total: 3 } });
-  const se2 = mk('se-2', { lastPracticed: 4000, series: { id: 'drama-1', title: 'Drama', index: 2, total: 3 } });
+  const a = mk('a', { lastPracticed: 8000 });
+  const b = mk('b', { lastPracticed: 4000 });
   const solo = mk('solo', { lastPracticed: 5000 });
-  const bookEntries = M.groupBookshelf([hero, ch1, ch2, se1, se2, solo]);
-  const leadEntry = bookEntries.find(e => e.kind === 'book' || !e.record.importJob);
-  assert.equal(leadEntry.kind, 'video');
-  assert.equal(leadEntry.record.id, 'hero');
-  const composed = M.composeRestShelf(bookEntries.filter(e => e !== leadEntry));
-  assert.deepEqual(composed.map(e => e.kind), ['series', 'book', 'single'], 'ordered by recency across series, book, and single');
-  assert.equal(composed[0].id, 'drama-1');
-  assert.equal(composed[0].episodes.length, 2);
+  const composed = M.composeShelf(M.groupBookshelf([ch1, ch2, a, b, solo]));
+  assert.deepEqual(composed.map(e => e.kind), ['single', 'book', 'single', 'single'], 'ordered by recency across books and singles');
+  assert.deepEqual(composed.filter(e => e.kind === 'single').map(e => e.record.id), ['a', 'solo', 'b']);
   assert.equal(composed[1].bookId, 'book-1');
   assert.equal(composed[1].chapters.length, 2);
-  assert.equal(composed[2].record.id, 'solo');
+  assert.equal(composed[0].lastPracticed, 8000, 'single carries its record lastPracticed');
 
-  // Active series as leadEntry + filterCounts deduplication:
-  // When Ep 2 of a 3-episode series is the most recently practiced item, filterCounts MUST count the series as 1
-  // (just like books) and Home shelf MUST group series BEFORE leadEntry extraction (never splitting [ep1, ep3]).
-  const sEp1 = mk('ser-1', { lastPracticed: 6000, completionRate: 100, series: { id: 'course-1', title: 'Course 1', index: 1, total: 3 } });
-  const sEp2 = mk('ser-2', { lastPracticed: 12000, completionRate: 40, series: { id: 'course-1', title: 'Course 1', index: 2, total: 3 } });
-  const sEp3 = mk('ser-3', { lastPracticed: 3000, completionRate: 0, series: { id: 'course-1', title: 'Course 1', index: 3, total: 3 } });
-  const counts = M.filterCounts([sEp2, sEp1, sEp3, ch1, ch2, solo, standaloneOld]);
   assert.deepEqual(
-    counts,
+    M.filterCounts([ch1, ch2, a, b, solo]),
     { all: 4, video: 3, podcast: 0, article: 1, image: 0 },
-    'filterCounts must deduplicate series.id exactly like book.id (whitespace series.id stays single)',
+    'filterCounts counts a book once',
   );
 
-  const unified = M.composeShelf(M.groupBookshelf([sEp2, sEp1, sEp3, ch1, ch2, solo]));
-  const { leadEntry: serLead, restEntries: serRest } = M.splitShelfLead(unified);
-  assert.equal(serLead?.kind, 'series', 'active 3-episode series becomes leadEntry intact');
-  assert.equal(serLead.id, 'course-1');
-  assert.equal(serLead.activeEpisode.id, 'ser-2', 'activeEpisode is Ep 2 (most recently practiced incomplete)');
-  assert.deepEqual(serLead.episodes.map(e => e.id), ['ser-1', 'ser-2', 'ser-3'], 'all 3 episodes stay intact in leadEntry');
-  assert.equal(serRest.some(e => e.kind === 'series' && e.id === 'course-1'), false, 'restEntries NEVER splits [ep1, ep3] into a partial series card');
-  assert.equal(serRest.some(e => e.kind === 'single' && e.record.series?.id === 'course-1'), false, 'no stray series episode leaks into restEntries');
-  assert.deepEqual(serRest.map(e => e.kind), ['book', 'single']);
+  // Lead never splits a book; an importing single never becomes the lead.
+  const bookLead = M.splitShelfLead(M.composeShelf(M.groupBookshelf([ch1, ch2, b])));
+  assert.equal(bookLead.leadEntry?.kind, 'book');
+  assert.deepEqual(bookLead.restEntries.map(e => e.kind), ['single']);
+  const imp = mk('imp', { lastPracticed: 20000, importJob: { stage: 'download', source: 'x' } });
+  const impSplit = M.splitShelfLead(M.composeShelf(M.groupBookshelf([imp, solo])));
+  assert.equal(impSplit.leadEntry?.record.id, 'solo', 'importing item does not steal the lead');
+  assert.deepEqual(impSplit.restEntries.map(e => e.record.id), ['imp']);
 
-  // Single-series library: leadEntry has all 3 episodes, restEntries is empty (no partial shelf card)
-  const onlySeriesSplit = M.splitShelfLead(M.composeShelf(M.groupBookshelf([sEp2, sEp1, sEp3])));
-  assert.equal(onlySeriesSplit.leadEntry?.kind, 'series');
-  assert.equal(onlySeriesSplit.leadEntry.episodes.length, 3);
-  assert.equal(onlySeriesSplit.restEntries.length, 0);
+  // Tie on lastPracticed: the book wins, even when the single comes first in the input.
+  const tieVid = mk('tie-v', { lastPracticed: 7000 });
+  const tieSplit = M.splitShelfLead(M.composeShelf([{ kind: 'video', record: tieVid }, ...M.groupBookshelf([ch1, ch2])]));
+  assert.equal(tieSplit.leadEntry?.kind, 'book', 'a book beats a single with the same lastPracticed');
 
-  // All-importing series does NOT steal leadEntry from a ready video
-  const impEp1 = mk('imp-1', { lastPracticed: 20000, importJob: { stage: 'download', source: 'x' }, series: { id: 'imp-s', title: 'Imp', index: 1, total: 2 } });
-  const impEp2 = mk('imp-2', { lastPracticed: 19000, importJob: { stage: 'download', source: 'x' }, series: { id: 'imp-s', title: 'Imp', index: 2, total: 2 } });
-  const impSplit = M.splitShelfLead(M.composeShelf(M.groupBookshelf([impEp1, impEp2, solo])));
-  assert.equal(impSplit.leadEntry?.kind, 'single');
-  assert.equal(impSplit.leadEntry.record.id, 'solo');
-  assert.equal(impSplit.restEntries.length, 1);
-  assert.equal(impSplit.restEntries[0].kind, 'series');
-
-  // Verify Home.tsx composes books + series BEFORE lead extraction and cover/new views handle series leadEntry
   const homeSrc = readFileSync('components/Home.tsx', 'utf8');
-  const coverSrc = readFileSync('components/HomeCoverView.tsx', 'utf8');
-  const partsSrc = readFileSync('components/HomeLayoutParts.tsx', 'utf8');
-  assert.ok(homeSrc.includes('composeShelf(bookEntries)'), 'Home.tsx must compose books + series before lead extraction');
+  assert.ok(homeSrc.includes('composeShelf(bookEntries)'), 'Home.tsx must compose books before lead extraction');
   assert.ok(homeSrc.includes('splitShelfLead(entries)'), 'Home.tsx must extract leadEntry via splitShelfLead');
-  assert.ok(coverSrc.includes('SeriesShelfCard variant="lead"'), 'HomeCoverView.tsx must render SeriesShelfCard variant="lead" for series leadEntry');
-  assert.ok(partsSrc.includes("entry.kind === 'series'") && partsSrc.includes('SeriesDrawer'), 'HomeLayoutParts.tsx must handle series entries with SeriesDrawer');
 
   // B2.2 + B2.3 PracticeConfig flags coexist cleanly without clobbering each other
   store.clear();

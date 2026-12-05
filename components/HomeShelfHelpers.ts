@@ -6,7 +6,6 @@ import { type ShelfPos, lastWaySec } from '../utils/lastWayCard';
 import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import { getReadPos } from '../utils/readLooked';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { groupShelfBySeries, type SeriesGroup, type SingleShelfItem } from '../utils/seriesGroup';
 import { lineAt, parseSRT } from '../utils/srtParser';
 import { getLastWay, getWatchPos, type LibraryFilter } from '../utils/storage';
 
@@ -31,17 +30,10 @@ export function filterCounts(allRecords: VideoRecord[]) {
   let article = 0;
   let image = 0;
   const seenBooks = new Set<string>();
-  const seenSeries = new Set<string>();
   for (const v of allRecords) {
     if (v.book?.id) {
       if (seenBooks.has(v.book.id)) continue;
       seenBooks.add(v.book.id);
-    } else {
-      const sid = v.series?.id?.trim();
-      if (sid) {
-        if (seenSeries.has(sid)) continue;
-        seenSeries.add(sid);
-      }
     }
     all++;
     if (v.podcast) podcast++;
@@ -115,31 +107,28 @@ export function buildShelfPositions(videos: VideoRecord[] | null, hasListen: boo
   return byId;
 }
 
-export type UnifiedShelfEntry = BookGroup | SeriesGroup | SingleShelfItem;
-export type RestShelfEntry = UnifiedShelfEntry;
+export interface SingleShelfItem { kind: 'single'; record: VideoRecord; lastPracticed: number }
+export type UnifiedShelfEntry = BookGroup | SingleShelfItem;
 
-/** Compose unified shelf entries BEFORE lead extraction: preserve BookGroups and fold non-book series into SeriesGroups. */
+/** Compose unified shelf entries BEFORE lead extraction: BookGroups stay whole, everything else is a single, newest first (a book wins a tie). */
 export function composeShelf(bookEntries: readonly BookShelfEntry[]): UnifiedShelfEntry[] {
-  const books: BookGroup[] = [];
-  const singles: VideoRecord[] = [];
+  const books: UnifiedShelfEntry[] = [];
+  const singles: UnifiedShelfEntry[] = [];
   for (const e of bookEntries) {
     if (e.kind === 'book') books.push(e);
-    else singles.push(e.record);
+    else singles.push({ kind: 'single', record: e.record, lastPracticed: e.record.lastPracticed });
   }
-  return [...books, ...groupShelfBySeries(singles)].sort((a, b) => b.lastPracticed - a.lastPracticed);
+  return [...books, ...singles].sort((a, b) => b.lastPracticed - a.lastPracticed);
 }
 
-/** Backwards-compatible alias for composing shelf entries. */
-export const composeRestShelf = composeShelf;
-
-/** Pick the lead entry and remaining shelf entries without ever splitting a book or series group. */
+/** Pick the lead entry and remaining shelf entries without ever splitting a book. */
 export function splitShelfLead(entries: readonly UnifiedShelfEntry[]): {
   leadEntry: UnifiedShelfEntry | undefined;
   restEntries: UnifiedShelfEntry[];
 } {
   const isReadySingle = (r: VideoRecord) => !r.importJob && !(isImage(r) && !r.picture?.image && !!r.picture?.gen);
   const leadEntry = entries.find(e =>
-    e.kind === 'book' || (e.kind === 'series' ? e.episodes.some(ep => !ep.importJob) : isReadySingle(e.record)),
+    e.kind === 'book' || isReadySingle(e.record),
   );
   const restEntries = leadEntry ? entries.filter(e => e !== leadEntry) : [...entries];
   return { leadEntry, restEntries };
