@@ -5,6 +5,7 @@ import type { DrillItem, DrillWordEntry, SpeakPickTab } from '../utils/speakDril
 import { countUniqueWordSentences, filterDrillWords } from '../utils/speakDrill/wordsPick';
 
 const PICK_TAB_KEY = 'linguaclip_speak_pick_tab';
+const isPlayableEntry = (w: DrillWordEntry) => !w.videoMissing && !w.lineMissing && !w.pictureNoSentence;
 
 export function readSpeakPickTab(): SpeakPickTab {
   try {
@@ -78,7 +79,7 @@ export function useSpeakDrillWords(opts: {
       const list = await speakDrill.listDrillWords(lang);
       if (!aliveRef.current || seq !== listSeqRef.current) return;
       setWords(list);
-      const validIds = new Set(list.filter(w => !w.videoMissing && !w.lineMissing).map(w => w.id));
+      const validIds = new Set(list.filter(isPlayableEntry).map(w => w.id));
       setSelectedIds(prev => {
         if (prev.size === 0) return prev;
         let changed = false;
@@ -126,7 +127,7 @@ export function useSpeakDrillWords(opts: {
   const masteredWords = useMemo(() => filteredWords.filter(w => w.mastered), [filteredWords]);
 
   const selectedEntries = useMemo(
-    () => words.filter(w => selectedIds.has(w.id) && !w.videoMissing && !w.lineMissing),
+    () => words.filter(w => selectedIds.has(w.id) && isPlayableEntry(w)),
     [words, selectedIds],
   );
   const selectedSentenceCount = useMemo(
@@ -136,9 +137,9 @@ export function useSpeakDrillWords(opts: {
 
   // 未勾选时的默认池：优先当前列表顶部未掌握可练词，若未掌握为空则退回已掌握可练词。
   const defaultPool = useMemo(() => {
-    const uPlayable = unmasteredWords.filter(w => !w.videoMissing && !w.lineMissing);
+    const uPlayable = unmasteredWords.filter(isPlayableEntry);
     if (uPlayable.length > 0) return uPlayable;
-    return masteredWords.filter(w => !w.videoMissing && !w.lineMissing);
+    return masteredWords.filter(isPlayableEntry);
   }, [unmasteredWords, masteredWords]);
 
   const defaultSentenceCount = useMemo(
@@ -182,8 +183,8 @@ export function useSpeakDrillWords(opts: {
       });
   }, [canStart, defaultPool, hasSelection, roundSize, selectedEntries, wordSearch]);
 
-  const triggerEnterStart = useCallback(() => {
-    if (pickTab !== 'words') return false;
+  const triggerEnterStart = useCallback((panelMounted = false) => {
+    if (!panelMounted && pickTab !== 'words') return false;
     if (launchingRef.current) return true;
     if (!canStart) return false;
     startWordsDrill();

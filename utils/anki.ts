@@ -87,6 +87,7 @@ export const addNote = async (
     wordAudioBase64?: string; // the word's own sound (m4a), before the line's in the same field
     wordAudioExt?: string; // default 'm4a'; 'mp3' when read aloud (utils/wordVoice.ts)
     word?: string;
+    matchWord?: string;
     definition?: string;
     example?: string;
   }
@@ -96,7 +97,8 @@ export const addNote = async (
   // brought up to the current template first; anyone else's gets plain bold text.
   const own = template.modelName === LINGUACLIP_NAME;
   if (own) await syncLinguaClipTemplate(url).catch(console.error);
-  const sentence = own ? rubySentence(data.sentence, data.word) : boldWord(data.sentence, data.word || '');
+  const matchWord = data.matchWord ?? data.word;
+  const sentence = own ? rubySentence(data.sentence, matchWord) : boldWord(data.sentence, matchWord || '');
   const word = own && data.word ? rubyHtml(furigana(data.word, readingOf(data.word))) : escHtml(data.word || '');
   const picture: any[] = [];
   const audio: any[] = [];
@@ -113,9 +115,10 @@ export const addNote = async (
     else if (appKey === 'example') fields[ankiField] = data.example || '';
     else if (appKey === 'context') fields[ankiField] = sentence; // Context is usually the full sentence
     else if (appKey === 'screenshot' && data.screenshotBase64) {
+        const isJpg = /^data:image\/jpe?g;base64,/i.test(data.screenshotBase64) || data.screenshotBase64.startsWith('/9j/');
         picture.push({
-            data: data.screenshotBase64.replace(/^data:image\/(png|jpg|jpeg);base64,/, ""),
-            filename: `linguaclip_img_${Date.now()}.png`,
+            data: data.screenshotBase64.replace(/^data:image\/(png|jpg|jpeg);base64,/i, ""),
+            filename: `linguaclip_img_${Date.now()}.${isJpg ? 'jpg' : 'png'}`,
             fields: [ankiField]
         });
     }

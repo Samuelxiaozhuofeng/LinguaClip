@@ -40,6 +40,7 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
   const [step, setStep] = useState<1 | 2>(1);
   const [epKeywords, setEpKeywords] = useState<string[]>([]);
   const [epPhrases, setEpPhrases] = useState<string[]>([]);
+  const [epPhraseLines, setEpPhraseLines] = useState<Record<string, number>>({});
   const [leftSec, setLeftSec] = useState(RETELL_SECONDS);
   const [running, setRunning] = useState(false);
   const [retellText, setRetellText] = useState('');
@@ -65,8 +66,22 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
       readPhrases(record.id, record.subtitleText).catch(() => null),
     ]).then(([kw, ph]) => {
       if (!live) return;
-      if (kw?.words?.length) setEpKeywords(kw.words.map(w => w.word));
-      if (ph?.items?.length) setEpPhrases([...new Set<string>(ph.items.map(p => p.base))]);
+      const lineMap: Record<string, number> = {};
+      if (ph?.items?.length) {
+        setEpPhrases([...new Set<string>(ph.items.map(p => p.base))]);
+        for (const p of ph.items) {
+          const key = p.base.trim().toLowerCase();
+          if (key && !(key in lineMap) && Number.isInteger(p.line)) lineMap[key] = p.line;
+        }
+      }
+      if (kw?.words?.length) {
+        setEpKeywords(kw.words.map(w => w.word));
+        for (const w of kw.words) {
+          const key = w.word.trim().toLowerCase();
+          if (key && !(key in lineMap) && Number.isInteger(w.line)) lineMap[key] = w.line;
+        }
+      }
+      setEpPhraseLines(lineMap);
     });
     return () => { live = false; };
   }, [record.id, record.subtitleText]);
@@ -168,7 +183,15 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
     const seq = reqSeqRef.current;
     setSaveState('saving');
     try {
-      const out = await saveSpeakCard({ record, phrase: activeFeedback.phrase, userSentence: activeFeedback.userSentence, feedback: activeFeedback.result, lang, lines: effectiveLines });
+      const out = await saveSpeakCard({
+        record,
+        phrase: activeFeedback.phrase,
+        phraseLine: epPhraseLines[activeFeedback.phrase.trim().toLowerCase()],
+        userSentence: activeFeedback.userSentence,
+        feedback: activeFeedback.result,
+        lang,
+        lines: effectiveLines,
+      });
       if (aliveRef.current && reqSeqRef.current === seq) setSaveState(out === 'already_exists' ? 'already' : 'saved');
     } catch (e) {
       console.error(e);
@@ -233,7 +256,7 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
               placeholder={pickedPhrase ? t('speak.sentenceWithPhrase', { phrase: pickedPhrase }) : t('speak.sentencePlaceholder')}
               className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink placeholder:text-mute resize-none" />
             {!aiReady && <p className="text-xs text-accent">{t('story.needAi')}</p>}
-            {err && <p className="text-xs text-accent" role="alert">{err}</p>}
+            {err && <p className="text-xs text-accent" role="alert">{err === 'speak:bad_response' ? t('speak.errBadResponse') : err}</p>}
             {activeFeedback && (
               <div className="rounded-xl bg-shade px-3.5 py-3 flex flex-col gap-2">
                 <div className="flex items-start gap-2">

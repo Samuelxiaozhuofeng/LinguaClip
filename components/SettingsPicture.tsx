@@ -293,7 +293,7 @@ const SettingsPicture: React.FC<SettingsPictureProps> = ({
               >
                 <option value="auto">{t('picture.visionBoxAuto', { fmt: autoFmt })}</option>
                 <option value="yxyx-1000">yxyx-1000 (Gemini)</option>
-                <option value="xyxy-1000">xyxy-1000 (Qwen3-VL / GLM-V)</option>
+                <option value="xyxy-1000">xyxy-1000 (Qwen3-VL / GLM-V / Doubao)</option>
                 <option value="xyxy-px">xyxy-px (Qwen2.5-VL)</option>
                 <option value="xyxy-01">xyxy-01 (0–1)</option>
               </select>

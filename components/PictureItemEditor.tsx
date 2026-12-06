@@ -2,7 +2,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import type { PictureItem } from '../types';
+import type { DictLang } from '../utils/dictionary';
 import { useT, type DictKey } from '../utils/i18n';
+import { usesArticle } from '../utils/picture/article';
 import {
   createItemDraftController,
   type EditableItemField,
@@ -14,6 +16,7 @@ import { Btn, inputCls } from './ui';
 
 export interface PictureItemEditorProps {
   item: PictureItem;
+  lang?: DictLang;
   canAiFill: boolean;
   fillingSlot: boolean;
   renderAddBtn: (item: PictureItem, beforeAdd?: () => void) => React.ReactNode;
@@ -22,7 +25,8 @@ export interface PictureItemEditorProps {
 }
 
 const sameDraft = (a: ItemDraftValues, b: ItemDraftValues) =>
-  a.word === b.word
+  a.article === b.article
+  && a.word === b.word
   && a.meaning === b.meaning
   && a.phonetic === b.phonetic
   && a.sentence === b.sentence
@@ -41,6 +45,7 @@ const ROW2: readonly { field: EditableItemField; labelKey: DictKey }[] = [
 
 const PictureItemEditor: React.FC<PictureItemEditorProps> = ({
   item,
+  lang,
   canAiFill,
   fillingSlot,
   renderAddBtn,
@@ -91,7 +96,8 @@ const PictureItemEditor: React.FC<PictureItemEditorProps> = ({
 
   return (
     <div className="pt-2 border-t border-line space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div className={`grid grid-cols-1 ${usesArticle(lang) ? 'sm:grid-cols-[88px_1fr_1fr_1fr]' : 'sm:grid-cols-3'} gap-2.5`}>
+        {usesArticle(lang) && renderField('article', 'picture.editArticle')}
         {ROW1.map(f => renderField(f.field, f.labelKey, f.mono))}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

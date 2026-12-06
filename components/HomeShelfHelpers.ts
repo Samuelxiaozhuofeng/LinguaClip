@@ -122,14 +122,17 @@ export function composeShelf(bookEntries: readonly BookShelfEntry[]): UnifiedShe
 }
 
 /** Pick the lead entry and remaining shelf entries without ever splitting a book. */
-export function splitShelfLead(entries: readonly UnifiedShelfEntry[]): {
+export function splitShelfLead(
+  entries: readonly UnifiedShelfEntry[],
+  isFinished?: (entry: UnifiedShelfEntry) => boolean,
+): {
   leadEntry: UnifiedShelfEntry | undefined;
   restEntries: UnifiedShelfEntry[];
 } {
-  const isReadySingle = (r: VideoRecord) => !r.importJob && !(isImage(r) && !r.picture?.image && !!r.picture?.gen);
-  const leadEntry = entries.find(e =>
-    e.kind === 'book' || isReadySingle(e.record),
-  );
+  const isReady = (e: UnifiedShelfEntry) =>
+    e.kind === 'book' || (!e.record.importJob && !(isImage(e.record) && !e.record.picture?.image && !!e.record.picture?.gen));
+  const leadEntry = (isFinished ? entries.find(e => isReady(e) && !isFinished(e)) : undefined)
+    ?? entries.find(isReady);
   const restEntries = leadEntry ? entries.filter(e => e !== leadEntry) : [...entries];
   return { leadEntry, restEntries };
 }

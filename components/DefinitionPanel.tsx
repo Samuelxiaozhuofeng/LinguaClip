@@ -18,6 +18,8 @@ import type { DictEntryWithMeta } from '../utils/dictRecommend';
 import type { DictLang } from '../utils/dictionary';
 import { detectLang } from '../utils/langDetect';
 import { inferVideoLang, recordVocabKnown, recordVocabLookup } from '../utils/vocabBrain';
+import { isWordTtsMode } from '../utils/picture/crossModule';
+import { langFromPictureId } from '../utils/picture/ids';
 import CrossAppearRow from './CrossAppearRow';
 import { useWordMarks, type LineAt } from '../hooks/useWordMarks';
 import { phraseHintSeen } from '../hooks/usePhraseDrag';
@@ -96,7 +98,7 @@ const SegText: React.FC<{ line: Seg[] }> = ({ line }) => (
     {line.map((p, k) => (typeof p === 'string'
       ? <React.Fragment key={k}>{p}</React.Fragment>
       : 'ruby' in p ? <ruby key={k}>{p.ruby}<rt>{p.rt}</rt></ruby>
-      : <img key={k} src={p.img} alt="" className="inline h-[1em] align-[-0.12em] mix-blend-multiply" />))}
+      : <img key={k} src={p.img} alt="" className="inline h-[1em] align-[-0.12em] mix-blend-multiply dark:invert dark:hue-rotate-180 dark:mix-blend-screen" />))}
   </>
 );
 
@@ -123,6 +125,7 @@ const AddBtn: React.FC<{ id: string; add: AddState; sent: boolean; onAdd: (id: s
 };
 
 const SenseRow: React.FC<{ sense: Sense; picked: boolean; note?: string; culture?: string; action: React.ReactNode }> = ({ sense, picked, note, culture, action }) => {
+  const t = useT();
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => { if (picked) ref.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [picked]);
   return (
@@ -132,7 +135,7 @@ const SenseRow: React.FC<{ sense: Sense; picked: boolean; note?: string; culture
         {sense.phrase && <span className="font-medium mr-2">{sense.phrase}</span>}
         <SegText line={sense.text} />
         {sense.examples[0] && <div className="mt-0.5 text-[13px] text-mute"><SegText line={sense.examples[0]} /></div>}
-        {picked && note && <div className="mt-1.5 text-sm text-accent">AI：{note}</div>}
+        {picked && note && <div className="mt-1.5 text-sm text-accent">{t('ai.notePrefix')}{note}</div>}
         {picked && culture && <div className="mt-2"><CultureNote text={culture} /></div>}
       </div>
       {action}
@@ -171,7 +174,7 @@ const DefinitionPanel: React.FC<{
     resolveRec.then(rec => {
       if (!live) return;
       setIsGenerated(rec?.generated === true);
-      const finalLang = (rec ? inferVideoLang(rec) : null) ?? detectLang([def.context || '', def.word || '']);
+      const finalLang = (rec ? inferVideoLang(rec) : null) ?? langFromPictureId(say?.videoId) ?? detectLang([def.context || '', def.word || '']);
       setWordLang(finalLang);
       const sig = `${finalLang ?? ''}\0${def.word}`;
       if (finalLang && def.word && !/\s/.test(def.word.trim()) && !def.loading && lookedRecordedRef.current !== sig) {
@@ -191,7 +194,7 @@ const DefinitionPanel: React.FC<{
     });
     return () => { live = false; };
   }, [say?.videoId, say?.text, say?.start, say?.end, say?.source]); // eslint-disable-line react-hooks/exhaustive-deps
-  const tts = getWordVoice() === 'tts';
+  const tts = isWordTtsMode(say?.videoId, getWordVoice());
   const hasClip = !!spot?.src && !!spot.at;
   const canSay = (tts || hasClip) && !say?.busy && add.busy === null;
   const spotNow = useRef(spot); // the fallback plays where the word is by then, not at the click
@@ -202,7 +205,7 @@ const DefinitionPanel: React.FC<{
     clip.playVoice(url, () => {
       const s = spotNow.current;
       if (s?.src && s.at) clip.play(s.src, s.at.from, s.at.to);
-      else if (tts && def.word) clip.speakText(def.word, wordLang);
+      else if (tts && def.word) clip.speakText(def.word, wordLang ?? langFromPictureId(say?.videoId));
     });
   };
   const sayBtn = say && (

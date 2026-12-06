@@ -8,6 +8,7 @@ import type { DrillItem } from '../utils/speakDrill/contract';
 import type { DrillMediaSource } from '../hooks/useDrillMedia';
 import { videoSrcFromPath } from '../utils/desktop';
 import { useT } from '../utils/i18n';
+import { validBox } from '../utils/picture/boxes';
 import { IS_WINDOWS } from '../utils/platform';
 import { getSubtitleMaskOn } from '../utils/storage';
 import { fitBox, useMaskState, type Box } from '../utils/subtitleMask';
@@ -21,6 +22,9 @@ export interface SpeakDrillStageProps {
   source: DrillMediaSource | null | undefined;
   videoSrc: string | undefined;
   hasVideoVisual: boolean;
+  pictureSrc?: string;
+  hasPictureVisual?: boolean;
+  onPictureError?: () => void;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   onLoadedMetadata: () => void;
   onExit: () => void;
@@ -34,20 +38,38 @@ const SpeakDrillStage: React.FC<SpeakDrillStageProps> = ({
   source,
   videoSrc,
   hasVideoVisual,
+  pictureSrc,
+  hasPictureVisual,
+  onPictureError,
   videoRef,
   onLoadedMetadata,
   onExit,
 }) => {
   const t = useT();
   const shotRef = useRef<HTMLImageElement | null>(null);
+  const picStageRef = useRef<HTMLDivElement | null>(null);
   const { mask } = useMaskState(item.videoId);
   const hasHardMask = !!item.videoId && getSubtitleMaskOn() && !!mask?.on;
   const [coverBroken, setCoverBroken] = useState(false);
   const [picBox, setPicBox] = useState<Box | null>(null);
+  const [picStageSize, setPicStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [picNat, setPicNat] = useState<{ src: string; w: number; h: number } | null>(null);
 
   useEffect(() => {
     setCoverBroken(false);
   }, [item.coverUrl, item.key]);
+
+  useEffect(() => {
+    if (!hasPictureVisual || !pictureSrc) return;
+    const el = picStageRef.current;
+    if (!el) return;
+    const update = () => setPicStageSize({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasPictureVisual, pictureSrc]);
 
   // 量出视频 / 截图在容器里的实际画面位置（同 SubtitleMask.tsx），让下方 1/3 模糊紧贴画面而不是盖黑边
   useEffect(() => {
@@ -152,6 +174,60 @@ const SpeakDrillStage: React.FC<SpeakDrillStageProps> = ({
             }
           />
         )}
+        {header}
+      </div>
+    );
+  }
+
+  if (hasPictureVisual && pictureSrc) {
+    const natOk = picNat && picNat.src === pictureSrc && picNat.w > 0 && picNat.h > 0;
+    let picFrameStyle: React.CSSProperties | undefined;
+    if (natOk && picStageSize.w > 0 && picStageSize.h > 0) {
+      const scale = Math.min(picStageSize.w / picNat.w, picStageSize.h / picNat.h);
+      picFrameStyle = {
+        width: Math.max(1, Math.floor(picNat.w * scale)),
+        height: Math.max(1, Math.floor(picNat.h * scale)),
+      };
+    }
+    const highlightBox = validBox(item.pictureBox) ? item.pictureBox : null;
+    return (
+      <div
+        data-speak-picture=""
+        className="relative min-h-[180px] bg-shade flex items-center justify-center overflow-hidden"
+        style={{ flex: '44 1 0' }}
+      >
+        {videoEl}
+        <div className="w-full h-full pt-16 pb-8 px-6 flex min-h-0">
+          <div ref={picStageRef} className="w-full h-full min-h-0 flex items-center justify-center">
+            <div
+              className="relative overflow-hidden rounded-2xl border border-line shadow-card max-w-full max-h-full"
+              style={picFrameStyle}
+            >
+              <img
+                src={pictureSrc}
+                alt={item.sourceTitle}
+                draggable={false}
+                onLoad={e => setPicNat({ src: pictureSrc, w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                onError={onPictureError}
+                className={picFrameStyle ? 'block w-full h-full select-none' : 'block max-w-full max-h-full w-auto h-auto select-none'}
+              />
+              {highlightBox && (
+                <div
+                  data-speak-picture-box=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute rounded-lg border-[2.5px] border-accent"
+                  style={{
+                    top: `${highlightBox[0] / 10}%`,
+                    left: `${highlightBox[1] / 10}%`,
+                    width: `${(highlightBox[3] - highlightBox[1]) / 10}%`,
+                    height: `${(highlightBox[2] - highlightBox[0]) / 10}%`,
+                    boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.52)',
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
         {header}
       </div>
     );

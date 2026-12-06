@@ -1,7 +1,6 @@
 // Android Tauri replacement for utils/desktop.ts (used by vite.android.config.ts).
 // Combines real Tauri Rust commands (paths, cache, Yomitan dicts, Edge TTS, cloud ASR, backup)
 // with the existing mobile/ IndexedDB audio & cache contract so mobile/ views work seamlessly.
-import { getVersion } from '@tauri-apps/api/app';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -10,14 +9,10 @@ import { callAndroid, isAndroidNative } from './androidBridge';
 import type {
   CacheKind, DictCheck, DictProgress, JaDictStatus, LocalDict,
 } from '../../utils/desktop';
-import { getAllVideosFromDB } from '../../utils/fileSystemAccess';
-import { readAll } from '../../utils/review';
-import { t } from '../../utils/i18n';
 import { deleteCache, getAudio, readCache, writeCache } from '../store';
-import { BackupProblem, blobId, buildAndroidZipPayload } from '../backup';
+import { BackupProblem, blobId } from '../backup';
+import { MAX_JSON_BACKUP_BYTES } from './backupAndroid';
 import { cancelAndroidImport } from './importAndroid';
-
-const MAX_JSON_BACKUP_BYTES = 50 * 1024 * 1024;
 
 export type { DictCheck, DictProgress, JaDictStatus, LocalDict };
 export type {
@@ -177,113 +172,10 @@ export const downloadPodcastAudio = (id: string, url: string, stem: string): Pro
 
 export const getDeviceInfo = () => invoke<{ id: string; name: string }>('device_info');
 
-// Android native .zip backup writer & system share sheet export (src-tauri/src/backup.rs)
-export async function exportAndroidBackupZip(includeKeys: boolean): Promise<{ videos: number; cards: number; path: string } | null> {
-  const [videos, review, appVersion, paths] = await Promise.all([
-    getAllVideosFromDB(),
-    readAll(),
-    getVersion().catch(() => '0.10.0'),
-    getAndroidPaths(),
-  ]);
-  const local: Record<string, string> = {};
-  for (const k of Object.keys(localStorage)) {
-    const v = localStorage.getItem(k);
-    if (v !== null) local[k] = v;
-  }
-  const createdAt = Date.now();
-  const { manifest, data } = buildAndroidZipPayload({
-    videos,
-    cards: review.cards,
-    meta: review.meta,
-    local,
-    appVersion,
-    ownDir: paths.ownDir,
-    includeKeys,
-    createdAt,
-  });
-  const date = new Date(createdAt).toLocaleDateString('sv-SE');
-  // Unique per-export subfolder so a previous FileProvider URI grant can never read a later export
-  // (e.g. first sharing without keys, then exporting with keys on the same day).
-  const dest = `${paths.tmpDir}/exports/${crypto.randomUUID()}/${t('backup.fileName', { date })}`;
-  const zipPath = await invoke<string>('backup_write', {
-    dest,
-    kind: 'auto',
-    manifest: JSON.stringify(manifest),
-    data: JSON.stringify(data),
-    files: true,
-  });
-  await callAndroid('system.shareFile', {
-    path: zipPath,
-    mime: 'application/zip',
-    title: t('m.bkExportZip'),
-  });
-  return { videos: manifest.videos, cards: manifest.cards, path: zipPath };
-}
-
-// Android native backup picker & desktop .zip staging/unpacking helpers (src-tauri/src/backup.rs)
-export async function stageAndroidZip(localPath: string): Promise<{ manifest: unknown; data: unknown; stagedZip: string; appVersion: string }> {
-  const stagedZip = await invoke<string>('backup_stage', { path: localPath });
-  try {
-    const raw = await invoke<{ manifest: string; data: string }>('backup_read', { path: stagedZip });
-    const appVersion = await getVersion().catch(() => '0.10.0');
-    return {
-      manifest: JSON.parse(raw.manifest),
-      data: JSON.parse(raw.data),
-      stagedZip,
-      appVersion,
-    };
-  } catch (e) {
-    await cleanupAndroidStagedZip().catch(() => {});
-    throw e;
-  }
-}
-
-export async function pickAndroidBackup(): Promise<
-  | { kind: 'zip'; manifest: unknown; data: unknown; stagedZip: string; appVersion: string }
-  | { kind: 'json'; text: string }
-  | null
-> {
-  const selected = await open({
-    multiple: false,
-    filters: [{ name: 'LinguaClip Backup', extensions: ['zip', 'json'] }],
-  });
-  if (typeof selected !== 'string') return null;
-  const { tmpDir } = await getAndroidPaths();
-  const isZip = selected.toLowerCase().endsWith('.zip');
-  let localPath = selected;
-  if (selected.startsWith('content://') && isAndroidNative()) {
-    const ext = isZip ? 'zip' : 'tmp';
-    const copied = await callAndroid<{ path: string }>('media.copyUriToPath', {
-      uri: selected,
-      destPath: `${tmpDir}/picked-backup-${Date.now()}.${ext}`,
-    });
-    localPath = copied.path;
-  }
-  try {
-    // Inspect only the first 2 bytes on native side so multi-GB desktop ZIPs never enter WebView RAM.
-    const info = await callAndroid<{ exists: boolean; sizeBytes?: number; isZip?: boolean }>('media.fileInfo', { path: localPath });
-    if (!info.exists) return null;
-    if (info.isZip) {
-      const staged = await stageAndroidZip(localPath);
-      return { kind: 'zip', ...staged };
-    }
-    if ((info.sizeBytes ?? 0) > MAX_JSON_BACKUP_BYTES) {
-      throw new BackupProblem('bad', 'tooBig');
-    }
-    return { kind: 'json', text: await readTextFile(localPath) };
-  } finally {
-    if (localPath !== selected && isAndroidNative()) {
-      await callAndroid('media.removeFile', { path: localPath }).catch(() => {});
-    }
-  }
-}
-
-export const unpackAndroidZip = (stagedZip: string): Promise<number> =>
-  invoke<number>('backup_unpack', { path: stagedZip });
-
-export const cleanupAndroidStagedZip = async (): Promise<void> => {
-  await invoke('backup_remove', { names: ['restore-staged.zip'] }).catch(() => {});
-};
+// Android native .zip / .json backup & restore helpers (extracted into backupAndroid.ts).
+export {
+  exportAndroidBackupZip, stageAndroidZip, pickAndroidBackup, unpackAndroidZip, cleanupAndroidStagedZip,
+} from './backupAndroid';
 
 // Stop active imports & pause player before clearing native last-pos ahead of staging/running a restore.
 export const prepareAndroidRestore = async (): Promise<void> => {
@@ -408,7 +300,7 @@ export {
   syncUploadAudio, syncDownloadAudio, syncUploadClipPack, syncDownloadClipPack,
   syncWriteMergePack, syncWriteMergeJson, syncReadMergePack, syncReadMergePackPicture, syncUnpackMergePack,
   syncRekeyFiles, syncClipNetworkOk, pickSyncPackDest,
-  pictureImportPath, pictureImportBytes, pictureFile, pictureB64, picturePackImport,
+  pictureImportPath, pictureImportBytes, pictureFile, pictureB64, picturePackImport, pickPicturePaths,
   ttsCustomSupported, ttsCacheGet, ttsCachePut,
 } from './desktopStream.android';
 

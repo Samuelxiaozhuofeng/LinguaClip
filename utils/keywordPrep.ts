@@ -39,6 +39,9 @@ type KeywordPayload = {
 };
 
 const srtOf = (lines: Line[]) => hashSrt(lines.map(l => l.text).join('\n'));
+// An in-flight job's key: text AND times (the file's srt holds only the text; the AI's
+// items take their start from the lines the job started with).
+const timedOf = (lines: Line[]) => hashSrt(lines.map(l => `${l.startTime}\t${l.text}`).join('\n'));
 export const keywordLines = (subtitleText: string) => parseSRT(subtitleText);
 
 const cjk = /[぀-ヿ㐀-鿿가-힯]/;
@@ -216,7 +219,7 @@ async function askOnce(lines: Line[], lang: Lang, background: boolean): Promise<
 
 export const keywordsOn = (): boolean => getAIConfig().autoKeywords === true;
 
-type Job = { urgent: boolean; cancelled?: boolean; saving?: Promise<void>; promise: Promise<Keywords | null> };
+type Job = { timed: string; lang: Lang; urgent: boolean; cancelled?: boolean; saving?: Promise<void>; promise: Promise<Keywords | null> };
 const jobs = new Map<string, Job>();
 
 // Just the saved file, without asking the AI.
@@ -224,22 +227,41 @@ export async function readKeywords(recordId: string, subtitleText: string): Prom
   return parseKeywordCache(await readCacheText(recordId, 'keywords').catch(() => null), keywordLines(subtitleText));
 }
 
-export const keywordsRunning = (recordId: string): boolean => jobs.has(recordId);
+export const keywordsRunning = (recordId: string): boolean => {
+  const j = jobs.get(recordId);
+  return !!j && !j.cancelled;
+};
 
 // The saved file if it fits, else the AI (when set up). null = none this time (no AI,
-// or it failed: nothing is written, the next open tries again). One job per record.
+// or it failed: nothing is written, the next open tries again). One job per record (+ subtitle text, times & target language).
 export function prepareKeywords(recordId: string, subtitleText: string, urgent = false): Promise<Keywords | null> {
+  const lines = keywordLines(subtitleText);
+  const srt = srtOf(lines);
+  const timed = timedOf(lines);
+  const lang = getLang();
   const running = jobs.get(recordId);
-  if (running) { running.urgent ||= urgent; return running.promise; }
-  const job: Job = { urgent, promise: Promise.resolve(null) };
+  if (running && !running.cancelled && running.timed === timed && running.lang === lang) {
+    running.urgent ||= urgent;
+    return running.promise;
+  }
+  const prevSaving = running?.saving;
+  if (running) running.cancelled = true;
+  const job: Job = { timed, lang, urgent, promise: Promise.resolve(null) };
   job.promise = (async () => {
-    const lines = keywordLines(subtitleText);
+    if (prevSaving) await prevSaving.catch(() => {});
+    if (job.cancelled) return null;
     const saved = parseKeywordCache(await readCacheText(recordId, 'keywords').catch(() => null), lines);
+    if (job.cancelled) return null;
     if (saved || !lines.length || !aiRouter('keywords')) return saved;
-    const lang = getLang();
-    const got = await withAiSlot('cloze', () => askOnce(lines, lang, !job.urgent).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : askOnce(lines, lang, !job.urgent))), () => job.urgent).catch(() => null);
+    const got = await withAiSlot(
+      'cloze',
+      () => (job.cancelled
+        ? Promise.resolve(null)
+        : askOnce(lines, lang, !job.urgent).catch(err => (job.cancelled || skipOuterRetry(err) ? Promise.reject(err) : askOnce(lines, lang, !job.urgent)))),
+      () => job.urgent,
+    ).catch(() => null);
     if (!got || job.cancelled) return null;
-    const file: Keywords = { v: 1, srt: srtOf(lines), lang, ...got };
+    const file: Keywords = { v: 1, srt, lang, ...got };
     job.saving = writeCacheText(recordId, 'keywords', JSON.stringify(file)).catch(() => {});
     await job.saving;
     return file;

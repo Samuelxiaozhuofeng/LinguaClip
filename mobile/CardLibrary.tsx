@@ -57,6 +57,7 @@ const CardRow: React.FC<CardRowProps> = ({ card, swiped, onSwipeChange, onDelete
     if (sched.kind === 'noAudio') return t('review.noAudio');
     if (sched.kind === 'mastered') return t('cards.mastered');
     if (sched.kind === 'dueNow') return t('review.dueToday');
+    if (sched.kind === 'laterToday') return t('review.dueLaterToday');
     if (sched.kind === 'tomorrow') return t('review.dueTomorrow');
     const dateStr = new Date(sched.dueMs).toLocaleDateString(ui === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' });
     return `${dateStr} · ${t('review.dueInDays', { n: sched.days })}`;

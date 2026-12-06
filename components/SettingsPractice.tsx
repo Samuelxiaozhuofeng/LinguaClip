@@ -3,7 +3,7 @@ import { Seg } from './ui';
 import { useT } from '../utils/i18n';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
-  getCondensedPlay, getLooseJudge, getPicturePrewarmVoice, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
+  getCondensedPlay, getLooseJudge, getPictureAutoZoom, getPicturePrewarmVoice, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
   getWatchPrefs, LISTEN_TRIES, saveWatchPrefs, setPicturePrewarmVoice, setPracticeFlag,
 } from '../utils/storage';
 import SettingsFold from './SettingsFold';
@@ -37,6 +37,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [condensedPlay, setCondensedPlay] = useState(getCondensedPlay);
   const [vocabMarks, setVocabMarks] = useState(getVocabMarks);
   const [pictureWords, setPictureWords] = useState(getPictureWords);
+  const [pictureAutoZoom, setPictureAutoZoom] = useState(getPictureAutoZoom);
   const [prewarmVoice, setPrewarmVoice] = useState(getPicturePrewarmVoice);
 
   const SECTION_OPTS = [
@@ -95,6 +96,16 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
             highlighted={highlightId === 's-picture-words'}
             onChange={v => { setPictureWords(v); setPracticeFlag('pictureWords', v); refreshShortcuts(); onSaved?.(); }}
           />
+          {pictureWords && (
+            <SettingSwitchRow
+              id="s-picture-auto-zoom"
+              label={t('picture.autoZoom')}
+              hint={t('picture.autoZoomHint')}
+              checked={pictureAutoZoom}
+              highlighted={highlightId === 's-picture-auto-zoom'}
+              onChange={v => { setPictureAutoZoom(v); setPracticeFlag('pictureAutoZoom', v); onSaved?.(); }}
+            />
+          )}
           {pictureWords && (
             <SettingSwitchRow
               id="s-picture-prewarm"

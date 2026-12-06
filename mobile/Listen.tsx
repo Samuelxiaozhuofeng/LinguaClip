@@ -6,7 +6,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
 import { useT } from '../utils/i18n';
-import { detectLang } from '../utils/dictionary';
+import { resolveDictLang } from '../utils/resolveDictLang';
 import { downloadJa, loadJa, useJaState } from '../utils/japanese';
 import { settleSplits } from '../utils/jaSegments';
 import { addLooked, lookedKey } from '../utils/readLooked';
@@ -70,7 +70,7 @@ export const Listen: React.FC<{
   const failed = L.errorCode ? (L.errorCode === 'listen.failed' ? t('listen.failed') : errText(L.errorCode)) : '';
   const handleBack = () => { L.leavePage(); onBack(); };
 
-  const lang = useMemo(() => detectLang(lines.map(l => l.text)), [lines]);
+  const lang = useMemo(() => resolveDictLang(record.lang, lines.map(l => l.text)), [record.lang, lines]);
   const ja = lang === 'ja';
   useEffect(() => { if (ja) { void loadJa(); settleSplits(record.id, lines.map(l => l.text)).catch(() => {}); } }, [ja, record.id, lines]);
 

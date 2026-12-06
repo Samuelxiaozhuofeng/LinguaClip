@@ -1,5 +1,6 @@
 // 开口练排期、键名与数据结构纯逻辑（Leitner 1/3/7/21 天逐级升档、2000 条上限裁剪、按 videoId 清理）。
 import type { DrillComment, DrillItem, DrillRating } from './contract';
+import { t } from '../i18n';
 
 export const DAY_MS = 86_400_000;
 export const LEITNER_DAYS = [1, 3, 7, 21] as const;
@@ -112,12 +113,22 @@ export function storedAiToDrillItem(s: StoredAiDrillItem, reason: 'ai' | 'due' =
 
 /** 将 AI 点评格式化为可追加到 ReviewCard.ai 备注栏的简短纯文本。 */
 export function formatCommentNote(c: DrillComment): string {
-  const verdictLabel = c.verdict === 'natural' ? '地道' : c.verdict === 'stiff' ? '偏生硬' : '有偏差';
-  const parts = [`[开口练·${verdictLabel}] ${c.note.trim()}`];
+  const verdict = t(
+    c.verdict === 'natural'
+      ? 'speakDrillCard.noteVerdictNatural'
+      : c.verdict === 'stiff'
+        ? 'speakDrillCard.noteVerdictStiff'
+        : 'speakDrillCard.noteVerdictOff',
+  );
+  const parts = [`${t('speakDrillCard.notePrefix', { verdict })} ${c.note.trim()}`];
   const phrase = c.phrase.trim();
   if (phrase) {
-    const zh = c.phraseZh.trim();
-    parts.push(zh ? `更地道：${phrase}（${zh}）` : `更地道：${phrase}`);
+    const meaning = c.phraseZh.trim();
+    parts.push(
+      meaning
+        ? t('speakDrillCard.noteBetterPhraseWithMeaning', { phrase, meaning })
+        : t('speakDrillCard.noteBetterPhrase', { phrase }),
+    );
   }
   return parts.join('\n');
 }

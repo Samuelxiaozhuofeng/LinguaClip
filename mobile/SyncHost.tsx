@@ -3,6 +3,7 @@
 // utils/clips.ts static imports so dist-mobile/ stays 100% PWA-safe (docs/sync.md).
 import React, { useEffect, useRef } from 'react';
 import type { t as tFn } from '../utils/i18n';
+import { isRestorePending, withExclusiveRestoreLock } from '../utils/picture/localLocks';
 import { setClip } from '../utils/review';
 import {
   getSyncRuntimeStatus,
@@ -42,8 +43,11 @@ function resolveOwnDir(): Promise<string> {
 }
 
 async function savePreSnapshot(): Promise<void> {
-  const snap = await snapshot();
-  await putCopy('pre', snap);
+  await withExclusiveRestoreLock(async () => {
+    if (isRestorePending()) throw new Error('restore_pending');
+    const snap = await snapshot({ skipPictures: true });
+    await putCopy('pre', snap);
+  });
 }
 
 async function onWatchPosUpdated(ids: string[]): Promise<void> {

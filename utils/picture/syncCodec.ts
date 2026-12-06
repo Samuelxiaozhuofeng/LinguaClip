@@ -1,15 +1,18 @@
 // 看图学词同步纯编解码与离线包读写（字节 SHA-256 校验、清单构建/解析、.zip/.json 离线包图片导出与应用，零 Tauri 直调）。
+import { stickSupersededPeers } from './stickSuperseded';
 import type { PictureItem, VideoRecord } from '../../types';
 import type { DictLang } from '../dictionary';
 import { getAllVideosFromDB } from '../fileSystemAccess';
 import { isImage } from '../mediaKind';
+import { cleanArticle } from './article';
 import { validBox } from './boxes';
 import { isPictureId, langFromPictureId } from './ids';
 import {
-  gcUnusedPictureImages, getPicturePeerMeta, isValidPictureImageName, listPictureImageKeys,
+  gcUnusedPictureImages, getPictureImageBlob, getPicturePeerMeta, isValidPictureImageName, listPictureImageKeys,
   notifyPictureCopiesChanged, replacePeerScenes, savePictureImage,
   type PictureManifest, type PictureManifestScene, type PicturePeerMeta,
 } from './localCopies';
+import { retainPictureImages, withPictureWriteLock } from './localLocks';
 import { sha256Hex } from '../syncClock';
 import type { SyncPlatform } from '../syncTypes';
 
@@ -126,16 +129,18 @@ export function buildPublishableScenes(records: readonly VideoRecord[]): Picture
 export const manifestScenesHash = (scenes: readonly PictureManifestScene[]): string =>
   sha256Hex(JSON.stringify(scenes));
 
-function parseItem(raw: unknown): PictureItem | null {
+function parseItem(raw: unknown, lang: DictLang): PictureItem | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   if (typeof o.slot !== 'number' || !Number.isInteger(o.slot) || o.slot < 0) return null;
   if (typeof o.word !== 'string' || !o.word.trim()) return null;
   if (typeof o.meaning !== 'string') return null;
   if (!validBox(o.box)) return null;
+  const article = cleanArticle(o.article, lang);
   return {
     slot: o.slot,
     word: o.word,
+    ...(article ? { article } : {}),
     meaning: o.meaning,
     ...(typeof o.phonetic === 'string' ? { phonetic: o.phonetic } : {}),
     ...(typeof o.pos === 'string' ? { pos: o.pos } : {}),
@@ -167,7 +172,8 @@ export function parsePictureManifest(raw: unknown): PictureManifest | null {
     if (typeof o.lang !== 'string' || !KNOWN_LANGS.has(o.lang as DictLang)) return null;
     if (!isValidPictureImageName(o.image)) return null;
     if (!Array.isArray(o.items)) return null;
-    const items = o.items.map(parseItem).filter((it): it is PictureItem => it !== null);
+    const lang = o.lang as DictLang;
+    const items = o.items.map(it => parseItem(it, lang)).filter((it): it is PictureItem => it !== null);
     if (items.length === 0) continue;
     scenes.push({
       id: o.id,
@@ -259,6 +265,8 @@ export async function applyOfflinePictures(
   if (isDesktopPlatform(platform) || packs.length === 0) return false;
   let changed = false;
   const haveKeys = await listPictureImageKeys();
+  // Same as the WebDAV round: judge supersession before and after applying (docs/picture.md §3).
+  await stickSupersededPeers(Date.now()).catch(() => false);
 
   try {
     for (const pack of packs) {
@@ -266,35 +274,63 @@ export async function applyOfflinePictures(
       const prevMeta: PicturePeerMeta | null = await getPicturePeerMeta(pack.from);
       if (pack.manifest.at <= (prevMeta?.appliedAt ?? 0)) continue;
 
-      // Write all needed images BEFORE committing scenes & `appliedAt` so an interrupted import can be retried cleanly.
+      // Pin wanted images while decoding & serialize final completeness check + scene commit with local deletes.
       const wantedImages = [...new Set(pack.manifest.scenes.map(s => s.image).filter(isValidPictureImageName))];
-      for (const name of wantedImages) {
-        if (haveKeys.has(name)) continue;
+      const decodedCache = new Map<string, Blob>();
+      const decodeImage = async (name: string): Promise<Blob | null> => {
+        const cached = decodedCache.get(name);
+        if (cached) return cached;
         const b64 = pack.readImageB64
           ? await pack.readImageB64(name)
           : (pack.images?.[name] ?? null);
-        if (typeof b64 !== 'string') continue;
+        if (typeof b64 !== 'string') return null;
         const bytes = base64ToBytes(b64);
         if (!bytes || !verifyPictureBytes(name, bytes)) {
           throw new Error(`picture:hash_mismatch:${name}`);
         }
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
-        await savePictureImage(name, new Blob([copy], { type: 'image/jpeg' }));
-        haveKeys.add(name);
+        const blob = new Blob([copy], { type: 'image/jpeg' });
+        decodedCache.set(name, blob);
+        return blob;
+      };
+      const ensurePackImages = async (keys: Set<string>): Promise<void> => {
+        for (const name of wantedImages) {
+          if (keys.has(name)) continue;
+          const blob = await decodeImage(name);
+          if (!blob) continue;
+          await savePictureImage(name, blob);
+          keys.add(name);
+        }
+      };
+      const releasePins = retainPictureImages(wantedImages);
+      try {
+        await ensurePackImages(haveKeys);
+        await withPictureWriteLock(async () => {
+          const freshKeys = await listPictureImageKeys();
+          await ensurePackImages(freshKeys);
+          const commitImages = new Map<string, Blob>();
+          for (const name of wantedImages) {
+            const blob = decodedCache.get(name) ?? (await getPictureImageBlob(name)) ?? (await decodeImage(name));
+            if (blob) commitImages.set(name, blob);
+          }
+          await replacePeerScenes(pack.from, pack.manifest.at, pack.manifest.scenes, {
+            etag: prevMeta?.etag,
+            readFailed: false,
+            hidden: false,
+            peerSeenAt: pack.manifest.at,
+            source: prevMeta?.source ?? 'offline',
+            ...(prevMeta?.webdavTarget ? { webdavTarget: prevMeta.webdavTarget } : {}),
+          }, commitImages);
+          for (const k of freshKeys) haveKeys.add(k);
+        });
+      } finally {
+        releasePins();
       }
-
-      await replacePeerScenes(pack.from, pack.manifest.at, pack.manifest.scenes, {
-        etag: prevMeta?.etag,
-        readFailed: false,
-        hidden: false,
-        peerSeenAt: pack.manifest.at,
-        source: prevMeta?.source ?? 'offline',
-        ...(prevMeta?.webdavTarget ? { webdavTarget: prevMeta.webdavTarget } : {}),
-      });
       changed = true;
     }
   } finally {
+    if (await stickSupersededPeers(Date.now()).catch(() => false)) changed = true;
     if (changed) {
       await gcUnusedPictureImages().catch(() => {});
       notifyPictureCopiesChanged();

@@ -5,8 +5,9 @@ import { pictureB64 } from '../desktop';
 import { getLang, t, type Lang } from '../i18n';
 import { getAllCards } from '../review';
 import type { BoxFormat } from './boxes';
+import { defaultDetectQueue, type DetectQueueItemInput, type DetectQueueOptions, type DetectQueueSnapshot } from './detectQueue';
 import { encodePictureError } from './errors';
-import { applyDetectedPicture, getPictureRecord, updatePictureData } from './store';
+import { applyDetectedPicture, getPictureRecord, getPictureRecordStrict, updatePictureData } from './store';
 import { prewarmPictureVoices } from './prewarmVoice';
 import { detectPictureImage, detectSingleBox, fillItemMeanings } from './vision';
 import { filterIgnoredItems, ignoredWordsForPrompt } from './ignore';
@@ -32,6 +33,61 @@ const runningFill = new Set<string>();
 const notices = new Map<string, string>();
 const listeners = new Set<() => void>();
 let jobsVersion = 0;
+
+// Cross-entrypoint serial slot (FIFO concurrency=1 across batch queue, manual redetect, and frameSnap).
+let slotBusy = false;
+const slotWaitingIds = new Set<string>();
+const slotWaiters: Array<{ resolved: boolean; grant: () => void }> = [];
+
+function acquireDetectSlot(id: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (!slotBusy) {
+    slotBusy = true;
+    return Promise.resolve(true);
+  }
+  slotWaitingIds.add(id);
+  return new Promise<boolean>(resolve => {
+    const waiter = {
+      resolved: false,
+      grant: () => {
+        if (waiter.resolved) return;
+        waiter.resolved = true;
+        slotWaitingIds.delete(id);
+        signal.removeEventListener('abort', onAbort);
+        resolve(true);
+      },
+    };
+    const onAbort = () => {
+      if (waiter.resolved) return;
+      waiter.resolved = true;
+      slotWaitingIds.delete(id);
+      const idx = slotWaiters.indexOf(waiter);
+      if (idx >= 0) slotWaiters.splice(idx, 1);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    slotWaiters.push(waiter);
+  });
+}
+
+function cancelWaitingDetectSlot(id: string): boolean {
+  if (!slotWaitingIds.has(id)) return false;
+  const active = runningDetect.get(id);
+  if (!active) return false;
+  runningDetect.delete(id);
+  active.controller.abort();
+  emitJobs();
+  return true;
+}
+
+function releaseDetectSlot(): void {
+  const next = slotWaiters.shift();
+  if (next) {
+    next.grant();
+    return;
+  }
+  slotBusy = false;
+}
 
 function emitJobs(): void {
   jobsVersion++;
@@ -70,18 +126,48 @@ export function clearDetectNotice(id: string): void {
 }
 
 export function cancelDetectJob(id: string): void {
+  const removed = defaultDetectQueue.remove(id);
   const active = runningDetect.get(id);
   if (active) {
     runningDetect.delete(id);
     active.controller.abort();
     emitJobs();
   }
-  if (notices.delete(id)) emitJobs();
+  if (notices.delete(id) && !removed && !active) emitJobs();
+}
+
+// Queued = not yet talking to the AI: still in the batch queue, or started but waiting for the single vision slot.
+export function isQueuedDetect(id: string): boolean {
+  return defaultDetectQueue.isQueued(id) || slotWaitingIds.has(id);
+}
+
+export function getDetectQueueSnapshot(): DetectQueueSnapshot {
+  return defaultDetectQueue.getSnapshot();
+}
+
+export function enqueueDetectJobs(
+  items: readonly (string | DetectQueueItemInput)[],
+  opts?: DetectQueueOptions,
+): Promise<DetectJobResult[]> {
+  return defaultDetectQueue.enqueue(items, opts);
+}
+
+export function cancelPendingDetectQueue(): number {
+  return defaultDetectQueue.cancelPending();
+}
+
+export function dismissDetectQueue(): void {
+  defaultDetectQueue.dismiss();
+}
+
+export function resetDetectQueueForTest(): void {
+  defaultDetectQueue.reset();
 }
 
 /**
  * Run AI object detection for a picture record.
  * - Single-flight per picture id (in-memory only; never stored in IDB).
+ * - If already waiting in the sequential detect queue, reuses that queued promise without double-charging.
  * - Captures `rev` and `image` before request; if `rev` changed while in-flight,
  *   discards result and records a non-blocking stale notice.
  * - If record was deleted or image replaced, silently discards.
@@ -99,30 +185,54 @@ export function runDetectJob(
 ): Promise<DetectJobResult> {
   const existing = runningDetect.get(id);
   if (existing) return existing.promise;
+  const queued = defaultDetectQueue.getPromise(id);
+  if (queued) return queued;
+  return runDetectJobDirect(id, opts);
+}
+
+function runDetectJobDirect(
+  id: string,
+  opts?: {
+    uiLang?: Lang;
+    endpoint?: VisionEndpoint;
+    boxFormat?: BoxFormat;
+    readImageB64?: (imageName: string, maxSide: number) => Promise<string>;
+    background?: boolean;
+  },
+): Promise<DetectJobResult> {
+  const existing = runningDetect.get(id);
+  if (existing) return existing.promise;
 
   const controller = new AbortController();
   const promise = (async (): Promise<DetectJobResult> => {
-    const startRec = await getPictureRecord(id);
-    if (!startRec?.picture?.image || !startRec.lang) {
-      return { status: 'missing' };
-    }
-    const expectedImage = startRec.picture.image;
-    const startRev = startRec.picture.rev;
-    const lang = startRec.lang;
-    const level = startRec.picture.level;
-
-    notices.delete(id);
-    // Clear previous detect error without bumping rev.
-    if (startRec.picture.detect?.error) {
-      await updatePictureData(id, cur => {
-        if (cur.image !== expectedImage) return null;
-        const { detect: _drop, ...rest } = cur;
-        return rest;
-      }).catch(() => {});
-    }
-    emitJobs();
-
+    let acquired = false;
+    let expectedImage: string | null = null;
     try {
+      acquired = await acquireDetectSlot(id, controller.signal);
+      if (!acquired || controller.signal.aborted) return { status: 'aborted' };
+
+      const startRec = await getPictureRecordStrict(id);
+      if (controller.signal.aborted) return { status: 'aborted' };
+      if (!startRec?.picture?.image || !startRec.lang) {
+        return { status: 'missing' };
+      }
+      expectedImage = startRec.picture.image;
+      const startRev = startRec.picture.rev;
+      const lang = startRec.lang;
+      const level = startRec.picture.level;
+      const sourceLine = startRec.picture.source?.line;
+
+      notices.delete(id);
+      // Clear previous detect error without bumping rev.
+      if (startRec.picture.detect?.error) {
+        await updatePictureData(id, cur => {
+          if (cur.image !== expectedImage) return null;
+          const { detect: _drop, ...rest } = cur;
+          return rest;
+        }).catch(() => {});
+      }
+      emitJobs();
+
       const readB64 = opts?.readImageB64 ?? pictureB64;
       const b64 = await readB64(expectedImage, 1024);
       if (controller.signal.aborted) return { status: 'aborted' };
@@ -136,6 +246,7 @@ export function runDetectJob(
         signal: controller.signal,
         background: opts?.background,
         avoidWords: ignoredWordsForPrompt(lang),
+        sourceLine,
       });
       if (controller.signal.aborted) return { status: 'aborted' };
 
@@ -181,12 +292,15 @@ export function runDetectJob(
       if (controller.signal.aborted) return { status: 'aborted' };
       const message = encodePictureError(err);
       // Persist error code only if record still exists and still points to the same image; never clear existing items.
-      await updatePictureData(id, cur => {
-        if (cur.image !== expectedImage) return null;
-        return { ...cur, detect: { error: message } };
-      }).catch(() => {});
+      if (expectedImage) {
+        await updatePictureData(id, cur => {
+          if (cur.image !== expectedImage) return null;
+          return { ...cur, detect: { error: message } };
+        }).catch(() => {});
+      }
       return { status: 'error', error: message };
     } finally {
+      if (acquired) releaseDetectSlot();
       if (runningDetect.get(id)?.controller === controller) {
         runningDetect.delete(id);
       }
@@ -198,6 +312,15 @@ export function runDetectJob(
   emitJobs();
   return promise;
 }
+
+defaultDetectQueue.configure({
+  run: runDetectJobDirect,
+  isRunning: isDetectingPicture,
+  getRunningPromise: id => runningDetect.get(id)?.promise ?? null,
+  getRecordName: async id => (await getPictureRecord(id))?.displayName ?? null,
+  cancelIfWaiting: cancelWaitingDetectSlot,
+  notify: emitJobs,
+});
 
 /**
  * Background-fill blank meanings / sentenceMeanings (e.g. built-in packs under English UI).
@@ -308,6 +431,8 @@ export async function runFillSingleBoxJob(
         if (it.slot !== slot) return it;
         if (normWord(it.word) !== snapshotWord || !sameBox(it.box, snapshotBox)) return it;
         const word = !it.word.trim() && filled.word ? filled.word : it.word;
+        // '' = the user cleared the article in 改框; only a never-set article is filled.
+        const article = it.article === undefined && filled.article ? filled.article : it.article;
         const meaning = !it.meaning.trim() && filled.meaning ? filled.meaning : it.meaning;
         const phonetic = !it.phonetic?.trim() && filled.phonetic ? filled.phonetic : it.phonetic;
         const pos = !it.pos?.trim() && filled.pos ? filled.pos : it.pos;
@@ -316,6 +441,7 @@ export async function runFillSingleBoxJob(
         const sentenceMeaning = !it.sentenceMeaning?.trim() && filled.sentenceMeaning ? filled.sentenceMeaning : it.sentenceMeaning;
         if (
           word === it.word
+          && article === it.article
           && meaning === it.meaning
           && phonetic === it.phonetic
           && pos === it.pos
@@ -327,6 +453,7 @@ export async function runFillSingleBoxJob(
         return {
           ...it,
           word,
+          ...(article ? { article } : {}),
           meaning,
           ...(phonetic ? { phonetic } : {}),
           ...(pos ? { pos } : {}),

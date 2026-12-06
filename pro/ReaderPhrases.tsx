@@ -27,6 +27,8 @@ export function usePhrases(record: VideoRecord, lines: Subtitle[]) {
   const [marksOn, setMarksOn] = useState(() => getWatchPrefs().phraseMarks);
 
   useEffect(() => {
+    setItems(null);
+    setActive(null);
     if (!phrasesOn()) return;
     let live = true;
     readPhrases(record.id, record.subtitleText).then(saved => { // saved: shown at once, no "finding…" first
@@ -65,8 +67,9 @@ export function usePhrases(record: VideoRecord, lines: Subtitle[]) {
       list.push({ from: p.at, to: p.at + p.text.length, hot });
       out.set(p.sub.id, list);
     };
-    if (marksOn && Array.isArray(state)) state.forEach(g => g.places.forEach(p => { if (p !== active) add(p, false); }));
-    if (active) add(active, true);
+    const validActive = active && Array.isArray(state) && state.some(g => g.places.includes(active)) ? active : null;
+    if (marksOn && Array.isArray(state)) state.forEach(g => g.places.forEach(p => { if (p !== validActive) add(p, false); }));
+    if (validActive) add(validActive, true);
     return out;
   }, [state, marksOn, active]);
 

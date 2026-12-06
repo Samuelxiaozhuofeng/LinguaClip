@@ -45,3 +45,7 @@ export async function clearAndroidJobTmp(_id: string): Promise<void> {}
 export async function sweepAndroidMediaOrphans(): Promise<number> {
   return 0;
 }
+
+export async function pickAndroidImage(): Promise<{ blob: Blob; name: string } | null> {
+  return null;
+}

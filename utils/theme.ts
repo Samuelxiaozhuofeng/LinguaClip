@@ -6,12 +6,19 @@
 import { useEffect, useState } from 'react';
 
 export type ThemePref = 'system' | 'light' | 'dark';
+export type ThemeApplyListener = (info: { dark: boolean; color: string }) => void;
 
 const KEY = 'linguaclip_theme';
 const EVENT = 'linguaclip-theme';
 
 // The pick of this session when storage refuses to save it (private mode).
 let unsaved: ThemePref | null = null;
+let onThemeApply: ThemeApplyListener | null = null;
+
+// Optional hook for native shells (e.g. Android status/navigation bars) to mirror the active theme.
+export const setThemeApplyListener = (fn: ThemeApplyListener | null) => {
+  onThemeApply = fn;
+};
 
 export const getThemePref = (): ThemePref => {
   if (unsaved) return unsaved;
@@ -35,8 +42,10 @@ export const applyTheme = () => {
   root.classList.toggle('dark', dark);
   root.style.colorScheme = dark ? 'dark' : 'light';
   // Phone status bar / PWA chrome follows the page ground.
+  const color = (typeof getComputedStyle === 'function' ? getComputedStyle(root).getPropertyValue('--theme-color').trim() : '') || (dark ? '#171615' : '#FAFAFA');
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', getComputedStyle(root).getPropertyValue('--theme-color').trim() || (dark ? '#171615' : '#FAFAFA'));
+  if (meta) meta.setAttribute('content', color);
+  try { onThemeApply?.({ dark, color }); } catch (e) { console.error('[theme listener]', e); }
 };
 
 export const setThemePref = (pref: ThemePref) => {

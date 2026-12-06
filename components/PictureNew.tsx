@@ -1,26 +1,33 @@
-// 新建图片场景弹窗：三选一（现成场景 / 用我的图 / AI 画一张），支持选图与拖入、两步生图/导入与识图进度。
+// 新建图片场景弹窗：三选一（现成场景 / 用我的图 / AI 画一张），支持多选、拖入、粘贴截图与排队识图进度。
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FolderOpen, Image as ImageIcon, Loader2, Sparkles, Upload, X } from 'lucide-react';
+import { Image as ImageIcon, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import type { VideoRecord } from '../types';
+import { usePicturePaste } from '../hooks/usePicturePaste';
 import { DECK_LANGS, langName } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
-import { PictureToPhoneNote } from './PictureToPhoneNote';
-import { fileNameFromPath, isPictureFile, listenDragDrop, pickPicturePath, pictureImportPath } from '../utils/desktop';
+import { fileNameFromPath, isPictureFile, listenDragDrop, pickPicturePaths, pictureImportBytes, pictureImportPath } from '../utils/desktop';
 import { useLang, useT } from '../utils/i18n';
+import { formatPictureError } from '../utils/picture/errors';
+import { importPastedPictureBatch, importPicturePathBatch, type BatchImportResult } from '../utils/picture/batchImport';
 import { isGenReady, isVisionReady } from '../utils/picture/config';
 import { runDetectJob } from '../utils/picture/jobs';
 import { listPacks, openOrCreatePack, PACK_LANGS, type PackLang } from '../utils/picture/packs';
+import { blobToImportBase64, isHeicBlob, pastedPictureTitle } from '../utils/picture/paste';
 import { createPictureRecord, getPictureRecord } from '../utils/picture/store';
+import { getPictureUploadPrefs, savePictureUploadPrefs } from '../utils/picture/uploadPrefs';
 import { IS_WINDOWS } from '../utils/platform';
 import PictureNewGen from './PictureNewGen';
+import PictureNewUpload from './PictureNewUpload';
 import { Btn, Card, Seg } from './ui';
 
 type SourceTab = 'pack' | 'upload' | 'gen';
 
 interface PictureNewProps {
   initialPath?: string | null;
+  initialPaths?: string[] | null;
   onClose: () => void;
   onCreated: (record: VideoRecord) => void;
+  onBatchCreated?: (created: VideoRecord[], failedCount: number, detecting: boolean) => void;
   onOpenSettings: () => void;
 }
 
@@ -31,20 +38,31 @@ function stripExt(name: string): string {
   return name.replace(/\.[^./\\]+$/, '').trim() || name;
 }
 
-const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, onCreated, onOpenSettings }) => {
+function resolveInitialPaths(initialPath?: string | null, initialPaths?: string[] | null): string[] {
+  return [...new Set([...(initialPaths ?? []), ...(initialPath ? [initialPath] : [])].filter(Boolean))];
+}
+
+const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, initialPaths = null, onClose, onCreated, onBatchCreated, onOpenSettings }) => {
   const t = useT();
   const uiLang = useLang();
-  const [tab, setTab] = useState<SourceTab>(initialPath ? 'upload' : 'pack');
-  const [packLang, setPackLang] = useState<PackLang>('en');
-  const [uploadLang, setUploadLang] = useState<DictLang>('en');
-  const [level, setLevel] = useState<'daily' | 'advanced'>('daily');
-  const [filePath, setFilePath] = useState<string | null>(initialPath);
+  const initialFiles = resolveInitialPaths(initialPath, initialPaths);
+  const initKey = initialFiles.join('\n');
+  const initPrefs = useRef(getPictureUploadPrefs());
+  const [tab, setTab] = useState<SourceTab>(initialFiles.length ? 'upload' : 'pack');
+  const [packLang, setPackLang] = useState<PackLang>(
+    PACK_LANGS.includes(initPrefs.current.lang as PackLang) ? (initPrefs.current.lang as PackLang) : 'en',
+  );
+  const [uploadLang, setUploadLang] = useState<DictLang>(initPrefs.current.lang);
+  const [level, setLevel] = useState<'daily' | 'advanced'>(initPrefs.current.level);
+  const [filePaths, setFilePaths] = useState<string[]>(initialFiles);
   const [busyPack, setBusyPack] = useState<string | null>(null);
   const [step, setStep] = useState<{ pct: number; text: string; record?: VideoRecord } | null>(null);
   const [genBusy, setGenBusy] = useState(false);
   const [genBgClose, setGenBgClose] = useState(false);
   const [error, setError] = useState('');
   const mounted = useRef(true);
+  const lockRef = useRef(false);
+  const dialogWrapRef = useRef<HTMLDivElement | null>(null);
 
   const handleGenBusy = useCallback((busy: boolean, canCloseInBg: boolean) => {
     setGenBusy(busy);
@@ -53,6 +71,7 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
 
   const canClose = !busyPack && !step && (!genBusy || genBgClose);
   const lockTabs = !!step || genBusy;
+  lockRef.current = !!busyPack || lockTabs;
 
   useEffect(() => {
     mounted.current = true;
@@ -60,12 +79,11 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
   }, []);
 
   useEffect(() => {
-    if (initialPath) {
-      setTab('upload');
-      setFilePath(initialPath);
-      setError('');
-    }
-  }, [initialPath]);
+    if (!initKey || lockRef.current) return;
+    setTab('upload');
+    setFilePaths(initKey.split('\n'));
+    setError('');
+  }, [initKey]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -78,16 +96,17 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, canClose]);
 
-  // Allow dropping a picture directly onto the modal.
+  // Allow dropping one or more pictures directly onto the modal.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     listenDragDrop({
       onDrop: (paths) => {
-        const pic = paths.find(isPictureFile);
-        if (pic) {
+        if (lockRef.current) return;
+        const pics = paths.filter(isPictureFile);
+        if (pics.length > 0) {
           setTab('upload');
-          setFilePath(pic);
+          setFilePaths(prev => (prev.length === 0 ? [...new Set(pics)] : [...new Set([...prev, ...pics])]));
           setError('');
         }
       },
@@ -112,35 +131,39 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
     }
   };
 
-  const handlePickFile = async () => {
-    const picked = await pickPicturePath();
-    if (picked) {
-      setFilePath(picked);
+  const handlePickFile = async (mode: 'replace' | 'append' = 'replace') => {
+    const picked = await pickPicturePaths();
+    if (picked.length > 0) {
+      setFilePaths(prev => (mode === 'append' ? [...new Set([...prev, ...picked])] : [...new Set(picked)]));
       setError('');
     }
   };
 
-  const handleImportUpload = async (detect: boolean) => {
-    if (!filePath || step) return;
-    if (IS_WINDOWS && /\.(heic|heif)$/i.test(filePath)) {
-      setError(t('picture.heicWinErr'));
-      return;
-    }
+  const handleUploadLangChange = (l: DictLang) => {
+    setUploadLang(l);
+    if (PACK_LANGS.includes(l as PackLang)) setPackLang(l as PackLang);
+    savePictureUploadPrefs({ lang: l });
+  };
+  const handleLevelChange = (lv: 'daily' | 'advanced') => {
+    setLevel(lv);
+    savePictureUploadPrefs({ level: lv });
+  };
+
+  const finishSingleRecord = async (
+    loadImage: () => Promise<{ name: string; displayName: string }>,
+    detect: boolean,
+    langOverride?: DictLang,
+  ) => {
     setError('');
     setStep({ pct: 30, text: t('picture.stepImporting') });
     let created: VideoRecord;
     try {
-      const imported = await pictureImportPath(filePath);
-      created = await createPictureRecord({
-        lang: uploadLang,
-        displayName: stripExt(fileNameFromPath(filePath)),
-        image: imported.name,
-        level,
-      });
+      const { name, displayName } = await loadImage();
+      created = await createPictureRecord({ lang: langOverride ?? uploadLang, displayName, image: name, level });
     } catch (err) {
       if (mounted.current) {
         setStep(null);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatPictureError(err, t) || t('common.failed'));
       }
       return;
     }
@@ -168,6 +191,80 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
     onCreated(fresh);
   };
 
+  const finishBatch = (res: BatchImportResult) => {
+    if (!mounted.current) return;
+    setStep(null);
+    if (res.created.length === 0) {
+      setError(res.failed[0]?.error ? formatPictureError(res.failed[0].error, t) : t('common.failed'));
+      return;
+    }
+    if (onBatchCreated) onBatchCreated(res.created, res.failed.length, res.detecting);
+    else onCreated(res.created[0]);
+  };
+
+  const handleImportUpload = async (detect: boolean) => {
+    if (filePaths.length === 0 || step) return;
+    if (filePaths.length === 1) {
+      const single = filePaths[0];
+      if (IS_WINDOWS && /\.(heic|heif)$/i.test(single)) {
+        setError(t('picture.heicWinErr'));
+        return;
+      }
+      await finishSingleRecord(async () => {
+        const imported = await pictureImportPath(single);
+        return { name: imported.name, displayName: stripExt(fileNameFromPath(single)) };
+      }, detect);
+      return;
+    }
+    setError('');
+    setStep({ pct: 20, text: t('picture.stepImportingBatch', { i: 1, n: filePaths.length }) });
+    const res = await importPicturePathBatch(filePaths, {
+      lang: uploadLang,
+      level,
+      detect,
+      uiLang,
+      onProgress: (i, n) => {
+        if (mounted.current) setStep({ pct: Math.min(95, Math.round((i / n) * 85) + 10), text: t('picture.stepImportingBatch', { i, n }) });
+      },
+    });
+    finishBatch(res);
+  };
+
+  usePicturePaste({
+    enabled: !busyPack && !step && !genBusy,
+    activeDialogRef: dialogWrapRef,
+    onPasteImages: files => {
+      if (lockRef.current || files.length === 0) return;
+      const pasteLang: DictLang = tab === 'pack' ? packLang : uploadLang;
+      if (pasteLang !== uploadLang) handleUploadLangChange(pasteLang);
+      setTab('upload');
+      setError('');
+      if (files.length === 1) {
+        const file = files[0];
+        if (IS_WINDOWS && isHeicBlob(file)) {
+          setError(t('picture.heicWinErr'));
+          return;
+        }
+        void finishSingleRecord(async () => {
+          const b64 = await blobToImportBase64(file);
+          const imported = await pictureImportBytes(b64);
+          return { name: imported.name, displayName: pastedPictureTitle(file, new Date(), uiLang) };
+        }, visionReady, pasteLang);
+        return;
+      }
+      setStep({ pct: 20, text: t('picture.stepImportingBatch', { i: 1, n: files.length }) });
+      void importPastedPictureBatch(files, {
+        lang: pasteLang,
+        level,
+        detect: visionReady,
+        uiLang,
+        onProgress: (i, n) => {
+          if (mounted.current) setStep({ pct: Math.min(95, Math.round((i / n) * 85) + 10), text: t('picture.stepImportingBatch', { i, n }) });
+        },
+      }).then(finishBatch);
+    },
+  });
+
   const sourceCards: { id: SourceTab; icon: React.ReactNode; title: string; desc: string; note?: string }[] = [
     { id: 'pack', icon: <ImageIcon size={16} />, title: t('picture.srcPack'), desc: t('picture.srcPackDesc') },
     { id: 'upload', icon: <Upload size={16} />, title: t('picture.srcUpload'), desc: t('picture.srcUploadDesc') },
@@ -182,6 +279,7 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
 
   return (
     <div
+      ref={dialogWrapRef}
       className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 fade-in"
       onClick={() => { if (canClose) onClose(); }}
     >
@@ -237,7 +335,7 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
                   size="sm"
                   className="flex-wrap"
                   value={packLang}
-                  onChange={setPackLang}
+                  onChange={l => { setPackLang(l); handleUploadLangChange(l); }}
                   options={PACK_LANGS.map(l => ({ value: l, label: langName(l, uiLang, l) }))}
                 />
               </div>
@@ -274,101 +372,32 @@ const PictureNew: React.FC<PictureNewProps> = ({ initialPath = null, onClose, on
           )}
 
           {tab === 'upload' && (
-            <div className="space-y-4">
-              <div
-                onClick={() => { if (!step) void handlePickFile(); }}
-                className="rounded-xl border border-dashed border-faint bg-paper hover:border-accent transition-colors px-5 py-7 text-center cursor-pointer"
-              >
-                <FolderOpen size={24} className="mx-auto text-mute mb-2" />
-                {filePath ? (
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-ink break-all">{fileNameFromPath(filePath)}</p>
-                    <p className="text-xs text-accent">{t('picture.uploadChange')}</p>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-ink">{t('picture.uploadDrop')}</p>
-                    <p className="text-xs text-mute">
-                      {t(IS_WINDOWS ? 'picture.uploadFormatsWin' : 'picture.uploadFormatsMac')}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-medium text-mute">{t('picture.langLabel')}</span>
-                  <Seg<DictLang>
-                    size="sm"
-                    className="flex-wrap"
-                    value={uploadLang}
-                    onChange={setUploadLang}
-                    options={UPLOAD_LANGS.map(l => ({ value: l, label: langName(l, uiLang, l) }))}
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-mute">{t('picture.levelLabel')}</span>
-                  <Seg<'daily' | 'advanced'>
-                    size="sm"
-                    value={level}
-                    onChange={setLevel}
-                    options={[
-                      { value: 'daily', label: t('picture.levelDaily') },
-                      { value: 'advanced', label: t('picture.levelAdvanced') },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              {!visionReady && (
-                <div className="rounded-xl bg-accent-soft/70 border border-accent/25 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-ink">{t('picture.needVision')}</span>
-                  <Btn size="sm" flat onClick={onOpenSettings} className="!text-accent">
-                    {t('picture.goSettings')}
-                  </Btn>
-                </div>
-              )}
-
-              {step ? (
-                <div className="space-y-2 pt-1">
-                  <div className="h-1.5 rounded-full bg-shade overflow-hidden">
-                    <div className="h-full bg-accent transition-all duration-300" style={{ width: `${step.pct}%` }} />
-                  </div>
-                  <div className="flex items-center justify-between gap-3 text-xs text-mute">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Loader2 size={13} className="animate-spin" /> {step.text}
-                    </span>
-                    {step.record && (
-                      <Btn size="sm" flat onClick={() => onCreated(step.record!)}>
-                        {t('picture.stepOpenNow')}
-                      </Btn>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  {!filePath && (
-                    <Btn size="sm" onClick={() => void handlePickFile()}>{t('picture.uploadPick')}</Btn>
-                  )}
-                  <Btn size="sm" flat disabled={!filePath} onClick={() => void handleImportUpload(false)}>
-                    {t('picture.uploadOnly')}
-                  </Btn>
-                  <Btn size="sm" tone="accent" disabled={!filePath || !visionReady} onClick={() => void handleImportUpload(true)}>
-                    {t('picture.uploadStart')}
-                  </Btn>
-                </div>
-              )}
-
-              <p className="text-xs text-mute pt-2 border-t border-dashed border-line leading-relaxed">
-                {t('picture.uploadNote')}
-              </p>
-              <PictureToPhoneNote />
-            </div>
+            <PictureNewUpload
+              langs={UPLOAD_LANGS}
+              uiLang={uiLang}
+              uploadLang={uploadLang}
+              onLangChange={handleUploadLangChange}
+              level={level}
+              onLevelChange={handleLevelChange}
+              filePaths={filePaths}
+              onRemoveFile={p => setFilePaths(prev => prev.filter(x => x !== p))}
+              onClearFiles={() => setFilePaths([])}
+              onPickFiles={mode => { void handlePickFile(mode); }}
+              visionReady={visionReady}
+              step={step}
+              onImport={detect => { void handleImportUpload(detect); }}
+              onOpenRecord={onCreated}
+              onOpenSettings={onOpenSettings}
+            />
           )}
 
           {tab === 'gen' && (
             <PictureNewGen
               langs={UPLOAD_LANGS}
+              lang={uploadLang}
+              onLangChange={handleUploadLangChange}
+              level={level}
+              onLevelChange={handleLevelChange}
               busy={genBusy}
               onBusyChange={handleGenBusy}
               onCreated={onCreated}

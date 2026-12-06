@@ -6,6 +6,7 @@ import { getAllCards } from '../review';
 import type { ReviewCard } from '../reviewSchedule';
 import { getSpeakDrillBand, getUserLevel } from '../storage';
 import { getAllVideoRecords, getVideoRecord } from '../videoStorage';
+import { isPictureId, langFromPictureId } from '../picture/ids';
 import type { DrillItem, DrillReason, DrillRoundPlan } from './contract';
 import { classifyLineLevel, targetLevelsFor } from './level';
 import {
@@ -129,16 +130,47 @@ function selectSpacedCandidates(
 
 export async function listDrillLangsData(deps: PickerDeps = {}): Promise<{ lang: string; count: number }[]> {
   const uiLang = deps.uiLang ?? getLang();
-  const records = await (deps.listVideos ?? getAllVideoRecords)();
+  const [records, cards] = await Promise.all([
+    (deps.listVideos ?? getAllVideoRecords)(),
+    (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
+  ]);
   const counts = new Map<string, number>();
   for (const r of records) {
     if (!isEligibleRecord(r, uiLang)) continue;
     const lang = resolveDrillLang(r);
     counts.set(lang, (counts.get(lang) ?? 0) + 1);
   }
+  const picScenesByLang = new Map<string, Set<string>>();
+  for (const c of cards) {
+    if (c.deck !== 'word' || !isPictureId(c.videoId) || !c.word?.trim()) continue;
+    const lang = langFromPictureId(c.videoId);
+    if (!lang || lang === uiLang) continue;
+    let set = picScenesByLang.get(lang);
+    if (!set) { set = new Set(); picScenesByLang.set(lang, set); }
+    set.add(c.videoId);
+  }
+  for (const [lang, scenes] of picScenesByLang) {
+    if (!counts.has(lang)) counts.set(lang, scenes.size);
+  }
   return [...counts.entries()]
     .map(([lang, count]) => ({ lang, count }))
     .sort((a, b) => b.count - a.count || a.lang.localeCompare(b.lang));
+}
+
+function latestPictureWordLang(cards: readonly ReviewCard[], uiLang: string): string | undefined {
+  let bestLang: string | undefined;
+  let bestAt = -Infinity;
+  for (const c of cards) {
+    if (c.deck !== 'word' || !isPictureId(c.videoId) || !c.word?.trim()) continue;
+    const lang = langFromPictureId(c.videoId);
+    if (!lang || lang === uiLang) continue;
+    const at = Number.isFinite(c.createdAt) ? c.createdAt : 0;
+    if (at > bestAt) {
+      bestAt = at;
+      bestLang = lang;
+    }
+  }
+  return bestLang;
 }
 
 export async function buildAutoRoundData(
@@ -167,7 +199,9 @@ export async function buildAutoRoundData(
   let targetLang = opts.lang;
   if (!targetLang) {
     const sorted = [...eligibleAll].sort((a, b) => (b.lastPracticed ?? 0) - (a.lastPracticed ?? 0));
-    targetLang = sorted[0] ? resolveDrillLang(sorted[0]) : (aiItems[0]?.lang ?? (uiLang === 'zh' ? 'en' : 'ja'));
+    targetLang = sorted[0]
+      ? resolveDrillLang(sorted[0])
+      : (aiItems[0]?.lang ?? latestPictureWordLang(cards, uiLang) ?? (uiLang === 'zh' ? 'en' : 'ja'));
   }
 
   const langRecords = eligibleAll.filter(r => resolveDrillLang(r) === targetLang);

@@ -7,9 +7,10 @@
  */
 import type { ReviewCard } from './review';
 import { isPictureId } from './picture/ids';
-import { compareStamp } from './syncClock';
 import { mergeCard } from './syncCardMerge';
 import { mergeAudioRelay } from './syncAudioMerge';
+import { mergePositions, mergeReadLookedAndGloss } from './syncPositions';
+import { computeMergeSummaryAndAlert } from './syncSafety';
 import {
   buildRedirects, buildWinnerAlignmentIndex, mergeDaysDev, mergeSettings, mergeTwoVideos,
   remapCardIdString, remapSnapshot, resolveVideoPathForLocal, sortObj,
@@ -17,8 +18,7 @@ import {
 import {
   ACTIVE_PEER_WINDOW_MS, SYNC_FORMAT, TOMBSTONE_GC_AGE_MS,
   type CardSyncMeta, type DeviceSnapshot, type MergeOptions, type MergeResult, type NeededClip,
-  type PosAtMap, type SafetyAlert, type SyncPlatform,
-  type SyncPositions, type SyncTombstones, type SyncVideoHeader, type VideoPosAt, type VideoTombstone,
+  type SyncPlatform, type SyncTombstones, type SyncVideoHeader, type VideoTombstone,
 } from './syncTypes';
 import { mergeVocabSnapshots, type VocabEntry } from './vocabSync';
 import {
@@ -48,93 +48,6 @@ function findPackForClip(clipPacks: Record<string, string[]> | undefined, file: 
     if (clipPacks[name]?.includes(file)) return name;
   }
   return undefined;
-}
-
-function relistenKey(r: SyncVideoHeader['relisten']): string {
-  return r ? `${r.round}:${r.dueAt}:${r.lastMissed}:${r.prevMissed ?? ''}` : '';
-}
-
-function videoChanged(a: SyncVideoHeader, b: SyncVideoHeader): boolean {
-  return (
-    a.displayName !== b.displayName || a.srtHash !== b.srtHash ||
-    a.currentSubtitleIndex !== b.currentSubtitleIndex || a.currentSectionIndex !== b.currentSectionIndex ||
-    a.completionRate !== b.completionRate || a.lastPracticed !== b.lastPracticed ||
-    a.totalPracticeTime !== b.totalPracticeTime || a.learningMode !== b.learningMode ||
-    a.blurPlaybackMode !== b.blurPlaybackMode || a.lang !== b.lang ||
-    relistenKey(a.relisten) !== relistenKey(b.relisten)
-  );
-}
-
-function cardChanged(a: ReviewCard, b: ReviewCard): boolean {
-  return (
-    a.text !== b.text ||
-    a.saved !== b.saved || a.mastered !== b.mastered || a.ankiAt !== b.ankiAt ||
-    a.definition !== b.definition || a.example !== b.example || a.ai !== b.ai ||
-    a.reasons.join(',') !== b.reasons.join(',') || a.fsrs.due !== b.fsrs.due ||
-    a.fsrs.reps !== b.fsrs.reps || a.fsrs.lapses !== b.fsrs.lapses || a.fsrs.last_review !== b.fsrs.last_review
-  );
-}
-
-function mergePositions(
-  local: DeviceSnapshot,
-  allSnapshots: DeviceSnapshot[],
-  liveVideos: Map<string, SyncVideoHeader>,
-  resolveId: (id: string) => string,
-): { positions: SyncPositions; posAt: PosAtMap; watchPosUpdatedIds: string[] } {
-  const positions: SyncPositions = { watch: {}, custom: {}, read: {}, lastWay: {} };
-  const posAt: PosAtMap = {};
-  const watchPosUpdatedIds: string[] = [];
-
-  const extract = <T>(
-    s: DeviceSnapshot,
-    map: Record<string, T> | undefined,
-    tsField: 'watch' | 'custom' | 'read' | 'lastWay',
-    byField: 'watchBy' | 'customBy' | 'readBy' | 'lastWayBy',
-  ) => {
-    const out = new Map<string, { val: T; ts: number; by: string }>();
-    if (!map) return out;
-    for (const [rawVid, val] of Object.entries(map)) {
-      if (val === undefined) continue;
-      const vid = resolveId(rawVid);
-      const rawAt = s.posAt?.[rawVid];
-      const ts = typeof rawAt === 'number' ? rawAt : (rawAt?.[tsField] ?? 0);
-      const by = typeof rawAt === 'object' && rawAt?.[byField] ? rawAt[byField]! : s.devId;
-      const prev = out.get(vid);
-      if (!prev || compareStamp(ts, by, prev.ts, prev.by) > 0) out.set(vid, { val, ts, by });
-    }
-    return out;
-  };
-
-  const specs = [['watch', 'watch', 'watchBy'], ['custom', 'custom', 'customBy'], ['read', 'read', 'readBy'], ['lastWay', 'lastWay', 'lastWayBy']] as const;
-
-  for (const [field, tsField, byField] of specs) {
-    const localMap = extract(local, local.positions?.[field] as Record<string, unknown>, tsField, byField);
-    const allMaps = allSnapshots.map(s => extract(s, s.positions?.[field] as Record<string, unknown>, tsField, byField));
-    const vids = new Set<string>();
-    for (const m of allMaps) for (const k of m.keys()) if (liveVideos.has(k)) vids.add(k);
-
-    for (const vid of Array.from(vids).sort()) {
-      let best: { val: unknown; ts: number; by: string } | null = null;
-      for (const m of allMaps) {
-        const cur = m.get(vid);
-        if (cur && (!best || compareStamp(cur.ts, cur.by, best.ts, best.by) > 0)) best = cur;
-      }
-      if (!best) continue;
-      (positions[field] as Record<string, unknown>)[vid] = best.val;
-      const entry = (posAt[vid] ??= {}) as VideoPosAt;
-      if (best.ts > 0) { entry[tsField] = best.ts; entry[byField] = best.by; }
-      if (field === 'watch') {
-        const prevLocal = localMap.get(vid);
-        if (!prevLocal || prevLocal.val !== best.val || best.ts > prevLocal.ts) watchPosUpdatedIds.push(vid);
-      }
-    }
-  }
-
-  return {
-    positions: { watch: sortObj(positions.watch), custom: sortObj(positions.custom), read: sortObj(positions.read), lastWay: sortObj(positions.lastWay) },
-    posAt: sortObj(posAt),
-    watchPosUpdatedIds: watchPosUpdatedIds.sort(),
-  };
 }
 
 /** Merge `local` snapshot with zero or more `peers` snapshots deterministically. */
@@ -334,46 +247,24 @@ export function mergeSnapshots(
   }
   const keptOrphans = Array.from(keptOrphansSet).filter(id => mergedCardsMap.has(id)).sort();
 
-  // 6. 90-day Tombstone GC across 180-day active peers
+  // 6. 90-day GC across 180-day active peers: only raises gcFloorAt, tombstones are kept for good.
+  // Only a round that saw every peer (none unreadable, none newer-format) may raise it; otherwise
+  // (and for offline packs, see offlineMergeOpts) the highest existing floor just carries over.
   let gcFloorAt = Math.max(local.tombstones.gcFloorAt ?? 0, remoteGcFloorAt);
   const minActiveMergedAt = activePeers.length > 0
     ? activePeers.reduce((mn, mp) => Math.min(mn, mp.snapshot.lastMergedAt), opts.now)
     : opts.now;
   const gcCutoff = Math.min(minActiveMergedAt, opts.now - TOMBSTONE_GC_AGE_MS);
-  if (gcCutoff > 0) {
-    let maxGcd = 0;
-    for (const [vid, tomb] of Object.entries(mergedVTombs)) {
-      if (tomb.at < gcCutoff) { if (tomb.at > maxGcd) maxGcd = tomb.at; delete mergedVTombs[vid]; }
-    }
-    for (const [cid, at] of Object.entries(mergedCTombs)) {
-      if (at < gcCutoff) { if (at > maxGcd) maxGcd = at; delete mergedCTombs[cid]; }
-    }
-    if (maxGcd > gcFloorAt) gcFloorAt = maxGcd;
+  if (gcCutoff > 0 && !opts.peersIncomplete && !newerFormat) {
+    for (const tomb of Object.values(mergedVTombs)) if (tomb.at < gcCutoff && tomb.at > gcFloorAt) gcFloorAt = tomb.at;
+    for (const at of Object.values(mergedCTombs)) if (at < gcCutoff && at > gcFloorAt) gcFloorAt = at;
   }
 
   // 7. Merge daysDev, positions, readLooked/readGloss, settings, neededSubs
   const { daysDev, projectedDays } = mergeDaysDev(allSnapshots);
   const { positions, posAt, watchPosUpdatedIds } = mergePositions(local, allSnapshots, mergedVideosMap, resolveId);
   const mergedSettings = mergeSettings(allSnapshots);
-
-  const mergedReadLooked: Record<string, string[]> = {};
-  const mergedReadGloss: Record<string, Record<string, string>> = {};
-  for (const vid of Array.from(mergedVideosMap.keys()).sort()) {
-    const words = new Set<string>();
-    const gloss: Record<string, string> = {};
-    for (const s of sortedSnapshots) {
-      for (const [rawVid, list] of Object.entries(s.readLooked ?? {})) {
-        if (resolveId(rawVid) === vid && Array.isArray(list)) for (const w of list) if (typeof w === 'string') words.add(w);
-      }
-      for (const [rawVid, gMap] of Object.entries(s.readGloss ?? {})) {
-        if (resolveId(rawVid) === vid && gMap && typeof gMap === 'object') {
-          for (const [w, meaning] of Object.entries(gMap)) if (typeof meaning === 'string' && !gloss[w]) gloss[w] = meaning;
-        }
-      }
-    }
-    if (words.size > 0) mergedReadLooked[vid] = Array.from(words).sort().slice(-500);
-    if (Object.keys(gloss).length > 0) mergedReadGloss[vid] = sortObj(gloss);
-  }
+  const { readLooked: mergedReadLooked, readGloss: mergedReadGloss } = mergeReadLookedAndGloss(sortedSnapshots, mergedVideosMap, resolveId);
 
   const localSubSet = opts.localSubHashes
     ? new Set<string>(opts.localSubHashes)
@@ -383,27 +274,9 @@ export function mergeSnapshots(
   ).sort();
 
   // 8. Summary & safety circuit breaker
-  let addedVideos = 0, updatedVideos = 0, removedVideos = 0, addedCards = 0, updatedCards = 0, removedCards = 0;
-  for (const [vid, v] of mergedVideosMap) {
-    const prev = origLocalVideos.get(vid);
-    if (!prev) addedVideos++; else if (videoChanged(prev, v)) updatedVideos++;
-  }
-  for (const vid of origLocalVideos.keys()) if (!mergedVideosMap.has(vid)) removedVideos++;
-  for (const [cid, c] of mergedCardsMap) {
-    const prev = origLocalCards.get(cid);
-    if (!prev) addedCards++; else if (cardChanged(prev, c)) updatedCards++;
-  }
-  for (const cid of origLocalCards.keys()) if (!mergedCardsMap.has(cid)) removedCards++;
-
-  const summary = { addedVideos, updatedVideos, removedVideos, addedCards, updatedCards, removedCards };
-  const localNonPicVideosCount = local.videos.filter(v => v.mediaKind !== 'image' && !isPictureId(v.id)).length;
-  const firstSync = !opts.initialized && (localNonPicVideosCount > 0 || local.cards.length > 0) && validPeers.length > 0;
-  const massDeletion =
-    (removedCards >= 20 && removedCards / Math.max(1, local.cards.length) > 0.2) ||
-    (removedVideos >= 5 && removedVideos / Math.max(1, localNonPicVideosCount) > 0.3);
-  const safetyAlert: SafetyAlert | null = firstSync || massDeletion
-    ? { kind: firstSync ? 'firstSync' : 'massDeletion', firstSync, massDeletion, localVideos: localNonPicVideosCount, localCards: local.cards.length, dropVideos: removedVideos, dropCards: removedCards, summary }
-    : null;
+  const { summary, safetyAlert } = computeMergeSummaryAndAlert({
+    local, validPeers, origLocalVideos, origLocalCards, mergedVideosMap, mergedCardsMap, initialized: opts.initialized,
+  });
   const tombstones: SyncTombstones = { videos: sortObj(mergedVTombs), cards: sortObj(mergedCTombs), ...(gcFloorAt > 0 ? { gcFloorAt } : {}) };
 
   // 8.5 Compressed audio relay (desktop -> android, offerId ack & delete-on-delivery)

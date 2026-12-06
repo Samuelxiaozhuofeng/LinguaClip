@@ -5,7 +5,10 @@ import type { PictureItem } from '../types';
 import { langName } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
 import { useLang, useT } from '../utils/i18n';
+import { formatPictureWord } from '../utils/picture/article';
+import type { PictureJudgeResult } from '../utils/picture/judge';
 import PictureItemEditor from './PictureItemEditor';
+import { PictureNearWord, nearHintText } from './PictureNearWord';
 import type { PicturePracticeMode } from './PictureStage';
 import { Btn, Card, Stamp, inputCls } from './ui';
 
@@ -23,6 +26,7 @@ export interface PictureCardProps {
   firstTry: boolean;
   inputVal: string;
   inputWrongTick: number;
+  nearResult: PictureJudgeResult | null;
   roundTotal: number;
   roundRight: number;
   missedItems: readonly PictureItem[];
@@ -45,7 +49,7 @@ export interface PictureCardProps {
   onRestartRound: () => void;
   onSwitchQuizMode: () => void;
   onToggleDrawing: () => void;
-  onEditItem: (slot: number, patch: Partial<Pick<PictureItem, 'word' | 'meaning' | 'phonetic' | 'sentence' | 'sentenceMeaning'>>) => void;
+  onEditItem: (slot: number, patch: Partial<Pick<PictureItem, 'article' | 'word' | 'meaning' | 'phonetic' | 'sentence' | 'sentenceMeaning'>>) => void;
   onFillBoxAi: (slot: number) => void;
   onRemoveGone: (slot: number) => void;
 }
@@ -87,6 +91,7 @@ const PictureCard: React.FC<PictureCardProps> = ({
   firstTry,
   inputVal,
   inputWrongTick,
+  nearResult,
   roundTotal,
   roundRight,
   missedItems,
@@ -168,6 +173,7 @@ const PictureCard: React.FC<PictureCardProps> = ({
         {selectedItem ? (
           <PictureItemEditor
             item={selectedItem}
+            lang={lang}
             canAiFill={canAiFill}
             fillingSlot={fillingSlot}
             renderAddBtn={(it, beforeAdd) => renderAddBtn(it, false, beforeAdd)}
@@ -184,7 +190,7 @@ const PictureCard: React.FC<PictureCardProps> = ({
             <div className="flex flex-wrap gap-2">
               {goneItems.map(g => (
                 <span key={g.slot} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-shade border border-line text-xs text-mute">
-                  <span className="text-ink font-medium">{g.word}</span>
+                  <span className="text-ink font-medium">{formatPictureWord(g, lang)}</span>
                   {g.meaning && <span>· {g.meaning}</span>}
                   <button
                     type="button"
@@ -226,7 +232,7 @@ const PictureCard: React.FC<PictureCardProps> = ({
                     }`}
                   >
                     {added ? <Check size={12} /> : <Plus size={12} />}
-                    <span className="font-medium">{it.word}</span>
+                    <span className="font-medium">{formatPictureWord(it, lang)}</span>
                     {it.meaning && <span className="opacity-75">· {it.meaning}</span>}
                   </button>
                 );
@@ -273,7 +279,7 @@ const PictureCard: React.FC<PictureCardProps> = ({
               title={t('picture.lookupWordTitle')}
               className="font-serif text-2xl font-semibold text-ink hover:text-accent transition-colors text-left"
             >
-              {selectedItem.word}
+              {formatPictureWord(selectedItem, lang)}
             </button>
             {selectedItem.phonetic && (
               <span className="font-mono text-[13px] text-mute">{selectedItem.phonetic}</span>
@@ -315,17 +321,24 @@ const PictureCard: React.FC<PictureCardProps> = ({
         <div className="flex items-baseline flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => onLookupWord(targetItem)}
+            onClick={() => onLookupWord(nearResult?.isAlt ? { ...targetItem, word: nearResult.targetWord } : targetItem)}
             title={t('picture.lookupWordTitle')}
             className="font-serif text-2xl font-semibold text-ink hover:text-accent transition-colors text-left"
           >
-            {targetItem.word}
+            {nearResult
+              ? <PictureNearWord item={targetItem} lang={lang} near={nearResult} />
+              : formatPictureWord(targetItem, lang)}
           </button>
-          {targetItem.phonetic && (
+          {!nearResult?.isAlt && targetItem.phonetic && (
             <span className="font-mono text-[13px] text-mute">{targetItem.phonetic}</span>
           )}
+          {!nearResult?.isAlt && targetItem.pos && <Stamp tone="shade">{targetItem.pos}</Stamp>}
           {firstTry && <Stamp tone="accent-soft">{t('picture.firstTryOk')}</Stamp>}
+          {nearResult && <Stamp tone="accent-soft">{t('picture.nearMiss')}</Stamp>}
         </div>
+        {nearResult && (
+          <p className="text-xs text-accent">{nearHintText(nearResult, t)}</p>
+        )}
         <p className="text-[15px] text-ink">
           {targetItem.meaning.trim() || <span className="text-mute">{t('picture.noMeaning')}</span>}
         </p>

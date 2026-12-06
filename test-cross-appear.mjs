@@ -5,7 +5,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -100,10 +100,11 @@ const C = await import(out);
     const src = readFileSync(file, 'utf8');
     assert.ok(src.includes("setPracticeFlag('crossAppear'"), `C8: ${file} must expose crossAppear toggle`);
   }
-  for (const file of ['utils/i18n.zh.ts', 'utils/i18n.en.ts']) {
-    const src = readFileSync(file, 'utf8');
-    assert.ok(src.includes("'settingsGeneral.crossAppear'"), `C8: ${file} has crossAppear title`);
-    assert.ok(src.includes("'settingsGeneral.crossAppearHint'"), `C8: ${file} has crossAppear hint`);
+  for (const [label, dir] of [['utils/i18n.zh.ts', 'utils/i18n/zh'], ['utils/i18n.en.ts', 'utils/i18n/en']]) {
+    const src = [label, ...readdirSync(dir).filter(f => f.endsWith('.ts')).map(f => `${dir}/${f}`)]
+      .map(f => readFileSync(f, 'utf8')).join('\n');
+    assert.ok(src.includes("'settingsGeneral.crossAppear'"), `C8: ${label} has crossAppear title`);
+    assert.ok(src.includes("'settingsGeneral.crossAppearHint'"), `C8: ${label} has crossAppear hint`);
   }
 }
 

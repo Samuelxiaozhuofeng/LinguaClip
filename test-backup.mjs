@@ -13,7 +13,7 @@ import { join } from 'node:path';
 const out = join(tmpdir(), `backup-${process.pid}.mjs`);
 // review.ts too, so the cards checked here are the shape the app really writes (newCard).
 await build({
-  stdin: { contents: "export * from './utils/backup'; export { newCard, schedule } from './utils/review';", resolveDir: '.', loader: 'ts' },
+  stdin: { contents: "export * from './utils/backup'; export { newCard, schedule } from './utils/review'; export { mergeSettings } from './utils/syncRekey';", resolveDir: '.', loader: 'ts' },
   bundle: true, format: 'esm', outfile: out, logLevel: 'error',
 });
 const B = await import(out);
@@ -347,6 +347,99 @@ assert.deepEqual(B.clipFiles([card(), card({ clip: { kind: 'audio', file: 'b.m4a
   // Fresh machine restoring backup that already has pictureToPhone:false -> no picture prompt needed.
   const effBackupPicOff = B.effectiveSyncConfigAfterRestore({}, { linguaclip_sync_auth: syncOffPic });
   assert.equal(effBackupPicOff.pictureToPhone, false);
+}
+
+// --- PictureRecord with items[].article & pos passes checkBackup ---
+{
+  const picVideo = video({
+    id: 'img-de-bak1',
+    displayName: 'Wohnzimmer',
+    videoFileName: '',
+    videoPath: '',
+    subtitleFileName: '',
+    subtitleText: '',
+    mediaKind: 'image',
+    lang: 'de',
+    picture: {
+      image: '0123456789abcdef0123456789abcdef.jpg',
+      level: 'daily',
+      rev: 1,
+      nextSlot: 1,
+      items: [{ slot: 0, word: 'Tisch', article: 'der', meaning: '桌子', pos: 'n.m.', box: [100, 100, 300, 300] }],
+    },
+  });
+  const picCard = wordCard({
+    id: 'img-de-bak1|0.00|w|tisch',
+    videoId: 'img-de-bak1',
+    videoName: 'Wohnzimmer',
+    videoPath: '',
+    start: 0,
+    end: 0,
+    word: 'der Tisch',
+    definition: '桌子',
+    text: 'Der Tisch ist groß.',
+    clip: undefined,
+  });
+  const backup = make({ videos: [picVideo], cards: [picCard] });
+  assert.equal(check(backup), null, 'picture item with article & pos passes checkBackup');
+  const roundTripped = JSON.parse(JSON.stringify(backup));
+  assert.equal(check(roundTripped), null);
+  assert.equal(roundTripped.data.videos[0].picture.items[0].article, 'der');
+  assert.equal(roundTripped.data.videos[0].picture.items[0].pos, 'n.m.');
+  assert.equal(roundTripped.data.cards[0].word, 'der Tisch');
+}
+
+// --- Key ownership (docs/backup.md「localStorage 范围」): desktop-only keys, model-list cache, old bookmarks ---
+{
+  const DESKTOP_KEYS = [
+    'linguaclip_subtitle_mask', 'linguaclip_deck_lang', 'linguaclip_speak_drill_asr',
+    'linguaclip_drill_cloud_noticed', 'import_trash_original', 'linguaclip_anki_config',
+  ];
+  const desktopNow = Object.fromEntries(DESKTOP_KEYS.map(k => [k, `mine:${k}`]));
+  // 1 + 4. Android backup onto a desktop: the six are neither written nor removed, even a stale anki_config left in an old Android backup.
+  const androidBk = { linguaclip_lang: 'zh', linguaclip_anki_config: '{"deckName":"phone-leftover"}' };
+  const a2d = B.planLocalStorage({ ...desktopNow, linguaclip_lang: 'en' }, androidBk, { crossPlatform: true, target: 'desktop' });
+  for (const k of DESKTOP_KEYS) {
+    assert.equal(a2d.set.some(([sk]) => sk === k), false, `android → desktop never writes ${k}`);
+    assert.equal(a2d.remove.includes(k), false, `android → desktop never removes ${k}`);
+  }
+  assert.deepEqual(Object.fromEntries(a2d.set), { linguaclip_lang: 'zh' });
+  // 2. Desktop backup onto Android: none of the six come along.
+  const d2a = B.planLocalStorage({}, desktopNow, { crossPlatform: true, target: 'android' });
+  assert.deepEqual(d2a.set.filter(([k]) => DESKTOP_KEYS.includes(k)), [], 'desktop → android carries none of the desktop-only keys');
+  // 3. Same-platform desktop restore: mask and Anki config come back.
+  const d2d = Object.fromEntries(B.planLocalStorage({}, desktopNow).set);
+  for (const k of DESKTOP_KEYS) assert.equal(d2d[k], `mine:${k}`, `desktop → desktop restores ${k}`);
+  // Cross-device setting sync never carries deck_lang.
+  const snap = (devId, at, v) => ({ devId, settings: { linguaclip_deck_lang: { value: v, at, by: devId }, linguaclip_loop: { value: v, at, by: devId } } });
+  const merged = B.mergeSettings([snap('a', 1, 'en'), snap('b', 2, 'ja')]);
+  assert.equal('linguaclip_deck_lang' in merged, false, 'deck_lang never syncs across devices');
+  assert.equal(merged.linguaclip_loop?.value, 'ja', 'control: safe settings still sync');
+
+  // 5. ai_models: the model-list cache never enters a backup; a restore neither writes nor removes it.
+  assert.equal(B.inBackup('linguaclip_ai_models'), false, 'ai_models is LOCAL_ONLY');
+  assert.deepEqual(B.backupKeys(['linguaclip_ai_models', 'linguaclip_lang']), ['linguaclip_lang']);
+  const am = B.planLocalStorage({ linguaclip_ai_models: '["mine"]' }, { linguaclip_lang: 'zh' });
+  assert.equal(am.remove.includes('linguaclip_ai_models'), false, 'a restore keeps this computer\'s model list');
+  assert.equal(B.planLocalStorage({}, { linguaclip_ai_models: '["theirs"]' }).set.some(([k]) => k === 'linguaclip_ai_models'), false,
+    'an old backup carrying ai_models does not write it');
+
+  // 6. saved_lines: kept when present, filled in when missing, never removed (same rule on every restore path).
+  const SL = 'linguaclip_saved_lines';
+  for (const opts of [undefined, { crossPlatform: true, target: 'desktop' }, { crossPlatform: true, target: 'android' }]) {
+    const tag = JSON.stringify(opts ?? 'same');
+    const keep = B.planLocalStorage({ [SL]: '[mine]' }, { [SL]: '[theirs]' }, opts);
+    assert.equal(keep.set.some(([k]) => k === SL), false, `${tag}: present saved_lines is not overwritten`);
+    const gone = B.planLocalStorage({ [SL]: '[mine]' }, { linguaclip_lang: 'zh' }, opts);
+    assert.equal(gone.remove.includes(SL), false, `${tag}: saved_lines is never removed`);
+    const fill = Object.fromEntries(B.planLocalStorage({}, { [SL]: '[theirs]' }, opts).set);
+    assert.equal(fill[SL], '[theirs]', `${tag}: missing saved_lines is filled in from the backup`);
+  }
+  assert.equal(B.inBackup(SL), true, 'saved_lines still goes into backups');
+  for (const k of DESKTOP_KEYS) {
+    assert.ok(B.DEVICE_ONLY.includes(k), `${k} belongs to DEVICE_ONLY`);
+    assert.equal(B.inBackup(k), true, `${k} still goes into same-platform backups`);
+  }
 }
 
 console.log('test-backup: all passed');

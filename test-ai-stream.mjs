@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const store = {};
+const store = { linguaclip_lang: 'zh' }; // Chinese UI at load: utils/i18n.ts reads it once
 globalThis.localStorage = {
   getItem: k => (k in store ? store[k] : null),
   setItem: (k, v) => { store[k] = String(v); },
@@ -392,7 +392,7 @@ function streamResponse(chunks, { status = 200, contentType = 'text/event-stream
   bothP.finish();
   assert.equal(deltasOf(bothEvs), 'only-delta');
 
-  // 9. Parity with aiClient.ts: non-finite temperature omitted, unified Chinese AiError messages
+  // 9. Parity with aiClient.ts: non-finite temperature omitted, localized Chinese AiError messages when uiLang=zh
   {
     let capturedBody = null;
     setCfg({ baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o', temperature: Number.NaN });

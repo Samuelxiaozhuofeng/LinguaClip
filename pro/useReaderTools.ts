@@ -5,6 +5,7 @@ import type { TutorTarget } from '../components/AiTutorDrawer';
 import type { ApplyLineEditResult } from '../components/SubtitleEditModal';
 import { hashSrt } from '../utils/aiDrills';
 import { canAskTutor, surroundingLines } from '../utils/aiTutor';
+import { readCacheText } from '../utils/desktop';
 import type { DictLang } from '../utils/dictionary';
 import { claimReadWordsCount, hasCountedReadWords } from '../utils/growthLedger';
 import { useLang } from '../utils/i18n';
@@ -14,11 +15,14 @@ import { getWordTokens, tokenizeText } from '../utils/textTokenizer';
 import { recordLedgerMetric, usePracticeClock } from '../utils/today';
 import {
   getTransJob,
+  getTransVersion,
   isMatchingTransJob,
   nullEditedTrans,
   patchTransCacheOnTextEdit,
   prepareTrans,
+  reconcileTransCache,
   subscribeTrans,
+  waitPendingTransPatch,
   type TransTo,
 } from './transPrep';
 
@@ -36,6 +40,52 @@ export function useDesktopReadTrans(recordId: string, lines: Subtitle[], hasAi: 
     setTrans(null);
     setTransBusy(false);
   }, [recordId, to]);
+
+  // Load ready-made / cached translations on mount even without AI (e.g. starter podcasts).
+  useEffect(() => {
+    let live = true;
+    let seenVer = getTransVersion(recordId);
+    const loadCached = () =>
+      waitPendingTransPatch(recordId)
+        .then(() => readCacheText(recordId, 'trans'))
+        .then(raw => {
+          if (!live) return;
+          seenVer = getTransVersion(recordId);
+          const cur = targetRef.current;
+          if (cur.recordId !== recordId || cur.srt !== srt || cur.to !== to || cur.len !== texts.length) return;
+          const reconciled = raw ? reconcileTransCache(raw, texts, to) : null;
+          setTrans(reconciled && reconciled.lines.some(Boolean) ? reconciled.lines : null);
+        })
+        .catch(() => {});
+
+    const running = getTransJob(recordId);
+    if (isMatchingTransJob(running, srt, to, texts.length)) {
+      setTrans(running.lines);
+    } else if (texts.length > 0) {
+      void loadCached();
+    } else {
+      setTrans(null);
+    }
+
+    const unsub = subscribeTrans(() => {
+      if (!live) return;
+      const cur = targetRef.current;
+      const job = getTransJob(cur.recordId);
+      if (isMatchingTransJob(job, cur.srt, cur.to, cur.len)) {
+        setTrans(job.lines);
+        return;
+      }
+      const nextVer = getTransVersion(cur.recordId);
+      if (nextVer !== seenVer) {
+        seenVer = nextVer;
+        void loadCached();
+      }
+    });
+    return () => {
+      live = false;
+      unsub();
+    };
+  }, [recordId, srt, to, texts]);
 
   const askTrans = useCallback(() => {
     if (!hasAi || transBusy || (trans && trans.length === texts.length && trans.every(Boolean))) return;
@@ -57,20 +107,14 @@ export function useDesktopReadTrans(recordId: string, lines: Subtitle[], hasAi: 
       });
   }, [hasAi, transBusy, trans, recordId, texts, srt, to]);
 
-  useEffect(() => subscribeTrans(() => {
-    const cur = targetRef.current;
-    const job = getTransJob(cur.recordId);
-    if (isMatchingTransJob(job, cur.srt, cur.to, cur.len)) {
-      setTrans(job.lines);
-    }
-  }), [recordId]);
-
   const onTransEdited = useCallback((prevTexts: string[], nextTexts: string[]) => {
     setTrans(prev => nullEditedTrans(prev, prevTexts, nextTexts));
     setTransBusy(false);
   }, []);
 
-  return { trans, transBusy, askTrans, onTransEdited };
+  const hasTrans = hasAi || !!trans?.some(Boolean);
+
+  return { trans, transBusy, hasTrans, askTrans, onTransEdited };
 }
 
 export function useReaderTools(opts: {

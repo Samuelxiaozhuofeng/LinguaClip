@@ -1,7 +1,7 @@
 // 开口练主入口：聚合选句、排期、场景搜索、AI 编句/点评、复习卡笔记与成长账本，导出 SpeakDrillApi。
 import { AiError } from '../aiClient';
-import { aiRouter, getAIConfig } from '../aiConfig';
-import { isOverDailyCap } from '../aiUsage';
+import { aiRouter } from '../aiConfig';
+import { getLang } from '../i18n';
 import * as Desktop from '../desktop';
 import { recordLedgerMetric, recordLedgerTick } from '../growthLedger';
 import { setCardNote } from '../reviewNotes';
@@ -92,19 +92,19 @@ export function createSpeakDrillApi(deps: SpeakDrillDeps = {}): SpeakDrillApi {
       if (!clean) return { mode: 'kw', items: [] };
 
       if (isBuiltinScene(clean)) {
-        const terms = sceneTermsFor(clean, lang);
+        const terms = sceneTermsFor(clean, lang, deps.uiLang ?? getLang());
         const items = await scanSceneCandidates(lang, terms, { label: clean, limit: 10 }, deps);
         return { mode: 'chip', items };
       }
 
-      const aiReady = (deps.hasAi ? deps.hasAi() : !!aiRouter('speak'))
-        && !(deps.overCap ? deps.overCap() : isOverDailyCap(getAIConfig()));
+      // 用户输入后点搜索才发：主动操作，不受每日用量上限拦（docs/ai-providers.md）。
+      const aiReady = deps.hasAi ? deps.hasAi() : !!aiRouter('speak');
 
       if (aiReady) {
         try {
           const [expanded, literal] = [
             await expandSceneWithAi(clean, lang, signal, deps),
-            extractQueryTerms(clean),
+            extractQueryTerms(clean, deps.uiLang ?? getLang()),
           ];
           const merged = {
             target: [...new Set([...expanded.target, ...literal.target])],
@@ -125,7 +125,7 @@ export function createSpeakDrillApi(deps: SpeakDrillDeps = {}): SpeakDrillApi {
         }
       }
 
-      const items = await scanSceneCandidates(lang, extractQueryTerms(clean), { label: clean, limit: 10 }, deps);
+      const items = await scanSceneCandidates(lang, extractQueryTerms(clean, deps.uiLang ?? getLang()), { label: clean, limit: 10 }, deps);
       return { mode: 'kw', items };
     },
 
@@ -156,7 +156,7 @@ export function createSpeakDrillApi(deps: SpeakDrillDeps = {}): SpeakDrillApi {
 
     async saveComment(item: DrillItem, comment: DrillComment): Promise<void> {
       try {
-        if (item.kind !== 'ai' && item.videoId && item.start !== undefined) {
+        if (item.kind !== 'ai' && item.kind !== 'picture' && item.videoId && item.start !== undefined) {
           const cardId = lineCardId(item.videoId, item.start);
           const updated = await (deps.saveCardNote ?? setCardNote)(cardId, formatCommentNote(comment), 'append');
           if (updated) return;

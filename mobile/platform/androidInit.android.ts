@@ -19,6 +19,7 @@ import { exportToAnkiDroid } from '../ankiDroidExport';
 import { getVideoFromDB } from '../../utils/fileSystemAccess';
 import { PENDING_KEY } from '../../utils/backup';
 import { addLine } from '../../utils/review';
+import { inferVideoLang, recordVocabListenMissed } from '../../utils/vocabBrain';
 import { setWatchPos } from '../../utils/storage';
 import { RESTORE_LOCK } from '../store';
 import { getPhoneLastWay } from '../phoneWays';
@@ -137,6 +138,16 @@ export function flushBgEventsToReview(): Promise<number> {
               const rec = await getVideoFromDB(videoId);
               if (!rec) {
                 // Record was already deleted; drop stale lockscreen mark so it cannot resurrect orphan cards.
+                ackIds.push(ev.id);
+                continue;
+              }
+              if (rec.generated) {
+                // AI-generated materials NEVER write FSRS line cards; only log light listening recall in vocab brain.
+                // A failed write throws (not acked: retried next flush). Applied at the event's own time and
+                // only over older listen state, so a replay after a failed ack never undoes a later "known".
+                const lang = inferVideoLang(rec);
+                if (lang) await recordVocabListenMissed(lang, ev.text, ev.ts, true);
+                emitBgMark(ev);
                 ackIds.push(ev.id);
                 continue;
               }

@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Search, Trash2, Play, Bookmark, MoreHorizontal } from 'lucide-react';
+import { Search, Trash2, Play, Bookmark, MoreHorizontal, Volume2 } from 'lucide-react';
+import type { VideoRecord } from '../types';
 import { ReviewCard, Deck, deleteCards, inReview, isDue, wordIndexIn, setMastered } from '../utils/review';
-import { cardHasAudio, type MediaRecordLike } from '../utils/mediaKind';
+import { isCardListPlayable, pictureCardSceneName } from '../utils/picture/crossModule';
+import { isPictureId, langFromPictureId } from '../utils/picture/ids';
+import { wordVoiceUrl } from '../utils/wordVoice';
 import { hasKana } from '../utils/japanese';
 import { Btn, Seg, Menu, Stamp, inputCls } from './ui';
+import { CardsPictureThumb } from './CardsPictureThumb';
 import { dialog } from './Dialog';
 import { clipOf, useClip } from './ReviewSession';
 import { findSource } from '../utils/clips';
@@ -11,6 +15,7 @@ import { DAY, startOfDay, fmt } from './ReviewPage';
 import { useT } from '../utils/i18n';
 import { getAnkiConfig } from '../utils/anki';
 import { exportToAnki, getExportProgress, subscribeExport } from '../utils/ankiExport';
+import { barePictureWord } from '../utils/picture/article';
 
 // One deck's cards under its library header: searchable and filterable by
 // schedule, with listen and delete (one, or a picked batch).
@@ -22,14 +27,14 @@ const plain = (html?: string) => html ? new DOMParser().parseFromString(html, 't
 const CardsPage: React.FC<{
   deck: Deck;
   cards: ReviewCard[] | null;
-  recordById?: ReadonlyMap<string, Partial<MediaRecordLike>> | null;
+  recordById?: ReadonlyMap<string, Partial<VideoRecord>> | null;
 }> = ({ deck, cards, recordById }) => {
   const t = useT();
   const [status, setStatus] = useState<Status>('all');
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<Set<string> | null>(null); // null = not picking
   const clip = useClip();
-  const sending = useSyncExternalStore(subscribeExport, getExportProgress);
+  const sending = useSyncExternalStore(subscribeExport, getExportProgress, getExportProgress);
   const ankiReady = !!getAnkiConfig()?.card;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -38,21 +43,29 @@ const CardsPage: React.FC<{
   const now = Date.now();
   const q = search.trim().toLowerCase();
   const inDeck = all.filter(c => c.deck === deck);
-  const audioOf = (c: ReviewCard) => cardHasAudio(c, recordById?.get(c.videoId) ?? null);
+  const playable = (c: ReviewCard) => isCardListPlayable(c, recordById?.get(c.videoId) ?? null);
   const list = useMemo(() => inDeck
-    .filter(c => status === 'all' || (status === 'saved' ? !!c.saved : status === 'silent' ? !audioOf(c) : (inReview(c) || !!c.mastered) && isDue(c, now) === (status === 'due')))
-    .filter(c => !q || [c.text, c.word, c.videoName].some(s => s?.toLowerCase().includes(q)))
-    .sort((a, b) => Number(audioOf(b)) - Number(audioOf(a)) || a.fsrs.due - b.fsrs.due), [all, deck, status, q, recordById]); // eslint-disable-line react-hooks/exhaustive-deps
+    .filter(c => status === 'all' || (status === 'saved' ? !!c.saved : status === 'silent' ? !playable(c) : (inReview(c) || !!c.mastered) && isDue(c, now) === (status === 'due')))
+    .filter(c => !q || [c.text, c.word, c.videoName, recordById?.get(c.videoId)?.displayName].some(s => s?.toLowerCase().includes(q)))
+    .sort((a, b) => Number(playable(b)) - Number(playable(a)) || a.fsrs.due - b.fsrs.due), [all, deck, status, q, recordById]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const when = (c: ReviewCard) => {
     if (!inReview(c) && !c.mastered) return t('review.noAudio');
     if (c.mastered) return <Stamp tone="shade">{t('cards.mastered')}</Stamp>;
     if (c.fsrs.due <= now) return t('review.dueToday');
     const days = Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY);
-    return `${fmt(c.fsrs.due, { month: 'short', day: 'numeric' })} · ${days <= 1 ? t('review.dueTomorrow') : t('review.dueInDays', { n: days })}`;
+    if (days <= 0) return t('review.dueLaterToday');
+    return `${fmt(c.fsrs.due, { month: 'short', day: 'numeric' })} · ${days === 1 ? t('review.dueTomorrow') : t('review.dueInDays', { n: days })}`;
   };
 
   const listen = async (c: ReviewCard) => {
+    if (isPictureId(c.videoId) && c.deck === 'word' && c.word?.trim()) {
+      const w = c.word.trim();
+      const rec = recordById?.get(c.videoId);
+      const lang = rec?.lang ?? langFromPictureId(c.videoId) ?? 'en';
+      await clip.playVoice(wordVoiceUrl(w, c.videoId), () => clip.speakText(w, lang));
+      return;
+    }
     const src = await findSource(c);
     if (!src) return dialog.alert(t('session.missingTitle'));
     clip.play(src, ...clipOf(c));
@@ -94,13 +107,14 @@ const CardsPage: React.FC<{
 
   const text = (c: ReviewCard) => {
     if (c.deck !== 'word' || !c.word) return c.text;
+    const bare = barePictureWord(c.word, c.videoId);
     // Japanese has no spaces: mark the word where it sits in the line.
-    const at = hasKana(c.text) ? c.text.indexOf(c.word) : -1;
-    if (at >= 0) return <>{c.text.slice(0, at)}<b className="text-ink font-semibold">{c.word}</b>{c.text.slice(at + c.word.length)}</>;
+    const at = hasKana(c.text) ? c.text.indexOf(bare) : -1;
+    if (at >= 0) return <>{c.text.slice(0, at)}<b className="text-ink font-semibold">{bare}</b>{c.text.slice(at + bare.length)}</>;
     const parts = c.text.split(/\s+/);
-    const wi = wordIndexIn(parts, c.word);
+    const wi = wordIndexIn(parts, bare);
     return parts.map((p, i) => (
-      <React.Fragment key={i}>{i > 0 && ' '}{i === wi && p.toLowerCase().includes(c.word!.toLowerCase()) ? <b className="text-ink font-semibold">{p}</b> : p}</React.Fragment>
+      <React.Fragment key={i}>{i > 0 && ' '}{i === wi && p.toLowerCase().includes(bare.toLowerCase()) ? <b className="text-ink font-semibold">{p}</b> : p}</React.Fragment>
     ));
   };
 
@@ -142,21 +156,43 @@ const CardsPage: React.FC<{
         <p className="py-8 text-sm text-mute">{inDeck.length ? t('cards.noMatch') : deck === 'line' ? t('review.emptyLine') : t('review.emptyWord')}</p>
       ) : (
         <ul>
-          {list.map(c => (
+          {list.map(c => {
+            const rec = recordById?.get(c.videoId) ?? null;
+            const isPic = isPictureId(c.videoId);
+            const sceneName = isPic ? pictureCardSceneName(c, rec) : '';
+            const hasDistinctSentence = !!c.text?.trim() && c.text.trim().toLowerCase() !== (c.word ?? '').trim().toLowerCase();
+            return (
             <li key={c.id} className={`group min-h-[60px] py-2.5 flex items-center gap-4 border-b border-line ${picked ? 'cursor-pointer' : ''}`} onClick={picked ? () => toggle(c.id) : undefined}>
               {picked ? (
                 <input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} onClick={e => e.stopPropagation()} aria-label={t('cards.pick')} className="w-4 h-4 mx-2 shrink-0 accent-accent" />
               ) : (
-                <button type="button" disabled={!audioOf(c)} onClick={() => { listen(c).catch(console.error); }} title={t('review.play')} aria-label={t('review.play')}
+                <button type="button" disabled={!playable(c)} onClick={() => { listen(c).catch(console.error); }} title={t('review.play')} aria-label={t('review.play')}
                   className="press shrink-0 w-8 h-8 rounded-full bg-shade text-ink group-hover:bg-accent group-hover:text-white disabled:group-hover:bg-shade disabled:group-hover:text-ink flex items-center justify-center">
-                  <Play size={12} fill="currentColor" className="ml-0.5" />
+                  {isPic ? <Volume2 size={14} /> : <Play size={12} fill="currentColor" className="ml-0.5" />}
                 </button>
               )}
               {c.deck === 'word' ? (
                 <>
-                  <span className="w-44 shrink-0 font-serif text-[22px] leading-snug break-words">{c.word}</span>
+                  {isPic ? (
+                    <span className="w-44 shrink-0 flex items-center gap-2.5">
+                      <CardsPictureThumb imageName={rec?.picture?.image} alt={sceneName || c.word || ''} />
+                      <span className="min-w-0 flex-1 font-serif text-[22px] leading-snug break-words">{c.word}</span>
+                    </span>
+                  ) : (
+                    <span className="w-44 shrink-0 font-serif text-[22px] leading-snug break-words">{c.word}</span>
+                  )}
                   <span className="w-56 shrink-0 text-sm line-clamp-2">{plain(c.definition)}</span>
-                  <span className="flex-1 min-w-0 font-serif text-[15px] text-mute truncate">{text(c)}</span>
+                  <span className="flex-1 min-w-0">
+                    {hasDistinctSentence && (
+                      <span className="block font-serif text-[15px] text-mute truncate">{text(c)}</span>
+                    )}
+                    {isPic && sceneName && (
+                      <span data-cards-pic-scene className="block text-xs text-mute truncate" title={sceneName}>{sceneName}</span>
+                    )}
+                    {!hasDistinctSentence && !isPic && (
+                      <span className="block font-serif text-[15px] text-mute truncate">{text(c)}</span>
+                    )}
+                  </span>
                 </>
               ) : (
                 <>
@@ -177,7 +213,8 @@ const CardsPage: React.FC<{
                   className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><Trash2 size={15} /></Btn>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 

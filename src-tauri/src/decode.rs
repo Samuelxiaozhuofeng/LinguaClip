@@ -39,43 +39,49 @@ pub fn to_wav(video: &Path, wav: &Path) -> Result<(), String> {
     .make(&track.codec_params, &DecoderOptions::default())
     .map_err(|e| e.to_string())?;
 
-  let mut out = WavWriter::create(wav)?;
-  let mut down = Downsampler::new(rate);
-  let mut buf: Option<SampleBuffer<f32>> = None;
-  loop {
-    crate::import_queue::check()?; // the card was deleted
-    let packet = match format.next_packet() {
-      Ok(p) => p,
-      Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-      Err(e) => return Err(e.to_string()),
-    };
-    if packet.track_id() != track_id {
-      continue;
+  let res = (|| {
+    let mut out = WavWriter::create(wav)?;
+    let mut down = Downsampler::new(rate);
+    let mut buf: Option<SampleBuffer<f32>> = None;
+    loop {
+      crate::import_queue::check()?; // the card was deleted
+      let packet = match format.next_packet() {
+        Ok(p) => p,
+        Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+        Err(e) => return Err(e.to_string()),
+      };
+      if packet.track_id() != track_id {
+        continue;
+      }
+      let decoded = match decoder.decode(&packet) {
+        Ok(d) => d,
+        Err(Error::DecodeError(_)) => continue, // one damaged frame: skip it
+        Err(e) => return Err(e.to_string()),
+      };
+      let spec = *decoded.spec();
+      let channels = spec.channels.count().max(1);
+      if buf.as_ref().map_or(true, |b| b.capacity() < decoded.capacity() * channels) {
+        buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+      }
+      let Some(samples) = buf.as_mut() else { continue };
+      samples.copy_interleaved_ref(decoded);
+      for frame in samples.samples().chunks(channels) {
+        let mono = frame.iter().sum::<f32>() / channels as f32;
+        down.push(mono, &mut |s| out.write(s))?;
+      }
     }
-    let decoded = match decoder.decode(&packet) {
-      Ok(d) => d,
-      Err(Error::DecodeError(_)) => continue, // one damaged frame: skip it
-      Err(e) => return Err(e.to_string()),
-    };
-    let spec = *decoded.spec();
-    let channels = spec.channels.count().max(1);
-    if buf.as_ref().map_or(true, |b| b.capacity() < decoded.capacity() * channels) {
-      buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+    down.finish(&mut |s| out.write(s))?;
+    // Every packet failed to decode: say so, so ffmpeg (if any) gets a turn
+    // instead of whisper getting silence.
+    if out.samples == 0 {
+      return Err("no audio decoded".into());
     }
-    let Some(samples) = buf.as_mut() else { continue };
-    samples.copy_interleaved_ref(decoded);
-    for frame in samples.samples().chunks(channels) {
-      let mono = frame.iter().sum::<f32>() / channels as f32;
-      down.push(mono, &mut |s| out.write(s))?;
-    }
+    out.finish()
+  })();
+  if res.is_err() {
+    let _ = std::fs::remove_file(wav);
   }
-  down.finish(&mut |s| out.write(s))?;
-  // Every packet failed to decode: say so, so ffmpeg (if any) gets a turn
-  // instead of whisper getting silence.
-  if out.samples == 0 {
-    return Err("no audio decoded".into());
-  }
-  out.finish()
+  res
 }
 
 // Averages the input samples that fall into each output sample's slot: a box
@@ -223,5 +229,24 @@ mod tests {
       .unwrap();
       assert!((n as i64 - 16_000).abs() <= 2, "{rate} Hz -> {n} samples");
     }
+  }
+
+  #[test]
+  fn to_wav_removes_partial_wav_on_error() {
+    let mut bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone-mp3.mp4")).unwrap();
+    // Zero only the mdat payload (bytes 44..48527) while keeping ftyp + moov intact:
+    // Symphonia probes the MP3 track and creates the wav file, then every frame fails to decode.
+    for b in &mut bytes[44..48527] {
+      *b = 0x00;
+    }
+    let bad = std::env::temp_dir().join(format!("lc-decode-bad-{}.mp4", uuid::Uuid::new_v4()));
+    let wav = std::env::temp_dir().join(format!("lc-decode-bad-{}.wav", uuid::Uuid::new_v4()));
+    std::fs::write(&bad, &bytes).unwrap();
+    let res = to_wav(&bad, &wav);
+    let _ = std::fs::remove_file(&bad);
+    let left_on_disk = wav.exists();
+    let _ = std::fs::remove_file(&wav);
+    assert!(res.is_err(), "corrupt mdat should fail decoding");
+    assert!(!left_on_disk, "partial wav must be deleted when to_wav fails");
   }
 }

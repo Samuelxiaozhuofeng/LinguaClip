@@ -7,6 +7,7 @@ import { getAllVideosFromDB } from './fileSystemAccess';
 import { forgetVideoLocal } from './forgetVideoLocal';
 import { deleteVideoCards, keepOrphans } from './review';
 import type { RemapPair } from './reviewRemap';
+import { parseSRT } from './srtParser';
 import { bumpTs } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
 import { deleteVideoRecord } from './videoStorage';
@@ -116,18 +117,25 @@ export function splitBookChapters(
     chunks.forEach((lines, k) => expanded.push({ title: chunks.length === 1 ? baseTitle : `${baseTitle} (${k + 1}/${chunks.length})`, lines }));
   });
 
-  const total = expanded.length;
+  const prepared = expanded
+    .map(item => {
+      const { srt } = articleToSrt(item.lines);
+      const count = parseSRT(srt).length;
+      return count > 0 ? { title: item.title, srt, count } : null;
+    })
+    .filter((x): x is { title: string; srt: string; count: number } => x !== null);
+
+  const total = prepared.length;
   if (total === 0) return [];
   let subsClock = 0;
 
-  return expanded.map((item, index) => {
-    const { srt, lines } = articleToSrt(item.lines);
+  return prepared.map((item, index) => {
     subsClock = bumpTs(subsClock, now);
     const book: BookMeta = { id: bookId, title: bookTitle, ...(author ? { author } : {}), index, total };
     return {
       id: makeId(), displayName: item.title, videoFileName: `${sanitizeStem(item.title)}.txt`,
-      subtitleFileName: '', subtitleText: srt,
-      currentSubtitleIndex: 0, currentSectionIndex: 0, totalSubtitles: lines.length, completionRate: 0,
+      subtitleFileName: '', subtitleText: item.srt,
+      currentSubtitleIndex: 0, currentSectionIndex: 0, totalSubtitles: item.count, completionRate: 0,
       dateAdded: now, lastPracticed: now, totalPracticeTime: 0,
       mediaKind: 'article', subsAt: subsClock, subsBy: deviceId, ...(lang ? { lang } : {}), book,
     };

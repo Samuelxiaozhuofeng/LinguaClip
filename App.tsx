@@ -8,6 +8,7 @@ import Shell from './components/Shell';
 import Studio from './components/Studio';
 import WatchPage from './components/WatchPage';
 import PicturePage from './components/PicturePage';
+import PictureQueueBar from './components/PictureQueueBar';
 import CustomPanel, { paceOf } from './components/CustomPanel';
 import { Listen, PodcastPicker, ProHost, Reader, StarterHost } from '@pro';
 import SyncHost from './components/SyncHost';
@@ -299,6 +300,7 @@ export default function App() {
   const isLearn = appState === AppState.UPLOAD || appState === AppState.PODCASTS;
   const page = appState === AppState.PICTURE && pictureRecord ? (
     <PicturePage key={pictureRecord.id} record={pictureRecord} onExit={() => { setPictureRecord(null); goHome(); }}
+      onJumpToVideo={(rec, sec) => { void openPractice(rec, rec.learningMode ?? LearningMode.DICTATION, { kind: 'watch' }, sec).catch(console.error); }}
       onOpenPictureSettings={() => { setPictureRecord(null); openPictureSettings(); }} />
   ) : appState === AppState.WATCH && watching ? (
     <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} hasReader={!!Reader} hasListen={!!Listen}
@@ -366,10 +368,13 @@ export default function App() {
     </PracticeProvider>
   );
 
+  const queueHidden = appState === AppState.PRACTICE || appState === AppState.WATCH || appState === AppState.LISTEN || appState === AppState.READ;
+
   return (
     <>
       {page}
       {wayToast}
+      <PictureQueueBar hidden={queueHidden} />
       {panel && (
         <CustomPanel record={panel.record} pace={paceOf(panel.lm, panel.record.blurPlaybackMode)} read={panel.read}
           onCancel={() => setPanel(null)} onStart={choice => { setPanel(null); openPractice(panel.record, panel.lm, choice); }} />

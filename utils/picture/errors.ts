@@ -197,6 +197,16 @@ export function formatPictureError(raw: unknown, tr: TranslateFn = t): string {
     return encoded;
   }
 
+  // Raw import errors from Rust / clipboard decoding (`picture:too_large`, `picture:bad_base64:…`, …).
+  if (encoded.startsWith('picture:')) {
+    const code = encoded.slice('picture:'.length).split(':')[0];
+    if (code === 'too_large') return tr('picture.err.importTooLarge');
+    if (code === 'missing_source') return tr('picture.err.importMissing');
+    if (code === 'io') return tr('picture.err.importIo');
+    if (code === 'heic_unsupported') return tr('picture.heicWinErr');
+    if (['bad_base64', 'no_base64', 'decode', 'empty', 'empty_dimensions', 'heic'].includes(code)) return tr('picture.err.importBadImage');
+  }
+
   // Legacy stored strings (e.g. old Chinese records) pass through as-is.
   return encoded;
 }

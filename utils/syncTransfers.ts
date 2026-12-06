@@ -6,7 +6,7 @@ import {
 } from './desktop';
 import type { ReviewCard } from './review';
 import { clearPendingClips, filterDownloadableClips, mountExtractedClips, withClipsUnpacking } from './syncApply';
-import type { SyncState, WebDavConfig } from './syncConfig';
+import { webDavTargetKey, type SyncState, type WebDavConfig } from './syncConfig';
 import type { SyncClipsRuntime } from './syncPack';
 import type { NeededClip } from './syncTypes';
 import { getTransSyncMerger, inspectTransCache, mergeTransCacheRaw } from './transCache';
@@ -190,31 +190,71 @@ export async function syncLightCaches(cfg: WebDavConfig, liveVideoIds: Set<strin
   await syncTransCaches(cfg, liveVideoIds, uploadedCaches, remoteTransMap);
 }
 
+// In-memory per-(target, device) clip filenames that could not be packed in this session, stopping
+// 30s dirty spin loops without persisting extra state. Value = the file was on disk (too big: wait
+// for a manual sync) or not (missing: retried as soon as a re-cut puts a file with that name back).
+const unuploadableByScope = new Map<string, Map<string, boolean>>();
+
+const clipScopeKey = (cfg: WebDavConfig, devId: string) => `${webDavTargetKey(cfg)}|${devId}`;
+// No way to look (PWA): treated as on disk, so a skipped clip just waits for a manual sync.
+type ClipExists = ((file: string) => Promise<boolean>) | undefined;
+const clipOnDisk = (exists: ClipExists, f: string) => (exists ? exists(f).catch(() => false) : Promise.resolve(true));
+
+async function markUnuploadable(scope: string, files: string[], exists: ClipExists): Promise<void> {
+  let m = unuploadableByScope.get(scope);
+  if (!m) { m = new Map(); unuploadableByScope.set(scope, m); }
+  for (const f of files) m.set(f, await clipOnDisk(exists, f));
+}
+
+export function clearUnuploadableClips(scope?: string): void {
+  if (scope === undefined) unuploadableByScope.clear();
+  else unuploadableByScope.delete(scope);
+}
+
 export interface SyncL2ClipsResult {
   uploadedClips: Record<string, string>;
   clipPacks: Record<string, string[]>;
   clipPackSeq: number;
   clipsUploaded: number;
   clipsDownloaded: number;
+  unuploadableClips: string[];
 }
 
 /** Upload newly created L2 review clips in packs and download needed remote clips with zero-race guard. */
 export async function syncL2Clips(
   cfg: WebDavConfig, devId: string, state: SyncState, localClipFiles: string[],
   neededClips: NeededClip[], cardMap: Map<string, ReviewCard>, clipsRuntime?: SyncClipsRuntime,
+  opts?: { retryUnuploadable?: boolean; clipExists?: (file: string) => Promise<boolean> },
 ): Promise<SyncL2ClipsResult> {
   const uploadedClips = { ...state.uploadedClips };
   const clipPacks: Record<string, string[]> = Object.fromEntries(Object.entries(state.clipPacks).map(([k, v]) => [k, [...v]]));
   let clipPackSeq = state.clipPackSeq, clipsUploaded = 0, clipsDownloaded = 0;
+  const scope = clipScopeKey(cfg, devId);
+  if (opts?.retryUnuploadable) unuploadableByScope.delete(scope);
+  const existingUnuploadable = unuploadableByScope.get(scope);
+  if (existingUnuploadable) {
+    const localSet = new Set(localClipFiles);
+    for (const [f, wasOnDisk] of [...existingUnuploadable]) {
+      if (!localSet.has(f) || uploadedClips[f] || (!wasOnDisk && await clipOnDisk(opts?.clipExists, f))) existingUnuploadable.delete(f);
+    }
+    if (existingUnuploadable.size === 0) unuploadableByScope.delete(scope);
+  }
   if (!cfg.syncClips || !(await syncClipNetworkOk(cfg.wifiOnlyClips).catch(() => false))) {
-    return { uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded };
+    return {
+      uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded,
+      unuploadableClips: [...(unuploadableByScope.get(scope)?.keys() ?? [])],
+    };
   }
 
-  let remaining = localClipFiles.filter(f => !uploadedClips[f]);
+  const skipSet = unuploadableByScope.get(scope);
+  let remaining = localClipFiles.filter(f => !uploadedClips[f] && !skipSet?.has(f));
   while (remaining.length > 0) {
     const nextSeq = clipPackSeq + 1, packName = `${devId}-${nextSeq}.zip`;
     const packed = await syncUploadClipPack(cfg, `clip-packs/${packName}`, remaining);
-    if (packed.length === 0) break;
+    if (packed.length === 0) {
+      await markUnuploadable(scope, remaining, opts?.clipExists);
+      break;
+    }
     clipPackSeq = nextSeq; clipPacks[packName] = packed;
     const packedSet = new Set(packed);
     for (const f of packed) uploadedClips[f] = packName;
@@ -241,5 +281,8 @@ export async function syncL2Clips(
       }
     });
   }
-  return { uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded };
+  return {
+    uploadedClips, clipPacks, clipPackSeq, clipsUploaded, clipsDownloaded,
+    unuploadableClips: [...(unuploadableByScope.get(scope)?.keys() ?? [])],
+  };
 }

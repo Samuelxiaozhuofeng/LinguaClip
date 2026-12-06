@@ -147,7 +147,7 @@ export const SilentLineFace: React.FC<{
           );
         })}
       </p>
-      {card.ai && <p data-card-ai className="w-full text-left text-[14px] leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-4 py-2.5">AI：{card.ai}</p>}
+      {card.ai && <p data-card-ai className="w-full text-left text-[14px] leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-4 py-2.5">{t('ai.notePrefix')}{card.ai}</p>}
     </div>
   );
 };

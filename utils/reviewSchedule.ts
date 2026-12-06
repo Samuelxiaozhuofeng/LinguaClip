@@ -1,6 +1,7 @@
 // 复习卡片类型定义、FSRS 排期计算、到期队列排序、挖空定位与撤销判定（纯逻辑，不碰 IndexedDB）。
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import { readDeferred, deferredAt, type Deferred } from './reviewDefer';
+import { isPictureId } from './picture/ids';
 
 export type Deck = 'line' | 'word';
 // Files in <own dir>/clips; `from` = where the file starts in the source video, in seconds.
@@ -48,7 +49,11 @@ const fromStored = (c: Stored<Card>): Card => ({ ...c, due: new Date(c.due), las
 export const lineCardId = (videoId: string, start: number) => `${videoId}|${start.toFixed(2)}`;
 export const wordCardId = (videoId: string, start: number, word: string) => `${lineCardId(videoId, start)}|w|${word.toLowerCase()}`;
 
-export const hasAudio = (c: ReviewCard) => c.start >= 0 && !!c.videoId;
+// Sentinel slot for words saved from a picture card's example sentence (matches utils/picture/cards.ts without circular import).
+const PICTURE_EXAMPLE_SLOT = -1;
+
+export const hasAudio = (c: ReviewCard) =>
+  !!c.videoId && (c.start >= 0 || (isPictureId(c.videoId) && c.start === PICTURE_EXAMPLE_SLOT));
 
 // --- Pure scheduling (checked by test-review.mjs) ---
 
@@ -72,15 +77,34 @@ export const withReason = (card: ReviewCard, reason: Reason): ReviewCard => ({
   saved: card.saved || reason === 'saved',
 });
 
+const lastReviewOf = (f: Pick<ReviewCard['fsrs'], 'last_review'>) =>
+  f.last_review !== undefined && Number.isFinite(f.last_review) ? f.last_review : undefined;
+// Replaying an already-logged rating: never before `last_review`, so a backwards system clock
+// never triggers FSRS `Invalid delta_t` (ties keep the logged time; merge order is fixed elsewhere).
+export const clampReviewAt = (f: Pick<ReviewCard['fsrs'], 'last_review'>, now: number): number => {
+  const last = lastReviewOf(f);
+  return last !== undefined ? Math.max(now, last) : now;
+};
+// A new rating made here: strictly after `last_review`, so ratings made after the clock went
+// back still sort after the earlier ones in the revlog (an id tie-break could flip them).
+export const localReviewAt = (f: Pick<ReviewCard['fsrs'], 'last_review'>, now: number): number => {
+  const last = lastReviewOf(f);
+  return last !== undefined && now <= last ? last + 1 : now;
+};
+const step = (card: ReviewCard, g: Grade, at: number) => toStored(scheduler.next(fromStored(card.fsrs), new Date(at), g).card);
+
 export const schedule = (card: ReviewCard, o: Outcome | Grade, now = Date.now()): ReviewCard => ({
   ...card,
-  fsrs: toStored(scheduler.next(fromStored(card.fsrs), new Date(now), typeof o === 'number' ? o : gradeOf(o)).card),
+  fsrs: step(card, typeof o === 'number' ? o : gradeOf(o), localReviewAt(card.fsrs, now)),
 });
+// Merge replay of a logged rating (utils/syncCardMerge.ts).
+export const replaySchedule = (fsrs: ReviewCard['fsrs'], g: Grade, at: number): ReviewCard['fsrs'] =>
+  toStored(scheduler.next(fromStored(fsrs), new Date(clampReviewAt(fsrs, at)), g).card);
 
 // When each button would bring the card back. Fuzz is seeded from `now`, so the
 // grade must be recorded with the same `now` for the days shown to be the days kept.
 export const previewDue = (card: ReviewCard, now: number): Record<Grade, number> => {
-  const r = scheduler.repeat(fromStored(card.fsrs), new Date(now));
+  const r = scheduler.repeat(fromStored(card.fsrs), new Date(localReviewAt(card.fsrs, now)));
   return { [Rating.Again]: +r[Rating.Again].card.due, [Rating.Hard]: +r[Rating.Hard].card.due, [Rating.Good]: +r[Rating.Good].card.due, [Rating.Easy]: +r[Rating.Easy].card.due } as Record<Grade, number>;
 };
 

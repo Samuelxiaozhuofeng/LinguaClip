@@ -2,9 +2,11 @@ import type React from 'react';
 import type { VideoRecord } from '../types';
 import type { ReadBy } from './storage';
 import type { StudyWay } from './studyWays';
+import type { TransTo } from './transCache';
+import type { TranslateSelectedLines } from './speakDrill/contract';
 
-// What `@pro` gives when the pro/ folder isn't there (the open-source build): no
-// reader, nothing to cancel. pro/index.ts exports the same names.
+// What `@pro` gives when the pro/ folder isn't there (a build with pro/ removed): no
+// reader, nothing to cancel or translate. pro/index.ts exports the same names (test-pro-stub.mjs guards it).
 export type ProReader = React.FC<{
   record: VideoRecord;
   by: ReadBy;
@@ -16,6 +18,22 @@ export type ProReader = React.FC<{
 
 export const Reader: ProReader | null = null;
 export const cancelTrans = async (_id: string): Promise<void> => {};
+// Picked-line translation for the speaking drill: nothing to translate with, so nothing comes back
+// (the drill then only uses lines that already have a hint).
+export const translateSelectedLines: TranslateSelectedLines = async () => ({});
+// Per-line merge into <id>.trans.json: no translation store here, so nothing is written; returns the
+// patch laid over empty lines (same shape as the real merge's result).
+export const mergeTransLines = async (
+  _recordId: string,
+  texts: string[],
+  _to: TransTo,
+  patch: Record<number, string | null | undefined> | readonly (string | null)[],
+  _opts?: { preferIncoming?: boolean },
+): Promise<(string | null)[]> =>
+  texts.map((_, i) => {
+    const v = (patch as Record<number, string | null | undefined>)[i];
+    return typeof v === 'string' && v ? v : null;
+  });
 // Podcasts (docs/private/podcast.md): the add dialog / empty page, the listening page for
 // records with no picture. null = no podcast tab, "watch" as before.
 export type ProPodcastPicker = React.FC<{ onClose?: () => void; onOpen: (r: VideoRecord) => void }>;

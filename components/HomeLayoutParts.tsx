@@ -190,7 +190,7 @@ export const EntryShell: React.FC<{
           : importError || picGenErr
             ? null
             : pic
-              ? <>{w?.text || label}{props.prepLine(v)}</>
+              ? <>{w?.text ? (lead && props.finished(v) ? `${w.text} · ${label}` : w.text) : label}{props.prepLine(v)}</>
               : <>{w?.text && `${w.text} · `}{label}{props.prepLine(v)}</>,
         pct: importError || picGenErr ? null : importing ? clampPct(job.percent ?? 0) : picGenActive ? 0 : clampPct(w?.pct ?? 0),
         importing: importing || picGenActive,

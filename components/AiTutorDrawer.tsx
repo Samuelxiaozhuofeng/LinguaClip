@@ -4,6 +4,7 @@ import { BookmarkCheck, BookmarkPlus, Loader2, Send, Square, Trash2, X } from 'l
 import type { Subtitle } from '../types';
 import { Btn, Stamp } from './ui';
 import { AiError } from '../utils/aiClient';
+import { visionErrorMeta } from '../utils/aiVisionFormat';
 import {
   askTutorStream,
   canAskTutor,
@@ -157,7 +158,10 @@ const AiTutorDrawer: React.FC<{
         setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
       } else {
         setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof AiError && err.kind
+          ? visionErrorMeta(err.kind, langKey, { status: err.status, detail: err.detail }).message
+          : (err instanceof Error ? err.message : String(err));
+        setError(msg);
       }
     } finally {
       if (abortRef.current === ac) {

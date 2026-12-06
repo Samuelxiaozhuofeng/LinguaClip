@@ -20,6 +20,7 @@ import {
   type PickerDeps,
 } from './filter';
 import { lineDrillKey } from './schedule';
+import { makePictureDrillItem, resolvePictureWordDrill, type ResolvedPictureWordDrill } from './pictureWords';
 import { readSpeakExcluded } from './store';
 
 const DEFAULT_WORDS_ROUND_SIZE = 10;
@@ -85,7 +86,7 @@ export function filterDrillWords(words: DrillWordEntry[], query: string): DrillW
 export function countUniqueWordSentences(words: DrillWordEntry[]): number {
   const keys = new Set<string>();
   for (const w of words) {
-    if (w.videoMissing || w.lineMissing) continue;
+    if (w.videoMissing || w.lineMissing || w.pictureNoSentence) continue;
     keys.add(w.sentenceKey);
   }
   return keys.size;
@@ -158,6 +159,7 @@ export async function listDrillWordsData(
   deps: PickerDeps = {},
 ): Promise<DrillWordEntry[]> {
   if (!lang) return [];
+  const uiLang: 'zh' | 'en' = (deps.uiLang ?? getLang()) === 'en' ? 'en' : 'zh';
   const [records, cards] = await Promise.all([
     (deps.listVideos ?? getAllVideoRecords)(),
     (deps.getCards ?? getAllCards)().catch(() => [] as ReviewCard[]),
@@ -185,15 +187,30 @@ export async function listDrillWordsData(
   const toEntry = (c: ReviewCard): DrillWordEntry => {
     const isPic = isPictureId(c.videoId);
     const rec = c.videoId ? videoById.get(c.videoId) : undefined;
-    const videoMissing = isPic || !rec || !rec.subtitleText || !rec.subtitleText.trim();
+    if (isPic) {
+      const pic = resolvePictureWordDrill(c, rec, uiLang);
+      return {
+        id: c.id,
+        word: (c.word ?? '').trim(),
+        text: pic.hasSentence ? pic.sentence : (c.text ?? '').trim(),
+        videoId: c.videoId || '',
+        start: pic.slot,
+        sourceTitle: sourceTitleOf(rec, c.videoName || ''),
+        createdAt: c.createdAt || 0,
+        mastered: Boolean(c.mastered),
+        videoMissing: false,
+        lineMissing: false,
+        pictureNoSentence: !pic.hasSentence,
+        sentenceKey: pic.key,
+      };
+    }
+    const videoMissing = !rec || !rec.subtitleText || !rec.subtitleText.trim();
     const lines = videoMissing ? [] : getLines(rec);
     const lineIdx = videoMissing ? -1 : findCardLineIndexInLines(lines, c);
     const lineMissing = !videoMissing && lineIdx < 0;
-    const startSec = isPic
-      ? -1
-      : !videoMissing && lineIdx >= 0
-        ? lines[lineIdx].startTime
-        : (Number.isFinite(c.start) ? c.start : -1);
+    const startSec = !videoMissing && lineIdx >= 0
+      ? lines[lineIdx].startTime
+      : (Number.isFinite(c.start) ? c.start : -1);
     return {
       id: c.id,
       word: (c.word ?? '').trim(),
@@ -312,24 +329,64 @@ export async function buildWordsRoundData(
     return bundle;
   };
 
-  interface MergedSentence {
-    ep: EpisodeBundle;
-    lineIndex: number;
-    key: string;
-    words: string[];
-    wordNorms: Set<string>;
-  }
+  type MergedEntry =
+    | { kind: 'material'; ep: EpisodeBundle; lineIndex: number; key: string; words: string[]; wordNorms: Set<string> }
+    | { kind: 'picture'; card: ReviewCard; pic: ResolvedPictureWordDrill; key: string; words: string[]; wordNorms: Set<string> };
 
-  const mergedOrder: MergedSentence[] = [];
-  const mergedByKey = new Map<string, MergedSentence>();
+  const mergedOrder: MergedEntry[] = [];
+  const mergedByKey = new Map<string, MergedEntry>();
   const skippedNoZhKeys = new Set<string>();
+
+  const pushWordOrCreate = (key: string, word: string, create: () => MergedEntry, full: boolean) => {
+    const wordNorm = word.toLowerCase();
+    const existing = mergedByKey.get(key);
+    if (existing) {
+      if (word && !existing.wordNorms.has(wordNorm)) {
+        existing.wordNorms.add(wordNorm);
+        existing.words.push(word);
+      }
+      return;
+    }
+    if (full) return;
+    const entry = create();
+    mergedByKey.set(key, entry);
+    mergedOrder.push(entry);
+  };
 
   const collectFrom = async (list: ReviewCard[]): Promise<boolean> => {
     let hasMatchedLine = false;
     for (const card of list) {
-      // Full: add no new sentences, but keep merging words into ones already picked (only their episodes are loaded).
+      // Full: add no new sentences, but keep merging words into ones already picked.
       const full = mergedOrder.length >= size;
       if (!card.videoId) continue;
+      const word = (card.word ?? '').trim();
+
+      if (isPictureId(card.videoId)) {
+        const rec = videoById.get(card.videoId);
+        const pic = resolvePictureWordDrill(card, rec, transTo);
+        if (!pic.hasSentence || excluded[pic.key]) continue;
+        // 旧提示是另一种界面语言：有 AI 开练时按例句补；没 AI 就没有能用的提示，这句不出。
+        if (pic.hintStale && !hasAi) {
+          skippedNoZhKeys.add(pic.key);
+          continue;
+        }
+        hasMatchedLine = true;
+        pushWordOrCreate(
+          pic.key,
+          word,
+          () => ({
+            kind: 'picture',
+            card,
+            pic,
+            key: pic.key,
+            words: word ? [word] : [],
+            wordNorms: new Set(word ? [word.toLowerCase()] : []),
+          }),
+          full,
+        );
+        continue;
+      }
+
       if (full && !bundleCache.has(card.videoId)) continue;
       const ep = await getBundle(card.videoId);
       if (!ep) continue;
@@ -349,27 +406,19 @@ export async function buildWordsRoundData(
         continue;
       }
 
-      const word = (card.word ?? '').trim();
-      const wordNorm = word.toLowerCase();
-      const existing = mergedByKey.get(key);
-      if (existing) {
-        if (word && !existing.wordNorms.has(wordNorm)) {
-          existing.wordNorms.add(wordNorm);
-          existing.words.push(word);
-        }
-        continue;
-      }
-      if (full) continue;
-
-      const entry: MergedSentence = {
-        ep,
-        lineIndex,
+      pushWordOrCreate(
         key,
-        words: word ? [word] : [],
-        wordNorms: new Set(word ? [wordNorm] : []),
-      };
-      mergedByKey.set(key, entry);
-      mergedOrder.push(entry);
+        word,
+        () => ({
+          kind: 'material',
+          ep,
+          lineIndex,
+          key,
+          words: word ? [word] : [],
+          wordNorms: new Set(word ? [word.toLowerCase()] : []),
+        }),
+        full,
+      );
     }
     return hasMatchedLine;
   };
@@ -383,9 +432,25 @@ export async function buildWordsRoundData(
     }
   }
 
-  const items: DrillItem[] = mergedOrder.slice(0, size).map(m =>
-    makeMaterialDrillItem(m.ep, m.lineIndex, 'word', m.words.join(' / ') || undefined),
-  );
+  const items: DrillItem[] = mergedOrder.slice(0, size).map(m => {
+    const focus = m.words.join(' / ') || undefined;
+    if (m.kind === 'picture') {
+      const rec = videoById.get(m.card.videoId);
+      return makePictureDrillItem({
+        key: m.key,
+        lang: langById.get(m.card.id) || lang,
+        text: m.pic.sentence,
+        zh: m.pic.hintStale ? null : m.pic.zh,
+        videoId: m.card.videoId,
+        slot: m.pic.slot,
+        sourceTitle: sourceTitleOf(rec, m.card.videoName || ''),
+        focusWord: focus,
+        pictureImage: m.pic.pictureImage,
+        pictureBox: m.pic.pictureBox,
+      });
+    }
+    return makeMaterialDrillItem(m.ep, m.lineIndex, 'word', focus);
+  });
 
   return summarizePlan(lang, items, skippedNoZhKeys.size);
 }

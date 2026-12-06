@@ -8,6 +8,7 @@ import UndoToast from '../components/UndoToast';
 
 interface DismissEntry {
   items: PictureItem[];
+  doneSlots: number[];
   added: string[];
   nonce: number;
 }
@@ -27,16 +28,24 @@ export interface UsePictureDismissParams {
   sayToast: (msg: string) => void;
 }
 
-/** Put items back at their slot order without disturbing the rest of the list. */
-function restoreItems(cur: PictureData, back: readonly PictureItem[]): PictureData {
+/** Put items back at their slot order without disturbing the rest of the list, restoring any dismissed doneSlots. */
+function restoreItems(
+  cur: PictureData,
+  back: readonly PictureItem[],
+  backDoneSlots: readonly number[] = [],
+): PictureData {
   const items = [...cur.items];
+  const restoredSlots = new Set<number>();
   for (const it of [...back].sort((a, b) => a.slot - b.slot)) {
     if (items.some(x => x.slot === it.slot)) continue;
     const at = items.findIndex(x => x.slot > it.slot);
     if (at < 0) items.push(it);
     else items.splice(at, 0, it);
+    restoredSlots.add(it.slot);
   }
-  return { ...cur, items };
+  const restoredDone = backDoneSlots.filter(s => restoredSlots.has(s));
+  if (restoredDone.length === 0) return { ...cur, items };
+  return { ...cur, items, doneSlots: [...(cur.doneSlots ?? []), ...restoredDone] };
 }
 
 export function usePictureDismiss(params: UsePictureDismissParams) {
@@ -56,11 +65,16 @@ export function usePictureDismiss(params: UsePictureDismissParams) {
     const added = addIgnoredWords(lang, words);
     const slots = new Set(items.map(it => it.slot));
     for (const s of slots) pendingRef.current.add(s);
-    const next = [...stackRef.current, { items, added, nonce: Date.now() + Math.random() }];
+    const entry: DismissEntry = { items, doneSlots: [], added, nonce: Date.now() + Math.random() };
+    const next = [...stackRef.current, entry];
     stackRef.current = next; // sync so a same-frame undo sees it
     setStack(next);
-    void applyEdit(cur => ({ ...cur, items: cur.items.filter(it => !slots.has(it.slot)) }))
-      .finally(() => { for (const s of slots) pendingRef.current.delete(s); });
+    void applyEdit(cur => {
+      if (Array.isArray(cur.doneSlots)) {
+        entry.doneSlots = cur.doneSlots.filter(s => slots.has(s));
+      }
+      return { ...cur, items: cur.items.filter(it => !slots.has(it.slot)) };
+    }).finally(() => { for (const s of slots) pendingRef.current.delete(s); });
   }, [lang, applyEdit]);
 
   const live = useCallback(
@@ -105,7 +119,7 @@ export function usePictureDismiss(params: UsePictureDismissParams) {
     stackRef.current = rest; // sync so a double click pops two different entries
     setStack(rest);
     removeIgnoredWords(lang, top.added);
-    void applyEdit(cur => restoreItems(cur, top.items));
+    void applyEdit(cur => restoreItems(cur, top.items, top.doneSlots));
     if (top.items.length === 1) setSelectedSlot(top.items[0].slot);
   }, [lang, applyEdit, setSelectedSlot]);
 

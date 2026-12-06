@@ -8,7 +8,7 @@ import type { Subtitle } from '../../types';
 import { useSavedLines } from '../../hooks/useSavedLines';
 import { canCloze } from '../../utils/aiDrills';
 import { pickCustom, type CustomConfig } from '../../utils/customPick';
-import { detectLang } from '../../utils/dictionary';
+import { resolveDictLang } from '../../utils/resolveDictLang';
 import { useT } from '../../utils/i18n';
 import { loadJa, useJaVersion } from '../../utils/japanese';
 import { settleSplits } from '../../utils/jaSegments';
@@ -49,7 +49,7 @@ import { useRoundLabels } from './useRoundLabels';
 export const CustomWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, onExit }) => {
   const t = useT();
   const lines = useMemo(() => sortedLines(record.subtitleText), [record.subtitleText]);
-  const lang = useMemo(() => detectLang(lines.map(l => l.text)), [lines]);
+  const lang = useMemo(() => resolveDictLang(record.lang, lines.map(l => l.text)), [record.lang, lines]);
   const ja = lang === 'ja';
   const jaVersion = useJaVersion();
   useEffect(() => {

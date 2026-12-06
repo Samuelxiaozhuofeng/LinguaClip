@@ -8,9 +8,10 @@ import type { ReviewCard, setClip } from './review';
 import {
   applyMergeToLocal, buildLocalSnapshot, filterDownloadableClips, mountExtractedClips,
   parsePeerSnapshot, remergeWithoutUnreadyRekeys, withClipsUnpacking, withRestoreLock,
+  type LocalSnapshotBundle,
 } from './syncApply';
 import { getSyncConfig, getSyncState } from './syncConfig';
-import { mergeSnapshots } from './syncMerge';
+import { mergeSnapshots, type SyncMergeOptions } from './syncMerge';
 import { notifyVideosChanged } from './fileSystemAccess';
 import { notifySyncDirty } from './syncMeta';
 import {
@@ -205,17 +206,33 @@ async function parseOfflinePack(picked: PickedSyncPack, platform: SyncPlatform):
   return { peerSnap, packSubs, packVocab, packClips: new Set<string>(), packPictures };
 }
 
+/**
+ * Merge options for an offline pack, shared by preview and apply. A pack shows one device, never the
+ * whole set, so it is always `peersIncomplete`: the GC floor is not advanced (docs/sync.md §3「水位 GC」)
+ * and Android audio is not judged delivered from it.
+ */
+export function offlineMergeOpts(o: {
+  platform: SyncPlatform; ownDir: string; now: number; lastSyncAt: number;
+  local: Pick<LocalSnapshotBundle, 'subsByHash' | 'localClipFiles' | 'vocabEntriesByHash'>;
+  packSubs: Record<string, string>; packVocab: Record<string, Record<string, VocabEntry>>;
+}): SyncMergeOptions {
+  return {
+    localPlatform: o.platform, localOwnDir: o.ownDir, now: o.now, initialized: true, lastSyncAt: o.lastSyncAt,
+    subtitles: { ...o.local.subsByHash, ...o.packSubs }, localSubHashes: Object.keys(o.local.subsByHash),
+    localClipFiles: o.local.localClipFiles, vocabEntriesByHash: { ...o.local.vocabEntriesByHash, ...o.packVocab },
+    peersIncomplete: true,
+  };
+}
+
 /** Parse and dry-run an offline `.zip` or `.json` sync pack, re-merging fresh local state at apply time. */
 export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: OfflineMergeOptions): Promise<OfflineMergePreview> {
   const { peerSnap, packSubs, packVocab, packClips, packPictures } = await parseOfflinePack(picked, opts.platform);
   const nowFn = opts.now ?? (() => Date.now());
   const previewNow = nowFn(), state = getSyncState();
   const local = await buildLocalSnapshot({ platform: opts.platform, ownDir: opts.ownDir, clipPacks: state.clipPacks, lastMergedAt: state.lastMergedAt, now: previewNow });
-  const previewRes = mergeSnapshots(local.snapshot, [peerSnap], {
-    localPlatform: opts.platform, localOwnDir: opts.ownDir, now: previewNow, initialized: true, lastSyncAt: state.lastSyncAt,
-    subtitles: { ...local.subsByHash, ...packSubs }, localSubHashes: Object.keys(local.subsByHash), localClipFiles: local.localClipFiles,
-    vocabEntriesByHash: { ...local.vocabEntriesByHash, ...packVocab },
-  });
+  const previewRes = mergeSnapshots(local.snapshot, [peerSnap], offlineMergeOpts({
+    platform: opts.platform, ownDir: opts.ownDir, now: previewNow, lastSyncAt: state.lastSyncAt, local, packSubs, packVocab,
+  }));
   const cleanup = async () => { if (picked.kind === 'zip') await picked.cleanup?.().catch(() => {}); };
   const pictureCount = packPictures.reduce((n, p) => n + p.manifest.scenes.length, 0);
 
@@ -235,11 +252,9 @@ export async function previewOfflineSyncPack(picked: PickedSyncPack, opts: Offli
           const freshLocal = await buildLocalSnapshot({
             platform: opts.platform, ownDir: opts.ownDir, clipPacks: stNow.clipPacks, lastMergedAt: stNow.lastMergedAt, now: applyNow,
           });
-          const mergeOpts = {
-            localPlatform: opts.platform, localOwnDir: opts.ownDir, now: applyNow, initialized: true, lastSyncAt: stNow.lastSyncAt,
-            subtitles: { ...freshLocal.subsByHash, ...packSubs }, localSubHashes: Object.keys(freshLocal.subsByHash), localClipFiles: freshLocal.localClipFiles,
-            vocabEntriesByHash: { ...freshLocal.vocabEntriesByHash, ...packVocab },
-          };
+          const mergeOpts = offlineMergeOpts({
+            platform: opts.platform, ownDir: opts.ownDir, now: applyNow, lastSyncAt: stNow.lastSyncAt, local: freshLocal, packSubs, packVocab,
+          });
           const combinedSubs = { ...freshLocal.subsByHash, ...packSubs };
           const freshRes = remergeWithoutUnreadyRekeys(
             freshLocal, [peerSnap], mergeSnapshots(freshLocal.snapshot, [peerSnap], mergeOpts), combinedSubs, mergeOpts,

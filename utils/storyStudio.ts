@@ -12,6 +12,7 @@ import { detectLang } from './langDetect';
 import { lemmatize, lemmatizeTokens } from './lemmatize';
 import * as Review from './review';
 import type { LineRef, ReviewCard } from './review';
+import { hasRealSourceWordCard } from './savedWordMatch';
 import { voicePairFor } from './speech';
 import { parseSRT } from './srtParser';
 import { getLibraryFilter, saveLibraryFilter } from './storage';
@@ -92,27 +93,7 @@ const safeStem = (title: string): string => {
 
 // --- Hard Anti-FSRS-Pollution Word Card Guard (for generated: true materials) ---
 
-/** True when the deck already holds a real-source word card matching `word` (surface or lemma). */
-export function hasRealSourceWordCard(
-  cards: readonly Pick<ReviewCard, 'deck' | 'word' | 'videoId'>[],
-  word: string,
-  lang?: DictLang | null,
-  generatedVideoIds?: ReadonlySet<string>,
-): boolean {
-  const trimmed = word.trim();
-  if (!trimmed) return false;
-  const normTarget = trimmed.toLowerCase();
-  const lemmaTarget = lang ? lemmatize(trimmed, lang) : '';
-  for (const c of cards) {
-    if (c.deck !== 'word' || !c.word) continue;
-    if (generatedVideoIds?.has(c.videoId)) continue;
-    const cw = c.word.trim();
-    if (!cw) continue;
-    if (cw.toLowerCase() === normTarget) return true;
-    if (lang && lemmaTarget && lemmatize(cw, lang) === lemmaTarget) return true;
-  }
-  return false;
-}
+export { hasRealSourceWordCard };
 
 /**
  * Guarded word-card writer: when `generated === true`, refuses to overwrite or duplicate

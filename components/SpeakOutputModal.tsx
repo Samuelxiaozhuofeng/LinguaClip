@@ -55,6 +55,7 @@ const SpeakOutputModal: React.FC<Props> = ({ title, record: propRecord, lang: pr
   const [record, setRecord] = useState<VideoRecord | null>(propRecord ?? null);
   const [epKeywords, setEpKeywords] = useState<string[]>([]);
   const [epPhrases, setEpPhrases] = useState<string[]>([]);
+  const [epPhraseLines, setEpPhraseLines] = useState<Record<string, number>>({});
 
   // Step 1: 30s retell timer & optional scratchpad
   const [leftSec, setLeftSec] = useState(RETELL_SECONDS);
@@ -97,8 +98,22 @@ const SpeakOutputModal: React.FC<Props> = ({ title, record: propRecord, lang: pr
         readPhrases(rec.id, rec.subtitleText).catch(() => null),
       ]);
       if (!live) return;
-      if (kw?.words?.length) setEpKeywords(kw.words.map(w => w.word));
-      if (ph?.items?.length) setEpPhrases([...new Set<string>(ph.items.map(p => p.base))]);
+      const lineMap: Record<string, number> = {};
+      if (ph?.items?.length) {
+        setEpPhrases([...new Set<string>(ph.items.map(p => p.base))]);
+        for (const p of ph.items) {
+          const key = p.base.trim().toLowerCase();
+          if (key && !(key in lineMap) && Number.isInteger(p.line)) lineMap[key] = p.line;
+        }
+      }
+      if (kw?.words?.length) {
+        setEpKeywords(kw.words.map(w => w.word));
+        for (const w of kw.words) {
+          const key = w.word.trim().toLowerCase();
+          if (key && !(key in lineMap) && Number.isInteger(w.line)) lineMap[key] = w.line;
+        }
+      }
+      setEpPhraseLines(lineMap);
     });
     return () => { live = false; };
   }, [propRecord, lines, looked]);
@@ -233,6 +248,7 @@ const SpeakOutputModal: React.FC<Props> = ({ title, record: propRecord, lang: pr
       const out = await saveSpeakCard({
         record,
         phrase: activeFeedback.phrase,
+        phraseLine: epPhraseLines[activeFeedback.phrase.trim().toLowerCase()],
         userSentence: activeFeedback.userSentence,
         feedback: activeFeedback.result,
         lang: effectiveLang,
@@ -326,7 +342,7 @@ const SpeakOutputModal: React.FC<Props> = ({ title, record: propRecord, lang: pr
                 className={`${inputCls} !h-auto py-2.5 resize-none`}
               />
               {!aiReady && <p className="text-xs text-accent">{t('story.needAi')}</p>}
-              {err && <p className="text-xs text-accent" role="alert">{err}</p>}
+              {err && <p className="text-xs text-accent" role="alert">{err === 'speak:bad_response' ? t('speak.errBadResponse') : err}</p>}
 
               {activeFeedback && (
                 <div className="p-4 rounded-xl bg-shade flex flex-col gap-2.5 fade-in">

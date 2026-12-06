@@ -78,6 +78,14 @@ internal object SystemRoutes {
         val item = bridge.takePendingLaunch()
         JSONObject().put("launch", item ?: JSONObject.NULL)
       }
+      "system.setTheme" -> {
+        val dark = args.optBoolean("dark", false)
+        val color = args.optString("color", "").ifBlank { null }
+        bridge.onMainSync {
+          (activity as? MainActivity)?.applySystemTheme(dark, color)
+          JSONObject().put("ok", true)
+        }
+      }
       else -> throw IllegalArgumentException("unknown method: $method")
     }
   }

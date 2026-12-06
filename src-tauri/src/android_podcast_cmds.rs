@@ -17,7 +17,7 @@ const MEDIA_ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const TMP_ORPHAN_AGE: Duration = Duration::from_secs(60 * 60);
 const EMIT_INTERVAL: Duration = Duration::from_secs(1);
 
-const CACHE_KINDS: [&str; 9] = [
+const CACHE_KINDS: [&str; 10] = [
   "srt",
   "words",
   "cloze",
@@ -27,6 +27,7 @@ const CACHE_KINDS: [&str; 9] = [
   "trans",
   "keywords",
   "phrases",
+  "topics",
 ];
 
 #[derive(Clone, serde::Serialize)]
@@ -406,6 +407,71 @@ mod tests {
     assert!(active_tmp.is_file());
     assert!(unknown_media.is_file());
     assert!(orphan_clip.is_file(), "clips/ must never be touched");
+
+    let _ = std::fs::remove_dir_all(&own);
+  }
+
+  #[test]
+  fn cache_kinds_covers_all_active_cache_rs_kinds_and_cleans_topics() {
+    let cache_src = include_str!("cache.rs");
+    let fn_start = cache_src.find("fn valid_kind(").expect("valid_kind in cache.rs");
+    let fn_tail = &cache_src[fn_start..];
+    let fn_end = fn_tail.find("\n}").expect("end of valid_kind in cache.rs");
+    let fn_body = &fn_tail[..fn_end];
+
+    let mut active_kinds = Vec::new();
+    let mut rest = fn_body;
+    while let Some(open) = rest.find('"') {
+      let after = &rest[open + 1..];
+      let close = after.find('"').expect("closing quote in valid_kind");
+      active_kinds.push(&after[..close]);
+      rest = &after[close + 1..];
+    }
+    assert!(!active_kinds.is_empty(), "failed to extract kinds from cache.rs::valid_kind");
+    for kind in &active_kinds {
+      assert!(crate::cache::valid_kind(kind), "expected valid_kind({kind:?}) == true");
+      assert!(
+        CACHE_KINDS.contains(kind),
+        "CACHE_KINDS is missing active cache.rs kind {kind:?} (CACHE_KINDS = {CACHE_KINDS:?})"
+      );
+    }
+    assert!(CACHE_KINDS.contains(&"topics"), "CACHE_KINDS must include \"topics\"");
+
+    // Verify both purge_files_in and sweep_orphans_with_ages clean topics caches.
+    let own = temp_own("topics");
+    let id = "44444444-4444-4444-4444-444444444444";
+    let keep_id = "55555555-5555-5555-5555-555555555555";
+    let orphan_id = "66666666-6666-6666-6666-666666666666";
+
+    let purge_topics = own.join(format!("{id}.topics.json"));
+    let purge_topics_tmp = own.join(format!("{id}.topics.json.tmp"));
+    let keep_topics = own.join(format!("{keep_id}.topics.json"));
+    let orphan_topics = own.join(format!("{orphan_id}.topics.json"));
+    let orphan_topics_tmp = own.join(format!("{orphan_id}.topics.json.tmp"));
+    for p in [&purge_topics, &purge_topics_tmp, &keep_topics, &orphan_topics, &orphan_topics_tmp] {
+      std::fs::write(p, b"{}").unwrap();
+    }
+
+    let purged = purge_files_in(&own, id).unwrap();
+    assert_eq!(purged, 2, "purge_files_in must delete topics.json and topics.json.tmp");
+    assert!(!purge_topics.exists());
+    assert!(!purge_topics_tmp.exists());
+    assert!(keep_topics.is_file());
+
+    let plus_25h = SystemTime::now() + Duration::from_secs(25 * 3600);
+    let swept = sweep_orphans_with_ages(
+      &own,
+      &[keep_id.to_string()],
+      &[],
+      plus_25h,
+      MEDIA_ORPHAN_AGE,
+      TMP_ORPHAN_AGE,
+    )
+    .unwrap();
+    assert_eq!(swept, 2, "sweep_orphans_with_ages must delete orphaned topics caches");
+    assert!(!orphan_topics.exists());
+    assert!(!orphan_topics_tmp.exists());
+    assert!(keep_topics.is_file());
 
     let _ = std::fs::remove_dir_all(&own);
   }

@@ -48,6 +48,7 @@ export const VOCAB_DELTA_PREFIX = 'vocab_delta:';
 export const VOCAB_ANKI_PREFIX = 'vocab_anki:';
 export const META_VOCAB_PEER_CACHE = 'vocab_peer_cache';
 export const META_VOCAB_MIGRATED = 'vocab_migrated';
+export const META_VOCAB_PIC_MIGRATED = 'vocab_pic_migrated';
 export const VOCAB_COMPACT_THRESHOLD = 500;
 export const MAX_PEER_CACHE_HASHES = 32;
 
@@ -229,6 +230,7 @@ export interface ExtractedVocabMeta {
   anki: Record<string, VocabAnkiRow>;
   peerCache: Record<string, Record<string, VocabEntry>>;
   migrated: boolean;
+  picMigrated: boolean;
 }
 
 /** Extract all vocab brain rows from `linguaclip_review.meta`. */
@@ -238,12 +240,15 @@ export function extractVocabFromReviewMeta(metaRows: Record<string, unknown>[]):
   const anki: Record<string, VocabAnkiRow> = {};
   const peerCache: Record<string, Record<string, VocabEntry>> = {};
   let migrated = false;
+  let picMigrated = false;
 
   for (const row of metaRows) {
     if (!isRecord(row) || typeof row.id !== 'string') continue;
     const id = row.id;
     if (id === META_VOCAB_MIGRATED) {
       migrated = true;
+    } else if (id === META_VOCAB_PIC_MIGRATED) {
+      picMigrated = true;
     } else if (id.startsWith(VOCAB_BASE_PREFIX)) {
       const lang = id.slice(VOCAB_BASE_PREFIX.length);
       if (!isVocabLang(lang)) continue;
@@ -270,7 +275,7 @@ export function extractVocabFromReviewMeta(metaRows: Record<string, unknown>[]):
       }
     }
   }
-  return { bases, deltas, anki, peerCache, migrated };
+  return { bases, deltas, anki, peerCache, migrated, picMigrated };
 }
 
 export interface VocabMergeOutput {

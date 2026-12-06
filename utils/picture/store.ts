@@ -1,7 +1,7 @@
 // 看图学词记录读写、数据合并与版本演进：新建记录、事务按字段更新、重识别按词保 slot、rev 防并发覆盖（零 Tauri 依赖）。
-import type { PictureBox, PictureData, PictureGen, PictureItem, VideoRecord } from '../../types';
+import type { PictureBox, PictureData, PictureGen, PictureItem, PictureSource, VideoRecord } from '../../types';
 import type { DictLang } from '../dictionary';
-import { saveVideoToDB } from '../fileSystemAccess';
+import { getVideoFromDB, saveVideoToDB } from '../fileSystemAccess';
 import { getAllVideoRecords, getVideoRecord, patchVideoRecord, updateVideoWith } from '../videoStorage';
 import { newPictureId } from './ids';
 
@@ -9,6 +9,19 @@ export type DetectedPictureItem = Omit<PictureItem, 'slot' | 'gone'>;
 export type PictureEdit =
   | Partial<Omit<PictureData, 'rev'>>
   | ((cur: PictureData) => PictureData);
+
+/** Keep only sorted unique non-negative slots belonging to active (non-gone) items. */
+export function pruneDoneSlots(
+  doneSlots: readonly number[] | undefined,
+  items: readonly PictureItem[],
+): number[] | undefined {
+  if (!Array.isArray(doneSlots) || doneSlots.length === 0) return undefined;
+  const live = new Set(items.filter(it => !it.gone).map(it => it.slot));
+  const out = [...new Set(doneSlots)]
+    .filter(s => Number.isInteger(s) && s >= 0 && live.has(s))
+    .sort((a, b) => a - b);
+  return out.length > 0 ? out : undefined;
+}
 
 const wordKey = (w: string): string => w.normalize('NFC').trim().toLowerCase();
 
@@ -51,6 +64,7 @@ export function mergeDetected(
       const item: PictureItem = {
         slot: prev.slot,
         word: raw.word,
+        ...(raw.article !== undefined ? { article: raw.article } : prev.article !== undefined ? { article: prev.article } : {}),
         meaning: raw.meaning || prev.meaning,
         box: [...raw.box],
         ...(raw.phonetic !== undefined ? { phonetic: raw.phonetic } : prev.phonetic !== undefined ? { phonetic: prev.phonetic } : {}),
@@ -65,6 +79,7 @@ export function mergeDetected(
       const item: PictureItem = {
         slot,
         word: raw.word,
+        ...(raw.article !== undefined ? { article: raw.article } : {}),
         meaning: raw.meaning,
         box: [...raw.box],
         ...(raw.phonetic !== undefined ? { phonetic: raw.phonetic } : {}),
@@ -85,11 +100,13 @@ export function mergeDetected(
     }
   }
 
-  const { detect: _clearedDetect, ...rest } = old;
+  const { detect: _clearedDetect, doneSlots: prevDoneSlots, ...rest } = old;
+  const doneSlots = pruneDoneSlots(prevDoneSlots, merged);
   return {
     ...rest,
     items: merged,
     nextSlot,
+    ...(doneSlots ? { doneSlots } : {}),
   };
 }
 
@@ -99,8 +116,11 @@ export function withEdit(old: PictureData, edit: PictureEdit): PictureData {
   for (const it of next.items) {
     if (it.slot + 1 > minNext) minNext = it.slot + 1;
   }
+  const doneSlots = pruneDoneSlots(next.doneSlots, next.items);
+  const { doneSlots: _dropDone, ...cleanNext } = next;
   return {
-    ...next,
+    ...cleanNext,
+    ...(doneSlots ? { doneSlots } : {}),
     nextSlot: Math.max(next.nextSlot, minNext),
     rev: old.rev + 1,
   };
@@ -116,8 +136,22 @@ export interface CreatePictureRecordInput {
   pack?: string;
   gen?: PictureGen;
   detect?: { error?: string };
+  source?: PictureSource;
   /** Shelf position; defaults to now. A frame snap sorts right after its video (docs/picture.md「看剧时截一帧」). */
   lastPracticed?: number;
+}
+
+function sanitizeSource(source?: PictureSource): PictureSource | undefined {
+  if (!source || typeof source !== 'object') return undefined;
+  const videoId = typeof source.videoId === 'string' ? source.videoId.trim() : '';
+  if (!videoId || videoId === '.' || videoId === '..' || /[/\\\0]/.test(videoId)) return undefined;
+  const sec = Number.isFinite(source.sec) && source.sec >= 0 ? Math.round(source.sec * 100) / 100 : 0;
+  const line = typeof source.line === 'string' ? source.line.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  return {
+    videoId,
+    sec,
+    ...(line ? { line } : {}),
+  };
 }
 
 /** Create and persist a picture-word VideoRecord (`mediaKind: 'image'`, `id: img-<lang>-<uuid>`). */
@@ -133,6 +167,7 @@ export async function createPictureRecord(input: CreatePictureRecordInput): Prom
   for (const it of items) {
     if (it.slot + 1 > nextSlot) nextSlot = it.slot + 1;
   }
+  const cleanSource = sanitizeSource(input.source);
   const picture: PictureData = {
     ...(input.image ? { image: input.image } : {}),
     items,
@@ -143,6 +178,7 @@ export async function createPictureRecord(input: CreatePictureRecordInput): Prom
     ...(input.pack !== undefined ? { pack: input.pack } : {}),
     ...(input.gen !== undefined ? { gen: input.gen } : {}),
     ...(input.detect !== undefined ? { detect: input.detect } : {}),
+    ...(cleanSource ? { source: cleanSource } : {}),
   };
   const displayName = input.displayName.trim() || input.topic?.trim() || input.pack || 'Picture';
   const record: VideoRecord = {
@@ -169,6 +205,12 @@ export async function createPictureRecord(input: CreatePictureRecordInput): Prom
 
 export async function getPictureRecord(id: string): Promise<VideoRecord | null> {
   const rec = await getVideoRecord(id);
+  return rec && rec.mediaKind === 'image' && rec.picture ? rec : null;
+}
+
+/** Direct IDB read for job scheduling: propagates IDB errors instead of coercing to null. */
+export async function getPictureRecordStrict(id: string): Promise<VideoRecord | null> {
+  const rec = await getVideoFromDB(id);
   return rec && rec.mediaKind === 'image' && rec.picture ? rec : null;
 }
 
@@ -238,4 +280,25 @@ export async function patchPictureMeta(
   patch: Partial<Pick<VideoRecord, 'displayName' | 'lastPracticed'>>,
 ): Promise<void> {
   await patchVideoRecord(id, patch);
+}
+
+/**
+ * Transactionally record that `slot` was answered right in Look & Type or Listen & Tap.
+ * Merges idempotently without bumping `picture.rev` (background detection remains valid).
+ */
+export async function markPictureSlotDone(id: string, slot: number): Promise<VideoRecord | null> {
+  if (!Number.isInteger(slot) || slot < 0) return null;
+  return updateVideoWith(id, record => {
+    if (record.mediaKind !== 'image' || !record.picture) return null;
+    if (!record.picture.items.some(it => !it.gone && it.slot === slot)) return null;
+    const prev = Array.isArray(record.picture.doneSlots) ? record.picture.doneSlots : [];
+    if (prev.includes(slot)) return null;
+    const doneSlots = pruneDoneSlots([...prev, slot], record.picture.items);
+    const { doneSlots: _drop, ...restPic } = record.picture;
+    return {
+      ...record,
+      picture: { ...restPic, ...(doneSlots ? { doneSlots } : {}) },
+      lastPracticed: Date.now(),
+    };
+  });
 }

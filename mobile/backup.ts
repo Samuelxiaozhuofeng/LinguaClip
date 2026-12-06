@@ -7,6 +7,7 @@ import {
   FORMAT, LICENSE_KEY, SECRET_KEYS, backupKeys, checkBackup, clipFiles, inBackup, planLocalStorage,
   type Data, type Manifest,
 } from '../utils/backup';
+import { checkMobilePictureBackup, type MobilePictureBackup } from '../utils/picture/mobileBackup';
 import type { ReviewCard } from '../utils/review';
 
 export const V = 1;
@@ -19,6 +20,8 @@ export interface MobileBackup {
   review: { cards: ReviewCard[]; meta: Record<string, unknown>[] };
   local: Record<string, string>; // localStorage, never the AI / Groq settings
   cache: Record<string, string>; // linguaclip_audio cache table: `id|kind` → text
+  pictures?: MobilePictureBackup; // local:self captured scenes + SHA-256 verified JPEGs
+  keepLocalPictures?: boolean; // internal `pre` marker: undo leaves local:self pictures untouched
 }
 
 export type Code = 'desktop' | 'newer' | 'bad' | 'pre' | 'gone';
@@ -49,6 +52,7 @@ export function buildAndroidZipPayload(opts: {
   ownDir: string;
   includeKeys: boolean;
   createdAt: number;
+  mobilePictures?: MobilePictureBackup;
 }): { manifest: Manifest; data: Data } {
   const ls: Record<string, string> = {};
   for (const k of backupKeys(Object.keys(opts.local))) {
@@ -72,6 +76,7 @@ export function buildAndroidZipPayload(opts: {
     cards: opts.cards,
     reviewMeta: opts.meta,
     localStorage: ls,
+    ...(opts.mobilePictures && opts.mobilePictures.scenes.length > 0 ? { mobilePictures: opts.mobilePictures } : {}),
   };
   const p = checkBackup(manifest, data, opts.appVersion);
   if (p) throw new BackupProblem('bad', p.why);
@@ -92,6 +97,7 @@ export function fromDesktopBackup(
     cards: ReviewCard[];
     reviewMeta: Record<string, unknown>[];
     localStorage: Record<string, string>;
+    mobilePictures?: MobilePictureBackup;
   };
   return {
     v: V,
@@ -101,11 +107,30 @@ export function fromDesktopBackup(
     review: { cards: d.cards, meta: d.reviewMeta },
     local: d.localStorage,
     cache: {},
+    ...(d.mobilePictures ? { pictures: d.mobilePictures } : {}),
   };
 }
 
-export const makeBackup = (p: { videos: Record<string, unknown>[]; cards: ReviewCard[]; meta: Record<string, unknown>[]; local: Record<string, string>; cache: Record<string, string> }, at: number): MobileBackup =>
-  ({ v: V, platform: 'mobile', at, videos: p.videos, review: { cards: p.cards, meta: p.meta }, local: pickLocal(p.local), cache: p.cache });
+export const makeBackup = (
+  p: {
+    videos: Record<string, unknown>[];
+    cards: ReviewCard[];
+    meta: Record<string, unknown>[];
+    local: Record<string, string>;
+    cache: Record<string, string>;
+    pictures?: MobilePictureBackup;
+  },
+  at: number,
+): MobileBackup => ({
+  v: V,
+  platform: 'mobile',
+  at,
+  videos: p.videos,
+  review: { cards: p.cards, meta: p.meta },
+  local: pickLocal(p.local),
+  cache: p.cache,
+  ...(p.pictures && p.pictures.scenes.length > 0 ? { pictures: p.pictures } : {}),
+});
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const strings = (v: unknown) => isObj(v) && Object.values(v).every(x => typeof x === 'string');
@@ -125,7 +150,14 @@ export function checkMobile(x: unknown): { code: Code; why: string } | null {
   if (!strings(cache) || !Object.keys(cache as object).every(k => CACHE_KEY.test(k))) return bad('cache');
   const manifest = { format: 1, app: '0', createdAt: x.at, ownDir: '', videos: videos.length, cards: review.cards.length, hadLicense: false, files: false, clips: [] };
   const p = checkBackup(manifest, { videos, cards: review.cards, reviewMeta: review.meta, localStorage: local }, '0');
-  return p ? bad(p.why) : null;
+  if (p) return bad(p.why);
+  if (x.keepLocalPictures !== undefined && typeof x.keepLocalPictures !== 'boolean') return bad('keepLocalPictures');
+  if (x.keepLocalPictures === true && x.pictures !== undefined) return bad('keepLocalPictures');
+  if (x.pictures !== undefined) {
+    const picBad = checkMobilePictureBackup(x.pictures);
+    if (picBad) return bad(`pictures:${picBad}`);
+  }
+  return null;
 }
 
 // A file the user picked → a checked backup, or BackupProblem. A desktop zip is named as such.
@@ -135,6 +167,7 @@ export function parseBackup(text: string): MobileBackup {
   try { x = JSON.parse(text); } catch { throw new BackupProblem('bad', 'json'); }
   const p = checkMobile(x);
   if (p) throw new BackupProblem(p.code, p.why);
+  if ((x as MobileBackup).keepLocalPictures !== undefined) throw new BackupProblem('bad', 'keepLocalPictures');
   return x as MobileBackup;
 }
 
@@ -160,6 +193,15 @@ export const orphanAudio = (keys: string[], videos: Record<string, unknown>[], c
 };
 
 // localStorage linguaclip_restore_pending: which copy is being restored, and how many tries started.
+// Restoring keeps this phone's own photo scenes untouched for the `pre` undo copy and for a
+// desktop / other-platform zip that carries no phone photos; otherwise the backup's photos replace them.
+export const keepsLocalPictures = (b: MobileBackup, cross?: boolean): boolean =>
+  b.keepLocalPictures === true || (cross === true && b.pictures === undefined);
+
+// How many phone photo scenes remain after restoring `b` (the confirm dialog shows now → after).
+export const photosAfterRestore = (b: MobileBackup, cross: boolean | undefined, nowPhotos: number): number =>
+  keepsLocalPictures(b, cross) ? nowPhotos : (b.pictures?.scenes.length ?? 0);
+
 export interface Pending { use: 'staged' | 'pre'; tries: number; zip?: string; cross?: boolean }
 export const readPending = (raw: string | null): Pending | null | 'unreadable' => {
   if (raw === null) return null;

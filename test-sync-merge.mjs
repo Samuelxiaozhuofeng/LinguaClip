@@ -387,7 +387,7 @@ const reviewLocal = (card, meta, revId, grade, at) => {
   const vKeep = makeVideo('v-keep', { dateAdded: day0, bornAt: day0 });
   const vOfflineNew = makeVideo('v-new-offline', { dateAdded: day20, bornAt: day20 });
 
-  // Active device A had tombstone from day10; at day200 with active peer C synced at day199, tombstone is GC'd
+  // Active device A had tombstone from day10; at day200 with active peer C synced at day199, GC raises the floor and keeps the tombstone
   const activeA = makeSnap('dev-a', 'mac', '/Users/a/LinguaClip', {
     exportedAt: day200, lastMergedAt: day200,
     videos: [vKeep],
@@ -399,7 +399,7 @@ const reviewLocal = (card, meta, revId, grade, at) => {
     tombstones: { videos: { 'v-old': { at: day10, keepCards: false } }, cards: {} },
   });
   const gcRes = S.mergeSnapshots(activeA, [activeC], { localPlatform: 'mac', localOwnDir: '/Users/a/LinguaClip', now: day200, initialized: true, lastSyncAt: day200 - DAY });
-  assert.equal(gcRes.snapshot.tombstones.videos['v-old'], undefined, 'tombstone > 90d GCd');
+  assert.deepEqual(gcRes.snapshot.tombstones.videos['v-old'], { at: day10 }, 'tombstone > 90d kept (GC only raises the floor)');
   assert.equal(gcRes.snapshot.tombstones.gcFloorAt, day10, 'gcFloorAt advanced');
 
   // Drawer phone wakes up at day201 (lastSyncAt = day5 < gcFloorAt = day10)
@@ -417,6 +417,15 @@ const reviewLocal = (card, meta, revId, grade, at) => {
   });
   const wakeIds = wakeRes.snapshot.videos.map(v => v.id).sort();
   assert.deepEqual(wakeIds, ['v-keep', 'v-new-offline'], 'old deleted v-old purged (no zombie), offline new v-new-offline kept');
+
+  // Historical snapshot from a version that dropped tombstones at GC: only gcFloorAt is left, and the
+  // stale local drawer device must still be pruned by the floor alone (guards `localStale`).
+  const floorOnly = { ...gcRes.snapshot, tombstones: { videos: {}, cards: {}, gcFloorAt: day10 } };
+  const wakeFloorOnly = S.mergeSnapshots(drawerPhone, [floorOnly], {
+    localPlatform: 'android', localOwnDir: '/data/user/0/app', now: day200 + DAY, initialized: true, lastSyncAt: day5,
+  });
+  assert.deepEqual(wakeFloorOnly.snapshot.videos.map(v => v.id).sort(), ['v-keep', 'v-new-offline'],
+    'floor-only history: stale drawer device drops v-old by gcFloorAt alone, keeps v-keep and its offline new item');
 }
 
 // =========================================================================
@@ -923,13 +932,13 @@ const reviewLocal = (card, meta, revId, grade, at) => {
     },
   });
 
-  // Day 200: tombstones > 90d old and abandonedPeer is > 180d inactive -> tombstones GC'd, gcFloorAt advances
+  // Day 200: tombstones > 90d old and abandonedPeer is > 180d inactive -> gcFloorAt advances, tombstones kept
   const r200 = S.mergeSnapshots(desktopDay200, [abandonedPeer], {
     localPlatform: 'mac', localOwnDir: '/Users/u/Movies/LinguaClip', now: T0 + 200 * DAY, initialized: true, lastSyncAt: T0 + 199 * DAY,
   });
   assert.deepEqual(r200.snapshot.videos, [], 'Day 200: v-old deleted');
   assert.deepEqual(r200.snapshot.cards, [], 'Day 200: c-old deleted');
-  assert.equal(r200.snapshot.tombstones.videos['v-old'], undefined, 'Day 200: video tombstone GCd');
+  assert.deepEqual(r200.snapshot.tombstones.videos['v-old'], { at: T0 + 10 * DAY }, 'Day 200: video tombstone kept (GC only raises the floor)');
   assert.equal(r200.snapshot.tombstones.gcFloorAt, T0 + 10 * DAY, 'Day 200: gcFloorAt raised to Day 10');
 
   // Day 201: abandonedPeer file is STILL on WebDAV; must NOT resurrect v-old or c-old
@@ -955,6 +964,19 @@ const reviewLocal = (card, meta, revId, grade, at) => {
   });
   assert.deepEqual(r201b.snapshot.videos, [], 'stale peer with recent exportedAt must NOT vouch for pre-GC items');
   assert.deepEqual(r201b.snapshot.cards, []);
+
+  // Historical snapshot from a version that dropped tombstones at GC: only gcFloorAt is left, and
+  // stale / abandoned peers must still be pruned by the floor alone (guards `isPeerStale`).
+  const floorOnly200 = { ...r200.snapshot, tombstones: { videos: {}, cards: {}, gcFloorAt: T0 + 10 * DAY } };
+  const histOpts = { localPlatform: 'mac', localOwnDir: '/Users/u/Movies/LinguaClip', now: T0 + 201 * DAY, initialized: true, lastSyncAt: T0 + 200 * DAY };
+  const h201 = S.mergeSnapshots(floorOnly200, [abandonedPeer], histOpts);
+  assert.deepEqual(h201.snapshot.videos, [], 'floor-only history: abandoned peer must NOT resurrect v-old');
+  assert.deepEqual(h201.snapshot.cards, [], 'floor-only history: abandoned peer must NOT resurrect c-old');
+  const h201b = S.mergeSnapshots(floorOnly200, [staleRecentExport], histOpts);
+  assert.deepEqual(h201b.snapshot.videos, [], 'floor-only history: lastMergedAt < gcFloorAt peer must NOT resurrect v-old');
+  assert.deepEqual(h201b.snapshot.cards, [], 'floor-only history: lastMergedAt < gcFloorAt peer must NOT resurrect c-old');
+  const h206 = S.mergeSnapshots(floorOnly200, [revivedPeer], { ...histOpts, now: T0 + 206 * DAY });
+  assert.deepEqual(h206.snapshot.videos.map(v => v.id), ['v-after-gc'], 'floor-only history: only the genuinely new offline video survives');
 
   // HTTP allowlist parity (TS side accepts .ts.net, 100.64/10, fe80::/10; rejects query/fragment)
   assert.equal(S.isSafeWebDavUrl('http://nas.tail123.ts.net:8080/dav'), true);

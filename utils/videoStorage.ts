@@ -5,6 +5,7 @@
 import { VideoRecord, PracticeProgress, LearningMode, BlurPlaybackMode } from '../types';
 import * as FileSystemAccess from './fileSystemAccess';
 import { parseSRT } from './srtParser';
+import { bumpTs } from './syncClock';
 
 const STORAGE_KEY_PROGRESS = 'linguaclip_video_progress';
 
@@ -128,7 +129,7 @@ export const updateProgress = async (
         ...record,
         currentSubtitleIndex,
         currentSectionIndex,
-        lastPracticed: Date.now(),
+        lastPracticed: bumpTs(record.lastPracticed, Date.now()),
         totalSubtitles,
         // Calculate completion rate (never round to 100% until every line is actually done)
         ...(totalSubtitles > 0 && {
@@ -191,7 +192,11 @@ export const patchVideoRecord = async (
   >>
 ): Promise<void> => {
   try {
-    await updateVideoWith(videoId, record => ({ ...record, ...patch }));
+    await updateVideoWith(videoId, record => ({
+      ...record,
+      ...patch,
+      ...(patch.lastPracticed !== undefined ? { lastPracticed: bumpTs(record.lastPracticed, patch.lastPracticed) } : {}),
+    }));
   } catch (error) {
     console.error('Failed to patch video record:', error);
   }

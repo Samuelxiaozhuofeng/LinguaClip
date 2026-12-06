@@ -188,16 +188,16 @@ fn heic_returns_error_on_non_macos_platforms() {
   fs::write(&heic_file, b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic").unwrap();
 
   let err_path = import_path_to_dir(&guard.0, &heic_file, false).unwrap_err();
-  assert!(
-    err_path.contains("JPG") || err_path.contains("jpg") || err_path.contains("HEIC"),
-    "expected clear HEIC-to-JPG error on non-Mac, got: {err_path}"
+  assert_eq!(
+    err_path, "picture:heic_unsupported",
+    "expected stable HEIC unsupported error code on non-Mac, got: {err_path}"
   );
 
   // Also test HEIC bytes detection directly (even without .heic extension)
   let heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
   assert!(is_heic_bytes(heic_bytes));
   let err_bytes = import_bytes_to_dir(&guard.0, heic_bytes, false).unwrap_err();
-  assert!(err_bytes.contains("JPG") || err_bytes.contains("HEIC"));
+  assert_eq!(err_bytes, "picture:heic_unsupported");
 }
 
 #[test]

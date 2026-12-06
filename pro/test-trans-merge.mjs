@@ -7,7 +7,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -327,8 +327,10 @@ const makeSrt = items =>
   assert.equal(M.watchTransHint(['一', '二', '三', '四', '五'], 5), null, '100% -> no hint');
   assert.equal(M.watchTransHint([], 0), null, '0 lines -> no hint');
 
-  const zhSrc = readFileSync('utils/i18n.zh.ts', 'utf8');
-  const enSrc = readFileSync('utils/i18n.en.ts', 'utf8');
+  const readI18n = (entry, dir) => [entry, ...readdirSync(dir).filter(f => f.endsWith('.ts')).map(f => `${dir}/${f}`)]
+    .map(f => readFileSync(f, 'utf8')).join('\n');
+  const zhSrc = readI18n('utils/i18n.zh.ts', 'utils/i18n/zh');
+  const enSrc = readI18n('utils/i18n.en.ts', 'utils/i18n/en');
   assert.ok(zhSrc.includes("'watch.bilingualPartial'"), 'i18n.zh defines watch.bilingualPartial');
   assert.ok(enSrc.includes("'watch.bilingualPartial'"), 'i18n.en defines watch.bilingualPartial');
 }

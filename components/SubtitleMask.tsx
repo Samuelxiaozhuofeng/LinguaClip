@@ -26,8 +26,8 @@ const NO_CURSOR = '[.cursor-none_&]:cursor-none';
 const GRIPS: [Grip, string][] = [
   ['n', 'inset-x-2 -top-1 h-2 cursor-ns-resize'], ['s', 'inset-x-2 -bottom-1 h-2 cursor-ns-resize'],
   ['w', 'inset-y-2 -left-1 w-2 cursor-ew-resize'], ['e', 'inset-y-2 -right-1 w-2 cursor-ew-resize'],
-  ['nw', '-left-1.5 -top-1.5 w-3 h-3 cursor-nwse-resize bg-page/80 rounded-sm'], ['ne', '-right-1.5 -top-1.5 w-3 h-3 cursor-nesw-resize bg-page/80 rounded-sm'],
-  ['sw', '-left-1.5 -bottom-1.5 w-3 h-3 cursor-nesw-resize bg-page/80 rounded-sm'], ['se', '-right-1.5 -bottom-1.5 w-3 h-3 cursor-nwse-resize bg-page/80 rounded-sm'],
+  ['nw', '-left-1.5 -top-1.5 w-3 h-3 cursor-nwse-resize bg-page/80 dark:bg-ink/80 rounded-sm'], ['ne', '-right-1.5 -top-1.5 w-3 h-3 cursor-nesw-resize bg-page/80 dark:bg-ink/80 rounded-sm'],
+  ['sw', '-left-1.5 -bottom-1.5 w-3 h-3 cursor-nesw-resize bg-page/80 dark:bg-ink/80 rounded-sm'], ['se', '-right-1.5 -bottom-1.5 w-3 h-3 cursor-nwse-resize bg-page/80 dark:bg-ink/80 rounded-sm'],
 ];
 const pct = (v: number) => `${v * 100}%`;
 

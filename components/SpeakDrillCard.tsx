@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from './ui';
 import SpeakDrillStage from './SpeakDrillStage';
+import { formatChipLabel } from './SpeakDrillHome';
 import { SpeakDrillAsk, SpeakDrillRecording, formatMicError } from './SpeakDrillFront';
 import SpeakDrillFlip, { type AttemptMode } from './SpeakDrillFlip';
 import { useDrillMedia } from '../hooks/useDrillMedia';
@@ -43,7 +44,7 @@ function buildSourceLabel(item: DrillItem, t: ReturnType<typeof useT>): string {
   } else if (item.reason === 'phrase') {
     parts.push(item.reasonLabel ? `${t('speakDrillCard.reasonPhrase')} ${item.reasonLabel}` : t('speakDrillCard.reasonPhrase'));
   } else if (item.reason === 'recent') parts.push(t('speakDrillCard.reasonRecent'));
-  else if (item.reason === 'scene') parts.push(item.reasonLabel || t('speakDrillCard.reasonScene'));
+  else if (item.reason === 'scene') parts.push(item.reasonLabel ? formatChipLabel(item.reasonLabel, t) : t('speakDrillCard.reasonScene'));
   if (item.sourceTitle) parts.push(item.sourceTitle);
   return parts.join(' · ') || item.sourceTitle;
 }
@@ -161,7 +162,7 @@ const SpeakDrillCard: React.FC<SpeakDrillCardProps> = ({
     setTypedText('');
     setSaidAgain(false);
 
-    const canStarCard = item.kind !== 'ai' && !!item.videoId && item.start !== undefined && item.end !== undefined;
+    const canStarCard = item.kind !== 'ai' && item.kind !== 'picture' && !!item.videoId && item.start !== undefined && item.end !== undefined;
     setStarred(canStarCard && item.reason === 'saved');
     let cancelled = false;
     if (canStarCard) {
@@ -247,7 +248,7 @@ const SpeakDrillCard: React.FC<SpeakDrillCardProps> = ({
     void assistRef.current.requestAiComment(saidText);
   }, [canAskAi, saidText]);
 
-  const canStar = item.kind !== 'ai' && !!item.videoId && item.start !== undefined && item.end !== undefined;
+  const canStar = item.kind !== 'ai' && item.kind !== 'picture' && !!item.videoId && item.start !== undefined && item.end !== undefined;
   const toggleStar = useCallback(() => {
     if (!canStar) return;
     const next = !starred;
@@ -307,7 +308,7 @@ const SpeakDrillCard: React.FC<SpeakDrillCardProps> = ({
   return (
     <div
       onKeyDown={e => e.stopPropagation()}
-      className={`relative w-full h-full flex-1 min-h-0 flex flex-col overflow-hidden ${media.hasVideoVisual ? 'bg-black' : 'bg-page'}`}
+      className={`relative w-full h-full flex-1 min-h-0 flex flex-col overflow-hidden ${media.hasVideoVisual ? 'bg-black' : media.hasPictureVisual ? 'bg-shade' : 'bg-page'}`}
     >
       {toast.view}
 
@@ -319,14 +320,17 @@ const SpeakDrillCard: React.FC<SpeakDrillCardProps> = ({
         source={media.source}
         videoSrc={media.videoSrc}
         hasVideoVisual={media.hasVideoVisual}
+        pictureSrc={media.pictureSrc}
+        hasPictureVisual={media.hasPictureVisual}
+        onPictureError={media.onPictureError}
         videoRef={media.videoRef}
         onLoadedMetadata={media.onLoadedMetadata}
         onExit={handleExit}
       />
 
       <section
-        className={`relative bg-page flex flex-col min-h-0 ${media.hasVideoVisual ? '-mt-5 min-h-[340px] rounded-t-3xl' : 'flex-1'}`}
-        style={media.hasVideoVisual ? { flex: '56 1 0' } : undefined}
+        className={`relative bg-page flex flex-col min-h-0 ${media.hasStageVisual ? '-mt-5 min-h-[340px] rounded-t-3xl' : 'flex-1'}`}
+        style={media.hasStageVisual ? { flex: '56 1 0' } : undefined}
       >
         <div className="px-6 lg:px-24 pt-5 shrink-0">
           {total <= 40 ? (

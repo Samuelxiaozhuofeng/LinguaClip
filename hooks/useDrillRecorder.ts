@@ -220,9 +220,11 @@ export function useDrillRecorder(opts: UseDrillRecorderOptions): DrillRecorderSt
       }
       return false;
     } finally {
-      if (startAbortRef.current === ac) startAbortRef.current = null;
-      startingRef.current = false;
-      if (mountedRef.current) setStarting(false);
+      if (startAbortRef.current === ac) {
+        startAbortRef.current = null;
+        startingRef.current = false;
+        if (mountedRef.current) setStarting(false);
+      }
     }
   }, [acceptRecording, releaseClock, stopMine]);
 
@@ -261,10 +263,10 @@ export function useDrillRecorder(opts: UseDrillRecorderOptions): DrillRecorderSt
     let a = audioRef.current;
     if (!a || a.src !== url) {
       a = new Audio(url);
-      a.onended = () => { if (playSeqRef.current === seq) setPlayingMine(false); };
-      a.onerror = () => { if (playSeqRef.current === seq) setPlayingMine(false); };
       audioRef.current = a;
     }
+    a.onended = () => { if (playSeqRef.current === seq) setPlayingMine(false); };
+    a.onerror = () => { if (playSeqRef.current === seq) setPlayingMine(false); };
     a.currentTime = 0;
     setPlayingMine(true);
     a.play().catch(() => { if (playSeqRef.current === seq) setPlayingMine(false); });
@@ -286,6 +288,7 @@ export function useDrillRecorder(opts: UseDrillRecorderOptions): DrillRecorderSt
       claimRef.current.currentGen += 1;
       startAbortRef.current?.abort();
       startAbortRef.current = null;
+      startingRef.current = false;
       releaseClock();
       const h = handleRef.current;
       handleRef.current = null;

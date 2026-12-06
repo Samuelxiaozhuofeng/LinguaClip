@@ -8,6 +8,58 @@ const timeToSeconds = (timeString: string): number => {
   return Number(h) * 3600 + Number(min) * 60 + Number(sec) + Number(ms.padEnd(3, '0')) / 1000;
 };
 
+// Known SRT / WebVTT inline formatting tags and VTT cue timestamps (`<00:00:01.000>`).
+// Preserves non-tag angle brackets in plain text (math inequalities like `x < 10 and y > 20`,
+// generics like `List<String>`, etc.).
+const KNOWN_INLINE_TAG = '(?:i|b|u|s|em|strong|sub|sup|small|big|font|span|ruby|rt|rp|c)';
+const HTML_ATTR = '\\s+[a-zA-Z_:][-a-zA-Z0-9_:.]*\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s"\'=<>`]+)';
+const SUBTITLE_TAG_RE = new RegExp(
+  [
+    `</(?:${KNOWN_INLINE_TAG}|v|lang)\\s*>`,
+    `<br\\s*/?>`,
+    `<${KNOWN_INLINE_TAG}(?:\\.[a-zA-Z0-9_-]+)*(?:${HTML_ATTR})*\\s*/?>`,
+    `<(?:v|lang)(?:\\.[a-zA-Z0-9_-]+)*(?:\\s+[^<>]+|\\s*)>`,
+    `<(?:\\d+:)?\\d{1,2}:\\d{2}(?:[.,]\\d{1,3})?>`,
+  ].join('|'),
+  'gi',
+);
+
+// An opening tag that could also be code (`List<S>`, `x<v && y>z`) only counts as markup when a
+// closing tag of the same name actually pairs with it (`A<B>bold</B>`; not `Box<B> … <b>x</b>`,
+// where `</b>` closes the later `<b>`). A closing tag can't be code, so it always goes.
+const isAmbiguousOpen = (tag: string, prev: string): boolean => {
+  const afterIdent = prev !== '' && /[a-zA-Z0-9_]/.test(prev);
+  if (afterIdent && /^<[IBUSCV]>$/.test(tag)) return true;
+  return /^<v(?=[\s.>])/i.test(tag) && (afterIdent || /&&|\|\||==|!=/.test(tag));
+};
+
+const stripSubtitleTags = (raw: string): string => {
+  const tags = [...raw.matchAll(SUBTITLE_TAG_RE)];
+  const paired = new Set<number>();
+  const open = new Map<string, number[]>();
+  tags.forEach((m, i) => {
+    const name = /^<(\/?)([a-z]+)/i.exec(m[0]);
+    if (!name) return; // timestamps, <br>
+    const key = name[2].toLowerCase();
+    if (!name[1]) {
+      if (!open.has(key)) open.set(key, []);
+      open.get(key)!.push(i);
+    } else {
+      const j = open.get(key)?.pop();
+      if (j !== undefined) paired.add(j);
+    }
+  });
+  let out = '';
+  let cursor = 0;
+  tags.forEach((m, i) => {
+    const at = m.index ?? 0;
+    out += raw.slice(cursor, at);
+    cursor = at + m[0].length;
+    if (!paired.has(i) && isAmbiguousOpen(m[0], at > 0 ? raw[at - 1] : '')) out += m[0];
+  });
+  return out + raw.slice(cursor);
+};
+
 export const parseSRT = (data: string): Subtitle[] => {
   // Normalize line endings; a "blank" line holding spaces still ends a block
   const normalizedData = data.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -28,10 +80,7 @@ export const parseSRT = (data: string): Subtitle[] => {
 
         // Join the rest of the lines as text
         const textLines = lines.slice(timeLineIndex + 1);
-        const text = textLines
-          .join(' ')
-          .replace(/<[^>]*>/g, '') // Remove HTML tags like <i> or <b> often found in SRT
-          .trim();
+        const text = stripSubtitleTags(textLines.join(' ')).trim();
 
         // A line that ends before it starts is broken: nothing to play.
         if (text && !isNaN(startTime) && !isNaN(endTime) && endTime >= startTime) {

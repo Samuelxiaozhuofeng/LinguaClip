@@ -9,7 +9,7 @@ import { clean } from '../utils/cleanHtml';
 import { getDictSources, senseList, senseToAnki, type DictEntry, type DictLang, type Seg, type Sense } from '../utils/dictionary';
 import * as ReviewMod from '../utils/review';
 import type { LineRef, ReviewCard } from '../utils/review';
-import { lemmatize } from '../utils/lemmatize';
+import { hasRealSourceWordCard } from '../utils/savedWordMatch';
 import type { WordSaveOutcome } from '../utils/storyStudio';
 import { getAllVideoRecords } from '../utils/videoStorage';
 import { lookupOnlineWord, stopWordAux, type LookupError } from './platform/wordPlatform';
@@ -62,23 +62,6 @@ export type WordSaveGuard = {
   ifNewOnly?: boolean;
 };
 
-function hasRealWordCard(
-  cards: readonly Pick<ReviewCard, 'deck' | 'word' | 'videoId'>[],
-  word: string,
-  lang: DictLang | null | undefined,
-  genIds: ReadonlySet<string>,
-): boolean {
-  const trimmed = word.trim();
-  if (!trimmed) return false;
-  const norm = trimmed.toLowerCase();
-  const lemma = lang ? lemmatize(trimmed, lang) : '';
-  return cards.some(c => {
-    if (c.deck !== 'word' || !c.word || genIds.has(c.videoId)) return false;
-    const cw = c.word.trim();
-    return !!cw && (cw.toLowerCase() === norm || (!!lang && !!lemma && lemmatize(cw, lang) === lemma));
-  });
-}
-
 /** Writes a word/phrase card: empty-meaning or ifNewOnly saves only create when absent; generated:true never overwrites a real-source word card. */
 export async function saveWordCard(
   ref: LineRef,
@@ -96,7 +79,7 @@ export async function saveWordCard(
     ]);
     const genIds = new Set<string>([ref.videoId]);
     for (const r of records) if (r.generated) genIds.add(r.id);
-    if (hasRealWordCard(cards, word, guard.lang, genIds)) return 'already_exists';
+    if (hasRealSourceWordCard(cards, word, guard.lang, genIds)) return 'already_exists';
   }
   if (guard?.ifNewOnly) await writers.addWordIfNew(ref, word, k.definition);
   else if (isEmptyKeep(k)) await writers.addWordIfNew(ref, word, '');

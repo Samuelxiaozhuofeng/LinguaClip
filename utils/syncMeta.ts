@@ -44,8 +44,12 @@ const STUCK_REASONS: readonly Reason[] = ['wrong', 'peek', 'breakdown', 'blur', 
 const scheduler = fsrs({ enable_fuzz: true, enable_short_term: false });
 const toStoredFsrs = (c: Card): ReviewCard['fsrs'] => ({ ...c, due: +c.due, last_review: c.last_review ? +c.last_review : undefined });
 const fromStoredFsrs = (c: ReviewCard['fsrs']): Card => ({ ...c, due: new Date(c.due), last_review: c.last_review ? new Date(c.last_review) : undefined });
-const stepFsrs = (state: ReviewCard['fsrs'], grade: RevGrade, at: number): ReviewCard['fsrs'] =>
-  toStoredFsrs(scheduler.next(fromStoredFsrs(state), new Date(at), grade as Grade).card);
+// Folding the oldest log into `base`: same lower bound as the merge replay (`replaySchedule`), so an
+// imported log older than `base.last_review` never throws `Invalid delta_t`.
+const stepFsrs = (state: ReviewCard['fsrs'], grade: RevGrade, at: number): ReviewCard['fsrs'] => {
+  const safeAt = typeof state.last_review === 'number' && Number.isFinite(state.last_review) ? Math.max(at, state.last_review) : at;
+  return toStoredFsrs(scheduler.next(fromStoredFsrs(state), new Date(safeAt), grade as Grade).card);
+};
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);

@@ -42,6 +42,20 @@ function parseFluxSize(size?: string): Record<string, unknown> {
   return {};
 }
 
+function fluxPollBase(base: string, model?: string): string {
+  const m = model?.trim();
+  if (!m) return base;
+  const rawSuffix = `/${m}`;
+  if (base.endsWith(rawSuffix)) return base.slice(0, -rawSuffix.length);
+  const encSuffix = `/${encodeURIComponent(m)}`;
+  if (encSuffix !== rawSuffix && base.endsWith(encSuffix)) return base.slice(0, -encSuffix.length);
+  return base;
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
+}
+
 export async function submitFluxImage(
   config: GenConfig,
   prompt: string,
@@ -53,7 +67,8 @@ export async function submitFluxImage(
   }
   const base = normalizeGenBaseUrl(config.baseUrl) || DEFAULT_FLUX_BASE;
   const model = config.model.trim();
-  const submitUrl = base.endsWith(`/${model}`)
+  const pollBase = fluxPollBase(base, model);
+  const submitUrl = pollBase !== base
     ? base
     : `${base}/${encodeURIComponent(model)}`;
 
@@ -77,7 +92,7 @@ export async function submitFluxImage(
   const taskId = typeof json?.id === 'string' ? json.id.trim() : '';
   const rawPollUrl = typeof json?.polling_url === 'string' && json.polling_url.trim()
     ? json.polling_url.trim()
-    : (taskId ? `${base.replace(/\/[^/]+$/, '')}/get_result?id=${encodeURIComponent(taskId)}` : '');
+    : (taskId ? `${pollBase}/get_result?id=${encodeURIComponent(taskId)}` : '');
 
   if (!rawPollUrl) {
     throw new GenError('unknown', 'gen_async_no_task', { detail: 'FLUX' });
@@ -87,20 +102,22 @@ export async function submitFluxImage(
 }
 
 export async function pollFluxImage(
-  config: Pick<GenConfig, 'baseUrl' | 'apiKey'>,
+  config: Pick<GenConfig, 'baseUrl' | 'apiKey'> & Partial<Pick<GenConfig, 'model'>>,
   ref: GenTaskRef,
   opts: GenCallOptions = {},
 ): Promise<GenPollResult> {
   validateConfigBasic({ apiKey: config.apiKey, model: '' }, false);
   const base = normalizeGenBaseUrl(config.baseUrl) || DEFAULT_FLUX_BASE;
-  const pollUrl = ref.pollUrl?.trim()
-    || (ref.taskId?.trim() ? `${base}/get_result?id=${encodeURIComponent(ref.taskId.trim())}` : '');
+  const pollBase = fluxPollBase(base, config.model);
+  const taskId = ref.taskId?.trim();
+  const builtUrl = taskId ? `${pollBase}/get_result?id=${encodeURIComponent(taskId)}` : '';
+  const pollUrl = ref.pollUrl?.trim() || builtUrl;
   if (!pollUrl) {
     throw new GenError('rejected', 'gen_async_missing_poll', { detail: 'FLUX' });
   }
 
-  const json = await requestJson<RawFluxPoll>(
-    pollUrl,
+  const get = (url: string) => requestJson<RawFluxPoll>(
+    url,
     {
       method: 'GET',
       headers: {
@@ -110,6 +127,15 @@ export async function pollFluxImage(
     },
     { ...opts, apiKey: config.apiKey, defaultTimeoutMs: opts.timeoutMs ?? DEFAULT_LIST_TIMEOUT_MS },
   );
+  let json: RawFluxPoll;
+  try {
+    json = await get(pollUrl);
+  } catch (err) {
+    // Older builds saved a made-up address with `/v1` dropped; it 404s. Ask the same host's
+    // proper address once (a plain GET of the same task, nothing is submitted or billed again).
+    if (!(err instanceof GenError && err.status === 404) || !builtUrl || builtUrl === pollUrl || !sameOrigin(builtUrl, pollUrl)) throw err;
+    json = await get(builtUrl);
+  }
 
   const status = typeof json?.status === 'string' ? json.status.trim() : '';
   const lower = status.toLowerCase();

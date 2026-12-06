@@ -9,7 +9,7 @@ import type { Subtitle } from '../../types';
 import { useSavedLines } from '../../hooks/useSavedLines';
 import type { TransTo } from '../../pro/transPrep';
 import { canCloze } from '../../utils/aiDrills';
-import { detectLang } from '../../utils/dictionary';
+import { resolveDictLang } from '../../utils/resolveDictLang';
 import { useLang, useT } from '../../utils/i18n';
 import { downloadJa, loadJa, useJaState, useJaVersion } from '../../utils/japanese';
 import { settleSplits } from '../../utils/jaSegments';
@@ -43,7 +43,7 @@ export const ReadWay: React.FC<WayProps> = ({ record, startSec, onPos, onLine, n
     () => [...parseSRT(record.subtitleText)].sort((a, b) => a.startTime - b.startTime),
     [record.subtitleText],
   );
-  const dictLang = useMemo(() => detectLang(rawLines.map(l => l.text)), [rawLines]);
+  const dictLang = useMemo(() => resolveDictLang(record.lang, rawLines.map(l => l.text)), [record.lang, rawLines]);
   const tools = useLineTools({ record, dictLang, onPause: () => pausePlayerRef.current() });
   const { liveRecord, lines, indexOf } = tools;
   const initialIndex = useMemo(

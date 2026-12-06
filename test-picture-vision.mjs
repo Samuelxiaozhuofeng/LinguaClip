@@ -543,6 +543,23 @@ await test('fill jobs guard same image+slot+word and only fill still-blank field
   assert.equal(afterSingle.picture.items[1].word, 'notebook', 'non-blank word is never overwritten');
   assert.equal(afterSingle.picture.items[1].meaning, '笔记本');
   assert.equal(afterSingle.picture.items[1].phonetic, '/ˈnəʊtbʊk/');
+
+  // A user-cleared article ('') is not refilled by single-box AI fill; a never-set one is.
+  const deRec = await M.createPictureRecord({
+    displayName: 'Tisch', lang: 'de', image: '11112222333344445555666677779999.jpg', w: 800, h: 600, source: 'pack',
+    items: [
+      { slot: 0, word: 'Tisch', article: '', meaning: '', box: [100, 100, 300, 300] },
+      { slot: 1, word: 'Stuhl', meaning: '', box: [400, 400, 600, 600] },
+    ],
+  });
+  fetchHandler = async () => jsonResp({ model: 'gpt-4o', choices: [{ message: { content: JSON.stringify({ word: 'Tisch', article: 'der', meaning: '桌子' }) } }] });
+  await M.runFillSingleBoxJob(deRec.id, 0, { uiLang: 'zh', endpoint, readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+  fetchHandler = async () => jsonResp({ model: 'gpt-4o', choices: [{ message: { content: JSON.stringify({ word: 'Stuhl', article: 'der', meaning: '椅子' }) } }] });
+  await M.runFillSingleBoxJob(deRec.id, 1, { uiLang: 'zh', endpoint, readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+  const deAfter = await M.getVideoRecord(deRec.id);
+  assert.equal(deAfter.picture.items[0].article, '', 'cleared article stays cleared');
+  assert.equal(deAfter.picture.items[0].meaning, '桌子');
+  assert.equal(deAfter.picture.items[1].article, 'der');
 });
 
 // 9b. runFillSingleBoxJob discards result if user moved/resized the target box while in flight
@@ -815,6 +832,13 @@ await test('visionChat respects dailyTokenCap when background=true, records usag
   // Legacy stored Chinese string compatibility
   M.setLang('en');
   assert.equal(M.formatPictureError('坐标格式可能不对，换一个试试'), '坐标格式可能不对，换一个试试');
+  // Raw import codes (paste / Rust) never leak to the user.
+  M.setLang('zh');
+  assert.equal(M.formatPictureError('picture:too_large'), '图片太大了，换一张小一点的试试');
+  assert.equal(M.formatPictureError('picture:missing_source'), '找不到这张图片文件，可能被移走或删掉了');
+  assert.equal(M.formatPictureError('picture:heic:sips failed'), '读不出这张图片，换一张试试');
+  assert.equal(M.formatPictureError('picture:io:No space left on device'), '图片没能存下来，可能磁盘满了或没有写入权限');
+  assert.equal(M.formatPictureError(new Error('picture:bad_base64:Invalid byte 45')), '读不出这张图片，换一张试试');
 });
 
 // 14. Prewarm voices after detect (docs/picture.md「找出物品后提前准备发音」)
@@ -979,6 +1003,55 @@ await test('runDetectJob filters ignored words, sends them in the prompt, and no
   assert.equal(r3.status, 'applied');
   const parque = await M.getVideoRecord(withCard.id);
   assert.deepEqual(parque.picture.items.map(it => [it.word, it.slot, !!it.gone]), [['perro', 0, false]]);
+});
+
+// 16. Doubao autoBoxFormat + article prompts/schema/parsing/single-box fill
+await test('autoBoxFormat selects xyxy-1000 for Doubao vision & seed models (excluding seedream)', async () => {
+  for (const model of ['doubao-1-5-vision-pro-32k', 'doubao-vision-lite-32k', 'doubao-seed-1-6-250615', 'doubao-seed-2-0-lite']) {
+    assert.equal(M.autoBoxFormat(model), 'xyxy-1000', `${model} should auto-select xyxy-1000`);
+  }
+  assert.equal(M.autoBoxFormat('doubao-seedream-3-0-t2i'), 'yxyx-1000', 'seedream image-gen model must NOT trigger xyxy-1000');
+});
+
+await test('buildDetectPrompt & parseDetectedItems handle articles for de/fr/es/no and omit them for en/ja', async () => {
+  const dePrompt = M.buildDetectPrompt('de', 'zh', 'daily', 'yxyx-1000');
+  const noPrompt = M.buildDetectPrompt('no', 'en', 'daily', 'yxyx-1000');
+  const enPrompt = M.buildDetectPrompt('en', 'zh', 'daily', 'yxyx-1000');
+  const jaPrompt = M.buildDetectPrompt('ja', 'zh', 'daily', 'yxyx-1000');
+  assert.match(dePrompt, /"article"/);
+  assert.match(noPrompt, /"article"/);
+  assert.equal(enPrompt.includes('"article"'), false, 'en prompt must not ask for article');
+  assert.equal(jaPrompt.includes('"article"'), false, 'ja prompt must not ask for article');
+  assert.ok('article' in M.DETECT_RESPONSE_SCHEMA.properties.items.items.properties);
+
+  const frParsed = M.parseDetectedItems(JSON.stringify({
+    items: [
+      { word: "l'armoire", article: "L’", meaning: '衣柜', pos: 'n.f.', box: [100, 100, 400, 400] },
+      { word: 'chaise', article: 'invalid', meaning: '椅子', pos: 'n.f.', box: [500, 500, 700, 700] },
+    ],
+  }), 'yxyx-1000', 800, 600, 'fr');
+  assert.equal(frParsed.items[0].article, "l'");
+  assert.equal(frParsed.items[0].word, 'armoire', 'duplicate leading article stripped from word');
+  assert.equal(frParsed.items[1].article, undefined, 'invalid article dropped');
+
+  const enParsed = M.parseDetectedItems(JSON.stringify({
+    items: [{ word: 'table', article: 'the', meaning: '桌子', box: [100, 100, 400, 400] }],
+  }), 'yxyx-1000', 800, 600, 'en');
+  assert.equal(enParsed.items[0].article, undefined, 'en drops article even if model emitted one');
+
+  // runFillSingleBoxJob fills blank article for German while keeping existing article untouched
+  const rec = await M.createPictureRecord({
+    displayName: 'Zimmer', lang: 'de', image: '7777aaaabbbbccccddddeeeeffff0000.jpg', w: 800, h: 600, source: 'photo',
+    items: [{ slot: 0, word: 'Tisch', meaning: '', box: [100, 100, 300, 300] }],
+  });
+  const endpoint = { protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o' };
+  fetchHandler = async () => jsonResp({
+    model: 'gpt-4o',
+    choices: [{ message: { content: JSON.stringify({ word: 'Tisch', article: 'der', meaning: '桌子', pos: 'n.m.' }) } }],
+  });
+  const fillRes = await M.runFillSingleBoxJob(rec.id, 0, { uiLang: 'zh', endpoint, readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+  assert.equal(fillRes.ok, true);
+  assert.equal((await M.getVideoRecord(rec.id)).picture.items[0].article, 'der');
 });
 
 console.log(`test-picture-vision: ${passed} passed`);

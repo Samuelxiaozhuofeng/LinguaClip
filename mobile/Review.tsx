@@ -22,6 +22,7 @@ import { useT } from '../utils/i18n';
 import { countLine, usePracticeClock } from '../utils/today';
 import { loadWords } from '../utils/wordTimes';
 import { CAN_SPEAK_WORD, speakWordAux, stopWordAux } from './platform/wordPlatform';
+import { barePictureWord } from '../utils/picture/article';
 import { isPictureId } from '../utils/picture/ids';
 import { PictureFace } from './picture/PictureFace';
 import { speakPictureText, stopPictureVoice, usePictureVoiceAvailable } from './picture/voice';
@@ -145,7 +146,7 @@ export const Review: React.FC<{
     const stale = () => shownCard.current !== id; // the learner moved on while the sound was fetched
     try {
       if (isPicCard) {
-        await speakPictureText(card.word, cardDictLang);
+        await speakPictureText(barePictureWord(card.word, card.videoId, cardDictLang), cardDictLang);
         return;
       }
       const ok = await speakWordAux(card.word, cardDictLang);
@@ -421,7 +422,7 @@ export const Review: React.FC<{
                 card={card}
                 front={front}
                 turned={turned}
-                onTurn={() => { setTurned(true); if (picVoiceAvail && card.word) void speakPictureText(card.word, cardDictLang); }}
+                onTurn={() => { setTurned(true); if (picVoiceAvail && card.word) void speakPictureText(barePictureWord(card.word, card.videoId, cardDictLang), cardDictLang); }}
                 onReplay={null}
                 onSpeakWord={canSpeakWord ? () => { void speakWord(); } : null}
                 speaking={speaking}

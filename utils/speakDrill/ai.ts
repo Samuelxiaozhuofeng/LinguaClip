@@ -1,11 +1,13 @@
 // 开口练 AI 能力：挑中句子补译、场景扩词/精排、AI 编口语短句 + Edge TTS、AI 点评。
-// 所有 AI 调用走 utils/aiClient.ts（快档 feature: 'speak'），计入 aiUsage 与每日上限，仅在用户触发时调用。
+// 所有 AI 调用走 utils/aiClient.ts（快档 feature: 'speak'），计入 aiUsage；都只在用户点了才发，属主动操作，
+// 不受每日用量上限拦（docs/ai-providers.md）。提示句与点评说明跟界面语言（提示词在 ./aiPrompts.ts）。
 import { translateSelectedLines } from '../../pro/transPrep';
 import { AiError, chat, type ChatOptions, type ChatResult } from '../aiClient';
-import { aiRouter, getAIConfig } from '../aiConfig';
-import { isOverDailyCap } from '../aiUsage';
+import { aiRouter } from '../aiConfig';
 import * as Desktop from '../desktop';
+import { getLang, t, type Lang } from '../i18n';
 import { voicePairFor } from '../speech';
+import { commentPrompt, expandScenePrompt, generateScenePrompt, hintMaxLen, pictureHintsPrompt } from './aiPrompts';
 import type { DrillComment, DrillItem, TranslateSelectedLines } from './contract';
 import { storedAiToDrillItem, type StoredAiDrillItem } from './schedule';
 import { appendSpeakAiItems } from './store';
@@ -17,7 +19,8 @@ const SCENE_RERANK_MAX = 10;
 export interface SpeakAiDeps {
   runChat?: (opts: ChatOptions) => Promise<ChatResult>;
   hasAi?: () => boolean;
-  overCap?: () => boolean;
+  /** 界面语言（默认 getLang()）：决定提示句 / 点评说明用中文还是英文。 */
+  uiLang?: Lang;
   translateLines?: TranslateSelectedLines;
   synthesizeLine?: (id: string, text: string, voice: string) => Promise<string | undefined>;
   trashFile?: (path: string) => Promise<void>;
@@ -28,9 +31,9 @@ export interface SpeakAiDeps {
 function assertAiReady(deps: SpeakAiDeps): void {
   const ready = deps.hasAi ? deps.hasAi() : !!aiRouter('speak');
   if (!ready) throw new AiError('no_config', 'AI provider not configured');
-  const capped = deps.overCap ? deps.overCap() : isOverDailyCap(getAIConfig());
-  if (capped) throw new AiError('daily_cap', 'Daily AI token cap reached');
 }
+
+const uiOf = (deps: SpeakAiDeps): Lang => deps.uiLang ?? getLang();
 
 function checkAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new AiError('aborted', 'Request aborted');
@@ -49,7 +52,8 @@ function extractJsonObject(content: string): Record<string, unknown> {
 const cleanStr = (v: unknown, max: number): string =>
   typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '';
 
-/** 只给缺中文的句子按集分组补译（调用 pro/transPrep 的 translateSelectedLines）；失败的句子被剔除。 */
+/** 只给缺提示的句子按集分组补译成界面语言（调用 pro/transPrep 的 translateSelectedLines）；失败的句子被剔除。
+ *  用户点开开口练才发：background:false，不受每日用量上限拦。 */
 export async function fillMissingZhImpl(
   items: DrillItem[],
   signal?: AbortSignal,
@@ -57,22 +61,32 @@ export async function fillMissingZhImpl(
 ): Promise<DrillItem[]> {
   checkAborted(signal);
   const byVideo = new Map<string, Set<number>>();
+  const pictures: DrillItem[] = [];
   for (const it of items) {
     if (it.zh !== null) continue;
+    if (it.kind === 'picture') {
+      pictures.push(it);
+      continue;
+    }
     if (!it.videoId || it.lineIndex === undefined) continue;
     const set = byVideo.get(it.videoId) ?? new Set<number>();
     set.add(it.lineIndex);
     byVideo.set(it.videoId, set);
   }
-  if (byVideo.size === 0) return items.filter(it => it.zh !== null && it.zh.trim().length > 0);
+  if (byVideo.size === 0 && pictures.length === 0) return items.filter(it => it.zh !== null && it.zh.trim().length > 0);
 
   const runTranslate = deps.translateLines ?? translateSelectedLines;
+  const to = uiOf(deps) === 'en' ? 'en' : 'zh';
   const translatedByVideo = new Map<string, Record<number, string>>();
 
   await Promise.all(
     [...byVideo.entries()].map(async ([videoId, indexSet]) => {
       try {
-        const res = await runTranslate(videoId, [...indexSet].sort((a, b) => a - b), signal ? { signal } : undefined);
+        const res = await runTranslate(videoId, [...indexSet].sort((a, b) => a - b), {
+          ...(signal ? { signal } : {}),
+          background: false,
+          to,
+        });
         if (res && typeof res === 'object') translatedByVideo.set(videoId, res);
       } catch (err) {
         if (signal?.aborted || (err instanceof AiError && err.code === 'aborted')) throw err;
@@ -81,6 +95,8 @@ export async function fillMissingZhImpl(
     }),
   );
 
+  const pictureHints = pictures.length ? await fillPictureHints(pictures, signal, deps) : new Map<string, string>();
+
   checkAborted(signal);
   const out: DrillItem[] = [];
   for (const it of items) {
@@ -88,11 +104,45 @@ export async function fillMissingZhImpl(
       if (it.zh.trim()) out.push(it);
       continue;
     }
+    if (it.kind === 'picture') {
+      const zh = pictureHints.get(it.key);
+      if (zh) out.push({ ...it, zh });
+      continue;
+    }
     if (!it.videoId || it.lineIndex === undefined) continue;
     const zh = translatedByVideo.get(it.videoId)?.[it.lineIndex]?.trim();
     if (zh) out.push({ ...it, zh });
   }
   return out;
+}
+
+/** 图片词例句的提示（旧句意是另一种界面语言时）：一次快档调用，只在本轮内存里用、不写回；失败的句子剔除。 */
+async function fillPictureHints(
+  pictures: DrillItem[],
+  signal: AbortSignal | undefined,
+  deps: SpeakAiDeps,
+): Promise<Map<string, string>> {
+  const hints = new Map<string, string>();
+  const ui = uiOf(deps);
+  try {
+    const { content } = await (deps.runChat ?? chat)({
+      feature: 'speak',
+      messages: [{ role: 'user', content: pictureHintsPrompt(pictures.map(p => p.text), ui) }],
+      signal,
+      timeoutMs: AI_TIMEOUT_MS,
+      retries: 1,
+    });
+    const data = extractJsonObject(content);
+    const list = Array.isArray(data.hints) ? data.hints : [];
+    pictures.forEach((p, i) => {
+      const h = cleanStr(list[i], hintMaxLen(ui));
+      if (h) hints.set(p.key, h);
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof AiError && err.code === 'aborted')) throw err;
+    console.error('[speakDrill] picture hints failed', err);
+  }
+  return hints;
 }
 
 /** 快档扩词：把用户的自由场景描述扩展为目标语高频口语词/短语 + 中文检索词。 */
@@ -105,12 +155,7 @@ export async function expandSceneWithAi(
   checkAborted(signal);
   assertAiReady(deps);
   const runChat = deps.runChat ?? chat;
-  const prompt = `用户想在口语练习里找「${query}」这个场景的真实对话句子（目标语言代码：${lang}）。
-请给出这个场景在日常口语里最常出现的词和短语，用来在字幕库里检索。
-要求：
-- target：12–18 个目标语言（${lang}）的常见口语词或 2–3 词短语（用原形/常用说法，不要整句）。
-- zh：6–10 个对应的简短中文关键词（2–4 字，用于匹配中文字幕译文）。
-只输出 JSON：{"target":["..."],"zh":["..."]}，不要其他文字。`;
+  const prompt = expandScenePrompt(query, lang, uiOf(deps));
 
   const { content } = await runChat({
     feature: 'speak',
@@ -201,12 +246,7 @@ export async function generateSceneImpl(
   checkAborted(signal);
   assertAiReady(deps);
   const runChat = deps.runChat ?? chat;
-  const prompt = `请围绕「${group}」这个日常场景，用目标语言（语言代码：${lang}）编写 6 到 8 句最自然、可直接开口说的短口语练习句。
-要求：
-1. 每句只有 1 到 2 个短句，地道口语（英文自然使用缩略如 I'm / don't / gonna 等），不要书面语或长段落。
-2. 每句给出自然准确的简体中文提示（zh），贴合说话人的真实语气。
-3. 覆盖这个场景里不同的高频表达，不要重复句式。
-只输出 JSON：{"items":[{"text":"...","zh":"..."}]}，不要输出其他文字。`;
+  const prompt = generateScenePrompt(group, lang, uiOf(deps));
 
   const { content } = await runChat({
     feature: 'speak',
@@ -221,10 +261,11 @@ export async function generateSceneImpl(
   const rawItems = Array.isArray(data.items) ? data.items : [];
   const parsed: { text: string; zh: string }[] = [];
   const seen = new Set<string>();
+  const hintMax = hintMaxLen(uiOf(deps));
   for (const row of rawItems) {
     if (!row || typeof row !== 'object') continue;
     const text = cleanStr((row as Record<string, unknown>).text, 220);
-    const zh = cleanStr((row as Record<string, unknown>).zh, 160);
+    const zh = cleanStr((row as Record<string, unknown>).zh, hintMax);
     if (!text || !zh) continue;
     const norm = text.toLowerCase();
     if (seen.has(norm)) continue;
@@ -293,21 +334,7 @@ export async function commentOnImpl(
   assertAiReady(deps);
   const runChat = deps.runChat ?? chat;
   const cleanSaid = said.trim();
-  const prompt = `用户在做外语口语复述练习（目标语言：${item.lang}）。
-中文意思：${item.zh ?? '（无）'}
-参考原句：${item.text}
-用户刚才说：${cleanSaid || '（没听清）'}
-
-请用简短大白话简体中文点评用户的表达（不讲语法术语），并给 1 个这个语境下最地道、可立刻套用的短语。
-只输出 JSON：
-{
-  "verdict": "natural" | "stiff" | "off",
-  "note": "一句话点出表达是否地道、哪里像翻译腔或漏了什么（45字以内）",
-  "phrase": "1个地道目标语短语或短表达（不要整段）",
-  "phraseZh": "这个短语的简短中文意思（15字以内）"
-}
-判档标准：natural = 自然地道可直接说；stiff = 意思对但偏生硬/中式；off = 意思偏了或关键信息漏了。
-JSON 以外不要输出任何文字。`;
+  const prompt = commentPrompt(item.lang, item.zh, item.text, cleanSaid, uiOf(deps));
 
   const { content } = await runChat({
     feature: 'speak',
@@ -320,7 +347,7 @@ JSON 以外不要输出任何文字。`;
   const rawVerdict = cleanStr(data.verdict, 16).toLowerCase();
   const verdict: DrillComment['verdict'] =
     rawVerdict === 'natural' || rawVerdict === 'stiff' || rawVerdict === 'off' ? rawVerdict : 'stiff';
-  const note = cleanStr(data.note, 160) || '意思大致对，可以再贴近原句的口语节奏试试。';
+  const note = cleanStr(data.note, 160) || t('speakDrillCard.commentFallback');
   const phrase = cleanStr(data.phrase, 120) || item.text;
   const phraseZh = cleanStr(data.phraseZh, 60);
   return { verdict, note, phrase, phraseZh };

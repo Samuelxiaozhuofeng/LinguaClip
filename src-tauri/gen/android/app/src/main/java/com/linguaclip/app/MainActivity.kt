@@ -2,6 +2,9 @@ package com.linguaclip.app
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +15,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.io.File
@@ -21,11 +25,14 @@ class MainActivity : TauriActivity() {
   private var queuedShare: JSONObject? = null
   private var queuedLaunch: String? = null
   private var queuedVerifyVideo: String? = null
+  private var appliedTheme: Pair<Boolean, String?>? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     val contentView = findViewById<View>(android.R.id.content)
+    val sysDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    applySystemTheme(sysDark, null, record = false)
     // The content view already pads away the system bars, cutout and keyboard. Hand the WebView insets with
     // the bars / cutout zeroed, or it reports them again as CSS env(safe-area-inset-*) and the page
     // pads the status bar twice (≈10% blank strip on top). The IME inset passes through unchanged.
@@ -51,6 +58,36 @@ class MainActivity : TauriActivity() {
     captureShareIntent(intent)
     captureLaunchIntent(intent)
     captureVerifyIntent(intent)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    appliedTheme?.let { (dark, colorHex) -> applySystemTheme(dark, colorHex, record = false) }
+  }
+
+  fun applySystemTheme(dark: Boolean, colorHex: String? = null, record: Boolean = true) {
+    if (record) appliedTheme = dark to colorHex
+    val fallback = if (dark) Color.parseColor("#171615") else Color.parseColor("#FAFAFA")
+    val bg = colorHex
+      ?.takeIf { HEX_COLOR_RE.matches(it) }
+      ?.let { runCatching { Color.parseColor(it) }.getOrNull() }
+      ?: fallback
+    window.setBackgroundDrawable(ColorDrawable(bg))
+    window.decorView.setBackgroundColor(bg)
+    findViewById<View>(android.R.id.content)?.setBackgroundColor(bg)
+    @Suppress("DEPRECATION")
+    window.statusBarColor = Color.TRANSPARENT
+    // API 24/25 can't draw dark nav-bar buttons, so in light mode keep enableEdgeToEdge's dark scrim
+    // (re-set explicitly: after a dark→light switch the bar would otherwise stay transparent).
+    @Suppress("DEPRECATION")
+    window.navigationBarColor =
+      if (dark || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Color.TRANSPARENT else LEGACY_NAV_SCRIM
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+    }
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightStatusBars = !dark
+    controller.isAppearanceLightNavigationBars = !dark
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -165,5 +202,11 @@ class MainActivity : TauriActivity() {
     if (go != "continue" && go != "review") return
     val bridge = linguaBridge
     if (bridge != null) bridge.setPendingLaunch(go) else queuedLaunch = go
+  }
+
+  companion object {
+    private val HEX_COLOR_RE = Regex("^#[0-9a-fA-F]{6}$")
+    // Same as androidx enableEdgeToEdge's default dark scrim (what API < 26 shows behind the nav bar).
+    private val LEGACY_NAV_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
   }
 }

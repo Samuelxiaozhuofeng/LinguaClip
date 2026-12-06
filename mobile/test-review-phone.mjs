@@ -216,9 +216,59 @@ assert.equal(emptySummary.stopped, undefined);
 assert.equal(cardScheduleLabel(cSilent, NOW).kind, 'noAudio');
 assert.equal(cardScheduleLabel({ ...cEn1, mastered: NOW }, NOW).kind, 'mastered');
 assert.equal(cardScheduleLabel(cEn1, NOW).kind, 'dueNow');
+{
+  const midday = new Date(2026, 5, 15, 10, 0, 0).getTime();
+  assert.equal(cardScheduleLabel({ ...cEn1, fsrs: { ...cEn1.fsrs, due: midday + 2 * 3600_000 } }, midday).kind, 'laterToday');
+  assert.equal(cardScheduleLabel({ ...cEn1, fsrs: { ...cEn1.fsrs, due: midday + DAY } }, midday).kind, 'tomorrow');
+}
 assert.equal(cardScheduleLabel({ ...cEn1, fsrs: { ...cEn1.fsrs, due: NOW + DAY } }, NOW).kind, 'tomorrow');
 assert.equal(cardScheduleLabel(cEn2, NOW).kind, 'inDays');
 assert.equal(stripHtmlPlain('<b>weather</b> <i>noun</i>'), 'weather noun');
+
+// 7b. Picture word cards stay playable in library sort even when recordById is passed (A5-6)
+{
+  const picWord = mk('w-pic-1', {
+    deck: 'word',
+    videoId: 'img-en-kitchen',
+    videoName: 'Kitchen',
+    word: 'kettle',
+    text: 'The kettle is boiling.',
+    start: 0,
+    end: 0,
+    fsrs: { ...mk('t').fsrs, due: NOW - 5000 },
+  });
+  const vidWord = mk('w-vid-1', {
+    deck: 'word',
+    videoId: 'v-en',
+    videoPath: '/ep.mp4',
+    videoName: 'Daily English',
+    word: 'coffee',
+    text: 'I love coffee.',
+    start: 10,
+    end: 13,
+    fsrs: { ...mk('t').fsrs, due: NOW - 1000 },
+  });
+  const silentSpeakWord = mk('w-silent-speak', {
+    deck: 'word',
+    videoId: 'v-en',
+    videoPath: '/ep.mp4',
+    videoName: 'Daily English',
+    word: 'phrase',
+    text: 'Made up sentence.',
+    start: 0,
+    end: 0,
+    fsrs: { ...mk('t').fsrs, due: NOW - 9000 },
+  });
+  const recMap = new Map([['v-en', { id: 'v-en', mediaKind: 'video', videoPath: '/ep.mp4' }]]);
+  const sortedWords = filterLibraryCards([vidWord, silentSpeakWord, picWord], {
+    deck: 'word',
+    lang: 'all',
+    langs: null,
+    query: '',
+    recordById: recMap,
+  });
+  assert.deepEqual(sortedWords.map(c => c.id), ['w-pic-1', 'w-vid-1', 'w-silent-speak']);
+}
 
 // 8. Accurate round summary counts (only graded or mastered count; skipped & deleted count as unfinished)
 assert.deepEqual(

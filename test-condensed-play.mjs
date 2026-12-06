@@ -226,7 +226,18 @@ const M = await import(out);
 
   const homeSrc = readFileSync('components/Home.tsx', 'utf8');
   assert.ok(homeSrc.includes('composeShelf(bookEntries)'), 'Home.tsx must compose books before lead extraction');
-  assert.ok(homeSrc.includes('splitShelfLead(entries)'), 'Home.tsx must extract leadEntry via splitShelfLead');
+  assert.ok(homeSrc.includes('splitShelfLead(entries'), 'Home.tsx must extract leadEntry via splitShelfLead');
+
+  const donePic = mk('img-en-done', {
+    lastPracticed: 9999,
+    mediaKind: 'image',
+    picture: { image: 'a.jpg', items: [{ slot: 0, word: 'a', meaning: 'A', box: [10, 10, 50, 50] }], doneSlots: [0], nextSlot: 1, rev: 0, level: 'daily' },
+  });
+  const picLeadSkip = M.splitShelfLead(
+    M.composeShelf(M.groupBookshelf([donePic, solo])),
+    e => e.kind === 'single' && e.record.id === 'img-en-done',
+  );
+  assert.equal(picLeadSkip.leadEntry?.record.id, 'solo', 'finished picture does not hog the lead card');
 
   // B2.2 + B2.3 PracticeConfig flags coexist cleanly without clobbering each other
   store.clear();

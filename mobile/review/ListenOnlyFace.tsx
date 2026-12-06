@@ -65,7 +65,7 @@ export const ListenOnlyFace: React.FC<{
       {trans && <><div className="h-px bg-shade" /><p className="text-sm text-mute">{trans}</p></>}
       {card.ai && (
         <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">
-          AI：{card.ai}
+          {t('ai.notePrefix')}{card.ai}
         </p>
       )}
     </div>

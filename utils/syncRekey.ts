@@ -348,7 +348,6 @@ const SAFE_SETTINGS = new Set<string>([
   'linguaclip_speed_listen',
   'linguaclip_podcast_subs',
   'linguaclip_lang',
-  'linguaclip_deck_lang',
 ]);
 
 export function mergeDaysDev(snapshots: DeviceSnapshot[]): { daysDev: DaysDev; projectedDays: ProjectedDays } {

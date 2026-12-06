@@ -5,7 +5,10 @@ import type { ReviewCard } from '../utils/review';
 import { pictureFile, videoSrcFromPath } from '../utils/desktop';
 import { validBox } from '../utils/picture/boxes';
 import { isPictureSlotCard } from '../utils/picture/cards';
+import { IDENTITY_VIEW, computeAutoCloseup, viewToCssTransform } from '../utils/picture/zoom';
 import { useT } from '../utils/i18n';
+import { getPictureAutoZoom } from '../utils/storage';
+import PictureMinimap from './PictureMinimap';
 
 export interface ReviewPictureState {
   src: string;
@@ -71,6 +74,9 @@ export const ReviewPictureStage: React.FC<{
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [nat, setNat] = useState<{ src: string; w: number; h: number } | null>(null);
+  const [showFull, setShowFull] = useState(false);
+
+  useEffect(() => { setShowFull(false); }, [pic.src, pic.item.slot]);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -94,6 +100,10 @@ export const ReviewPictureStage: React.FC<{
     };
   }
 
+  const closeup = !turned && getPictureAutoZoom() ? computeAutoCloseup(pic.item.box) : null;
+  const activeView = closeup && !showFull ? closeup : IDENTITY_VIEW;
+  const canvasTransform = viewToCssTransform(activeView);
+
   return (
     <div
       data-review-picture
@@ -106,26 +116,42 @@ export const ReviewPictureStage: React.FC<{
             className="relative overflow-hidden rounded-2xl border border-line shadow-card max-w-full max-h-full"
             style={frameStyle}
           >
-            <img
-              src={pic.src}
-              alt={t('picture.reviewImageAlt')}
-              draggable={false}
-              onLoad={e => setNat({ src: pic.src, w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-              onError={pic.onError}
-              className={frameStyle ? 'block w-full h-full select-none' : 'block max-w-full max-h-full w-auto h-auto select-none'}
-            />
             <div
-              data-review-picture-box
-              aria-hidden="true"
-              className="pointer-events-none absolute rounded-lg border-[2.5px] border-accent"
-              style={{
-                top: `${ymin / 10}%`,
-                left: `${xmin / 10}%`,
-                width: `${(xmax - xmin) / 10}%`,
-                height: `${(ymax - ymin) / 10}%`,
-                boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.52)',
-              }}
-            />
+              data-review-picture-canvas
+              data-zoom-scale={activeView.scale.toFixed(2)}
+              className={`${frameStyle ? 'relative w-full h-full' : 'relative'} isolate transition-transform duration-200 ease-out`}
+              style={canvasTransform ? { transform: canvasTransform, transformOrigin: '0 0' } : undefined}
+            >
+              <img
+                src={pic.src}
+                alt={t('picture.reviewImageAlt')}
+                draggable={false}
+                onLoad={e => setNat({ src: pic.src, w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                onError={pic.onError}
+                className={frameStyle ? 'block w-full h-full select-none' : 'block max-w-full max-h-full w-auto h-auto select-none'}
+              />
+              <div
+                data-review-picture-box
+                aria-hidden="true"
+                className="pointer-events-none absolute rounded-lg border-[2.5px] border-accent"
+                style={{
+                  top: `${ymin / 10}%`,
+                  left: `${xmin / 10}%`,
+                  width: `${(xmax - xmin) / 10}%`,
+                  height: `${(ymax - ymin) / 10}%`,
+                  boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.52)',
+                }}
+              />
+            </div>
+            {closeup && !turned && (
+              <PictureMinimap
+                imgSrc={pic.src}
+                targetBox={pic.item.box}
+                view={closeup}
+                zoomed={!showFull}
+                onToggle={() => setShowFull(f => !f)}
+              />
+            )}
           </div>
         </div>
       </div>

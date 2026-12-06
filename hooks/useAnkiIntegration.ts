@@ -10,6 +10,7 @@ import { lineCardId, markAnkiSent, wordCardId } from '../utils/review';
 import { wordClipB64 } from '../utils/wordAudio';
 import { wordVoiceB64 } from '../utils/wordVoice';
 import { loadWords } from '../utils/wordTimes';
+import { desktopPictureAnkiBase64 } from '../utils/picture/ankiImage';
 import { isPictureId, langFromPictureId } from '../utils/picture/ids';
 
 export type AnkiStatus = 'idle' | 'recording' | 'adding' | 'success' | 'error';
@@ -357,6 +358,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
 
       const isPic = !!videoId && isPictureId(videoId);
       const wantsAudioField = Object.values(template.fieldMapping).includes('audio');
+      const wantsShotField = Object.values(template.fieldMapping).includes('screenshot');
       const needsAudio = !isPic && wantsAudioField;
       if (needsAudio) {
         if (statusRef.current === 'recording' || statusRef.current === 'adding') throw new Error('Anki busy');
@@ -372,6 +374,10 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
           if (needsAudio && statusRef.current === 'recording') setStatus('idle');
       }
       const { screenshotBase64, audioBase64, audioExt } = media;
+      const picRecord = isPic && wantsShotField && videoId ? await getVideoFromDB(videoId).catch(() => null) : null;
+      const picScreenshotBase64 = isPic && wantsShotField
+        ? await desktopPictureAnkiBase64(picRecord, { start: subtitle.startTime, word, text: subtitle.text })
+        : undefined;
       // The word's own sound, cut from the file (docs/word-audio.md); unknown or guessed place = none.
       // Picture cards have no video/sentence audio: always try dict -> TTS regardless of getWordVoice().
       const said = isPic
@@ -387,7 +393,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
               sentence: subtitle.text,
               videoName: videoFileName || 'Unknown',
               timestamp: isPic ? '' : Storage.formatTimeCode(subtitle.startTime),
-              screenshotBase64: isPic ? undefined : screenshotBase64,
+              screenshotBase64: isPic ? picScreenshotBase64 : screenshotBase64,
               audioBase64: isPic ? undefined : audioBase64,
               audioExt: isPic ? undefined : audioExt,
               wordAudioBase64,

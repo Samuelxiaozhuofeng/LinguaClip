@@ -101,7 +101,7 @@ export { jaDictStatus, installJaDict, removeJaDict, onJaDictProgress, readBinary
 
 // Android-only native clip / desktop-zip backup & restore hooks (no-ops on web/PWA).
 export const resolveCardClipSrc = async (_clipFile: string): Promise<string | null> => null;
-export const exportAndroidBackupZip = async (_includeKeys: boolean): Promise<{ videos: number; cards: number; path: string } | null> => null;
+export const exportAndroidBackupZip = async (_includeKeys: boolean): Promise<{ videos: number; cards: number; path: string; omittedPictures?: number } | null> => null;
 export const pickAndroidBackup = async (): Promise<{ kind: 'zip'; manifest: unknown; data: unknown; stagedZip: string; appVersion: string } | { kind: 'json'; text: string } | null> => null;
 export const unpackAndroidZip = async (_stagedZip: string): Promise<number> => 0;
 export const cleanupAndroidStagedZip = async (): Promise<void> => {};
@@ -335,6 +335,7 @@ export const pictureB64 = (_name: string, _maxSide?: number): Promise<string> =>
 export const picturePackImport = (_packId: string): Promise<ImportedPicture> => desktopOnlyPicture();
 export const isPictureFile = (_path: string): boolean => false;
 export const pickPicturePath = async (): Promise<string | null> => null;
+export const pickPicturePaths = async (): Promise<string[]> => [];
 
 // Custom TTS is desktop-only (docs/tts-providers.md): mobile web stays on Edge/system speech.
 export const ttsCustomSupported = (): boolean => false;

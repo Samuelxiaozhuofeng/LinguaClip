@@ -120,8 +120,7 @@ object AudioEncodeUtil {
         muxer.stop()
         muxerStarted = false
       }
-      if (dest.exists()) dest.delete()
-      if (!tmp.renameTo(dest)) throw IllegalStateException("audio:rename_failed")
+      MediaFileCommit.replace(tmp, dest, "audio:rename_failed")
     } catch (e: Exception) {
       if (muxerStarted) runCatching { muxer.stop() }
       tmp.delete()
@@ -258,8 +257,7 @@ object AudioEncodeUtil {
         muxer.stop()
         muxerStarted = false
       }
-      if (dest.exists()) dest.delete()
-      if (!tmp.renameTo(dest)) throw IllegalStateException("audio:rename_failed")
+      MediaFileCommit.replace(tmp, dest, "audio:rename_failed")
     } catch (e: Exception) {
       if (muxerStarted) runCatching { muxer.stop() }
       tmp.delete()

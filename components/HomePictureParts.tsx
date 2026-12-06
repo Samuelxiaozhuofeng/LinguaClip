@@ -6,12 +6,15 @@ import { isGenReady, isVisionReady } from '../utils/picture/config';
 import { formatPictureError } from '../utils/picture/errors';
 import { isGeneratingPicture, regeneratePicture, resumeGenJob } from '../utils/picture/genJobs';
 import { isPictureSlotCard } from '../utils/picture/cards';
-import { getPictureJobsVersion, isDetectingPicture, runDetectJob, subscribePictureJobs } from '../utils/picture/jobs';
+import { importPastedPictureBatch } from '../utils/picture/batchImport';
+import { getPictureJobsVersion, isDetectingPicture, isQueuedDetect, runDetectJob, subscribePictureJobs } from '../utils/picture/jobs';
+import { calcPictureProgress } from '../utils/picture/progress';
 import { patchPictureMeta } from '../utils/picture/store';
+import { getPictureUploadPrefs, inferFallbackPictureLang } from '../utils/picture/uploadPrefs';
 import { getAllCards, subscribeCards } from '../utils/review';
 import type { LibraryFilter } from '../utils/storage';
 import PictureNew from './PictureNew';
-import { Btn, Card, inputCls, type MenuItem } from './ui';
+import { Btn, Card, inputCls, useToast, type MenuItem } from './ui';
 
 type TFn = (key: DictKey, vars?: Record<string, string | number>) => string;
 
@@ -35,7 +38,7 @@ export function hasPictureJobFooter(v: VideoRecord): boolean {
 
 export function pictureShelfWhere(
   v: VideoRecord,
-  cardCount: number,
+  cardSlots: ReadonlySet<number> | undefined,
   t: TFn,
 ): { text: string; pct: number } {
   const gen = v.picture?.gen;
@@ -50,12 +53,20 @@ export function pictureShelfWhere(
       return { text: t('picture.shelfGenFailed'), pct: 0 };
     }
   }
+  if (isQueuedDetect(v.id)) {
+    return { text: t('picture.shelfQueued'), pct: 0 };
+  }
   if (isDetectingPicture(v.id)) {
     return { text: t('picture.shelfDetecting'), pct: 0 };
   }
-  const activeCount = (v.picture?.items ?? []).filter(it => !it.gone).length;
-  const pct = activeCount > 0 ? Math.min(100, Math.round((cardCount / activeCount) * 100)) : 0;
-  return { text: t('picture.shelfProgress', { items: activeCount, cards: cardCount }), pct };
+  const prog = calcPictureProgress(v, cardSlots);
+  const items = prog.total > 0 ? prog.total : (v.picture?.items ?? []).filter(it => !it.gone).length;
+  const text = prog.done > 0 && prog.inReview > 0
+    ? t('picture.shelfProgressMasteredCards', { done: prog.done, items, cards: prog.inReview })
+    : prog.done > 0
+      ? t('picture.shelfProgressMastered', { done: prog.done, items })
+      : t('picture.shelfProgress', { items, cards: prog.inReview });
+  return { text, pct: prog.pct };
 }
 
 export function pictureJobStatusNode(
@@ -152,12 +163,13 @@ export function pictureMenuItems(
     t: TFn;
   },
 ): MenuItem[] {
-  const detecting = isDetectingPicture(v.id);
+  const queued = isQueuedDetect(v.id);
+  const detecting = !queued && isDetectingPicture(v.id);
   return [
     {
-      label: detecting ? opts.t('picture.shelfDetecting') : opts.t('picture.menuRedetect'),
+      label: detecting ? opts.t('picture.shelfDetecting') : queued ? opts.t('picture.shelfQueued') : opts.t('picture.menuRedetect'),
       onClick: opts.onRedetect,
-      disabled: detecting || !v.picture?.image,
+      disabled: detecting || queued || !v.picture?.image,
     },
     { label: opts.t('picture.menuRename'), onClick: opts.onRename },
     'divider',
@@ -175,10 +187,11 @@ export function useHomePictures(opts: {
   onOpenPictureSettings?: () => void;
 }) {
   const { pictureWordsOn, lang, filter, setFilter, loadVideos, onResume, onOpenPictureSettings } = opts;
+  const toast = useToast();
   const picJobsVer = useSyncExternalStore(subscribePictureJobs, getPictureJobsVersion);
-  const [addingPicture, setAddingPicture] = useState<{ path: string | null } | null>(null);
+  const [addingPicture, setAddingPicture] = useState<{ paths: string[] } | null>(null);
   const [renamingPic, setRenamingPic] = useState<VideoRecord | null>(null);
-  const [picCards, setPicCards] = useState<Map<string, number>>(new Map());
+  const [picCardSlots, setPicCardSlots] = useState<Map<string, ReadonlySet<number>>>(new Map());
 
   useEffect(() => { if (picJobsVer > 0) loadVideos(); }, [picJobsVer, loadVideos]);
 
@@ -192,7 +205,7 @@ export function useHomePictures(opts: {
           s.add(c.start);
         }
       }
-      setPicCards(new Map(Array.from(byPic, ([k, s]) => [k, s.size])));
+      setPicCardSlots(byPic);
     }).catch(() => {});
     load();
     return subscribeCards(load);
@@ -219,21 +232,52 @@ export function useHomePictures(opts: {
     t,
   });
 
-  const openAddPicture = (path: string | null = null) => {
-    if (pictureWordsOn) setAddingPicture({ path });
+  const openAddPicture = (input: string | string[] | null = null) => {
+    if (!pictureWordsOn) return;
+    const paths = Array.isArray(input) ? input.filter(Boolean) : input ? [input] : [];
+    setAddingPicture(prev => prev ?? { paths });
+  };
+
+  const handlePasteOnHome = async (files: File[], records: readonly VideoRecord[], t: TFn) => {
+    if (!pictureWordsOn || files.length === 0) return;
+    const prefs = getPictureUploadPrefs(inferFallbackPictureLang(records));
+    const res = await importPastedPictureBatch(files, {
+      lang: prefs.lang,
+      level: prefs.level,
+      detect: true,
+      uiLang: lang,
+    });
+    if (res.created.length > 0) {
+      loadVideos();
+      if (filter !== 'all' && filter !== 'image') setFilter('all');
+      if (res.failed.length > 0) toast.say(t('picture.batchPartial', { ok: res.created.length, fail: res.failed.length }));
+      else if (!res.detecting) toast.say(t('picture.pasteSavedNoVision'));
+      else if (res.created.length === 1) toast.say(t('picture.pasteSaved'));
+      else toast.say(t('picture.pasteSavedMany', { n: res.created.length }));
+      return;
+    }
+    if (res.failed.length > 0) toast.say(t('picture.pasteFailed', { error: formatPictureError(res.failed[0].error, t) }));
   };
 
   const modals = (t: TFn) => (
     <>
+      {toast.view}
       {addingPicture && (
         <PictureNew
-          initialPath={addingPicture.path}
+          initialPaths={addingPicture.paths}
           onClose={() => { setAddingPicture(null); loadVideos(); }}
           onCreated={rec => {
             setAddingPicture(null);
             loadVideos();
             if (filter !== 'all' && filter !== 'image') setFilter('all');
             onResume(rec, LearningMode.DICTATION);
+          }}
+          onBatchCreated={(created, failedCount, detecting) => {
+            setAddingPicture(null);
+            loadVideos();
+            if (created.length > 0 && filter !== 'all' && filter !== 'image') setFilter('all');
+            if (created.length > 0 && failedCount > 0) toast.say(t('picture.batchPartial', { ok: created.length, fail: failedCount }));
+            else if (created.length > 0) toast.say(t(detecting ? 'picture.batchImported' : 'picture.batchImportedOnly', { n: created.length }));
           }}
           onOpenSettings={() => { setAddingPicture(null); onOpenPictureSettings?.(); }}
         />
@@ -253,7 +297,17 @@ export function useHomePictures(opts: {
     </>
   );
 
-  return { picCards, openAddPicture, closeAddPicture: () => setAddingPicture(null), setRenamingPic, redetectPicture, jobStatus, modals };
+  return {
+    picCardSlots,
+    isModalOpen: !!addingPicture || !!renamingPic,
+    openAddPicture,
+    closeAddPicture: () => setAddingPicture(null),
+    handlePasteOnHome,
+    setRenamingPic,
+    redetectPicture,
+    jobStatus,
+    modals,
+  };
 }
 
 export const PictureRenameModal: React.FC<{

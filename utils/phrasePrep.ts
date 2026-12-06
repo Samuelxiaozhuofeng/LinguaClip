@@ -22,6 +22,9 @@ type Line = { text: string; startTime: number };
 const cjk = /[぀-ヿ㐀-鿿가-힯]/;
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 const srtOf = (lines: Line[]) => hashSrt(lines.map(l => l.text).join('\n'));
+// An in-flight job's key: text AND times (the file's srt holds only the text; the AI's
+// items take their start from the lines the job started with).
+const timedOf = (lines: Line[]) => hashSrt(lines.map(l => `${l.startTime}\t${l.text}`).join('\n'));
 const wordsIn = (text: string) => (cjk.test(text) ? Math.ceil(text.length / 2) : text.split(/\s+/).filter(Boolean).length);
 
 // Whole lines, ~BATCH_WORDS each: [from, to) line numbers. A short tail joins the batch before.
@@ -77,6 +80,8 @@ export function parsePhraseCache(raw: string | null, lines: Line[]): Phrases | n
       const l = lines[p.line];
       return !!l && Math.abs(l.startTime - p.start) < 0.01 && l.text.slice(p.at, p.at + p.text.length).toLowerCase() === p.text.toLowerCase();
     }).map(({ line, start, text, at, base, meaning, note }) => ({ line, start, text, at, base: base || text, meaning, note }));
+    // Had phrases, none still in place (e.g. same text re-timed): stale, not "no phrases".
+    if (data.items.length && !items.length) return null;
     return { ...data, items };
   } catch {
     return null;
@@ -109,7 +114,8 @@ async function askOnce(lines: Line[], from: number, to: number, lang: Lang): Pro
     feature: 'keywords',
     messages: [{ role: 'user', content: phrasePrompt(lines, from, to, lang) }],
     timeoutMs: REQUEST_TIMEOUT_MS,
-    background: true,
+    // Only ever asked while the user has the reader page open (never at import): a user-triggered
+    // call, so the daily token cap does not block it (docs/ai-providers.md).
     retries: 1,
   });
   return parsePhraseResponse(content, lines, from, to);
@@ -117,20 +123,27 @@ async function askOnce(lines: Line[], from: number, to: number, lang: Lang): Pro
 
 export const phrasesOn = (): boolean => getAIConfig().autoPhrases === true;
 
-type Job = { cancelled?: boolean; saving?: Promise<void>; promise: Promise<Phrases | null> };
+type Job = { timed: string; lang: Lang; cancelled?: boolean; saving?: Promise<void>; promise: Promise<Phrases | null> };
 const jobs = new Map<string, Job>();
 
 // The saved file if it fits, else the AI. null = none this time (no AI, or a batch failed:
-// nothing is written, the next open tries again). One job per record.
+// nothing is written, the next open tries again). One job per record (+ subtitle text, times & target language).
 export function preparePhrases(recordId: string, subtitleText: string): Promise<Phrases | null> {
+  const lines = keywordLines(subtitleText);
+  const srt = srtOf(lines);
+  const timed = timedOf(lines);
+  const lang = getLang();
   const running = jobs.get(recordId);
-  if (running) return running.promise;
-  const job: Job = { promise: Promise.resolve(null) };
+  if (running && !running.cancelled && running.timed === timed && running.lang === lang) return running.promise;
+  const prevSaving = running?.saving;
+  if (running) running.cancelled = true;
+  const job: Job = { timed, lang, promise: Promise.resolve(null) };
   job.promise = (async () => {
-    const lines = keywordLines(subtitleText);
+    if (prevSaving) await prevSaving.catch(() => {});
+    if (job.cancelled) return null;
     const saved = parsePhraseCache(await readCacheText(recordId, 'phrases').catch(() => null), lines);
+    if (job.cancelled) return null;
     if (saved || !lines.length || !aiRouter('keywords')) return saved;
-    const lang = getLang();
     // ponytail: all batches or nothing; keep per-batch results if long films fail often.
     // Deleted meanwhile, or another batch already failed (the whole job is lost): a batch still
     // queued or about to retry asks nothing and stops jumping the queue. A retry waits a moment (rate limits).
@@ -141,7 +154,7 @@ export function preparePhrases(recordId: string, subtitleText: string): Promise<
     const got = await Promise.all(phraseBatches(lines).map(([a, b]) =>
       withAiSlot('cloze', () => ask(a, b).catch(err => (skipOuterRetry(err) ? Promise.reject(err) : retry(a, b))), live))).catch(() => { dead = true; return null; });
     if (!got || job.cancelled) return null;
-    const file: Phrases = { v: 1, srt: srtOf(lines), lang, items: got.flat() };
+    const file: Phrases = { v: 1, srt, lang, items: got.flat() };
     job.saving = writeCacheText(recordId, 'phrases', JSON.stringify(file)).catch(() => {});
     await job.saving;
     return file;

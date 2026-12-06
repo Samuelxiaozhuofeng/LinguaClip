@@ -6,6 +6,8 @@ import { getAllVideosFromDB, getVideoFromDB } from './fileSystemAccess';
 import { detectLang } from './langDetect';
 import { jaReady, useJaVersion } from './japanese';
 import { lemmatize, lemmatizeTokens } from './lemmatize';
+import { barePictureWord } from './picture/article';
+import { langFromPictureId } from './picture/ids';
 import { getAllReadLooked } from './readLooked';
 import * as ReviewMod from './review';
 import type { ReviewCard } from './review';
@@ -16,10 +18,11 @@ import { getSyncDeviceId } from './syncConfig';
 import { notifySyncDirty } from './syncMeta';
 import {
   canonicalVocabJson, extractVocabFromReviewMeta, isVocabLang, mergeVocabEntry, mergeVocabMaps,
-  META_VOCAB_MIGRATED, pruneCompactedDelta, sanitizeVocabMap,
+  META_VOCAB_MIGRATED, META_VOCAB_PIC_MIGRATED, pruneCompactedDelta, sanitizeVocabMap,
   VOCAB_BASE_PREFIX, VOCAB_DELTA_PREFIX,
   type VocabEntry, type VocabListenState, type VocabReadState,
 } from './vocabSync';
+import { applyBackfillDeltaRows, collectInitialBackfillEntries, collectPictureVocabEntries } from './vocabPictureBackfill';
 
 export type { VocabReadState, VocabListenState, VocabEntry };
 
@@ -82,7 +85,8 @@ function hydrateFromMetaRows(metaRows: Record<string, unknown>[]): void {
     if (wordsSet.size > 0) nextAnki[lang] = { updatedAt: row.updatedAt, deckNames: row.deckNames, wordsSet };
   }
   basesCache = nextBases; deltasCache = nextDeltas; ankiCache = nextAnki;
-  migratedFlag = ext.migrated; cacheLoaded = true;
+  migratedFlag = ext.migrated && ext.picMigrated;
+  cacheLoaded = true;
 }
 
 /** Reload vocab brain cache from `linguaclip_review.meta` (called after sync apply / restore). */
@@ -98,7 +102,7 @@ export async function refreshVocabCache(): Promise<void> {
 export function ensureVocabLoaded(): Promise<void> {
   if (cacheLoaded) return Promise.resolve();
   loadPromise ??= refreshVocabCache()
-    .then(() => { if (!migratedFlag) void ensureVocabMigrated().catch(console.error); })
+    .then(() => (!migratedFlag ? ensureVocabMigrated().catch(console.error) : undefined))
     .catch(e => { console.warn('vocabBrain load failed:', e); })
     .finally(() => { loadPromise = null; });
   return loadPromise;
@@ -178,6 +182,8 @@ export interface VocabDeltaMutation {
   l?: VocabListenState;
   upgradeUnknownRead?: boolean;
   now?: number;
+  /** Listen change only over older listen state (lAt < now): a replayed event is a no-op. */
+  ifNewer?: boolean;
 }
 
 async function applyVocabMutations(lang: DictLang, mutations: VocabDeltaMutation[]): Promise<boolean> {
@@ -204,7 +210,7 @@ async function applyVocabMutations(lang: DictLang, mutations: VocabDeltaMutation
         let l: VocabListenState = prev ? prev[3] : 0, lAt = prev ? prev[4] : 0, lBy = prev ? prev[5] : '';
         let changed = false;
         if (m.r !== undefined) { r = m.r; rAt = bumpTs(rAt, now); rBy = devId; changed = true; }
-        if (m.l !== undefined) {
+        if (m.l !== undefined && !(m.ifNewer && lAt >= now)) {
           l = m.l; lAt = bumpTs(lAt, now); lBy = devId; changed = true;
           if (m.upgradeUnknownRead && r === 0) { r = 3; rAt = bumpTs(rAt, now); rBy = devId; }
         }
@@ -260,10 +266,11 @@ export async function recordVocabListenKnown(lang: DictLang, textOrWords: string
   if (lemmas.length > 0) await applyVocabMutations(lang, lemmas.map(lemma => ({ lemma, l: 2, upgradeUnknownRead: true, now })));
 }
 
-/** Dictation miss / hint / blur reveal / listen missed -> missed words l=1 (r untouched). */
-export async function recordVocabListenMissed(lang: DictLang, textOrWords: string | string[], now?: number): Promise<void> {
+/** Dictation miss / hint / blur reveal / listen missed -> missed words l=1 (r untouched).
+ *  ifNewer: a queued event at its own time `now` (lockscreen), skipped where listen state is as new. */
+export async function recordVocabListenMissed(lang: DictLang, textOrWords: string | string[], now?: number, ifNewer = false): Promise<void> {
   const lemmas = toUniqueLemmas(textOrWords, lang);
-  if (lemmas.length > 0) await applyVocabMutations(lang, lemmas.map(lemma => ({ lemma, l: 1, now })));
+  if (lemmas.length > 0) await applyVocabMutations(lang, lemmas.map(lemma => ({ lemma, l: 1, now, ifNewer })));
 }
 
 /** Read local `vocab_base:*` rows as `hash -> canonicalJson` for remote self-heal verification. */
@@ -355,76 +362,63 @@ function computeKnownPctFromTokens(lang: DictLang, tokens: string[], minKnown = 
   return { pct: Math.round((known / tokens.length) * 100), known, total: tokens.length };
 }
 
-/** Idempotent one-time cold backfill from historical `cards` and `readLooked` (`vocab_migrated: 1`). */
+/** Idempotent cold backfill from historical `cards` & `readLooked` (`vocab_migrated` + incremental `vocab_pic_migrated`). */
 export function ensureVocabMigrated(): Promise<void> {
   if (migratedFlag) return Promise.resolve();
   const epoch = cacheEpoch;
   migratePromise ??= (async () => {
     const db = await ReviewMod.openReviewDb();
     const checkTx = db.transaction([ReviewMod.REVIEW_META], 'readonly');
-    const checkReq = checkTx.objectStore(ReviewMod.REVIEW_META).get(META_VOCAB_MIGRATED);
+    const st = checkTx.objectStore(ReviewMod.REVIEW_META);
+    const checkBase = st.get(META_VOCAB_MIGRATED);
+    const checkPic = st.get(META_VOCAB_PIC_MIGRATED);
     await ReviewMod.txFinished(checkTx);
     if (epoch !== cacheEpoch) return;
-    if (checkReq.result) { migratedFlag = true; return; }
+    const hasBase = !!checkBase.result;
+    const hasPic = !!checkPic.result;
+    if (hasBase && hasPic) {
+      migratedFlag = true;
+      return;
+    }
 
     const [cards, videos] = await Promise.all([
       ReviewMod.getAllCards(),
-      getAllVideosFromDB(),
+      hasBase ? Promise.resolve([] as VideoRecord[]) : getAllVideosFromDB(),
     ]);
     if (epoch !== cacheEpoch) return;
-    const videoLangMap = new Map<string, DictLang>();
-    for (const v of videos) { const l = inferVideoLang(v); if (l) videoLangMap.set(v.id, l); }
 
     const devId = getSyncDeviceId();
-    const byLang: Record<string, Record<string, VocabEntry>> = {};
-    const putEntry = (lang: DictLang, lemma: string, entry: VocabEntry) => {
-      if (!lemma) return;
-      const map = (byLang[lang] ??= {});
-      map[lemma] = mergeVocabEntry(map[lemma], entry) ?? entry;
-    };
-    for (const [vid, words] of Object.entries(getAllReadLooked())) {
-      const lang = videoLangMap.get(vid);
-      if (lang) for (const w of words) putEntry(lang, lemmatize(w, lang), [1, 1, devId, 0, 0, '']);
-    }
-    for (const c of cards) {
-      const lang = videoLangMap.get(c.videoId) ?? detectLang([c.text, c.word ?? '']);
-      if (!lang) continue;
-      const ts = Math.max(1, c.mastered ?? c.ankiAt ?? c.fsrs.last_review ?? c.createdAt ?? 1);
-      if (c.deck === 'word' && c.word) {
-        putEntry(lang, lemmatize(c.word, lang), [c.mastered || c.ankiAt || c.fsrs.stability >= 7 ? 3 : 2, ts, devId, 0, 0, '']);
-      } else if (c.deck === 'line' && c.mastered) {
-        for (const lemma of lemmatizeTokens(c.text, lang, { unique: true })) putEntry(lang, lemma, [3, ts, devId, 2, ts, devId]);
-      }
-    }
+    const byLang: Record<string, Record<string, VocabEntry>> = hasBase
+      ? collectPictureVocabEntries(cards, devId)
+      : collectInitialBackfillEntries({ cards, videos, readLooked: getAllReadLooked(), devId, inferLang: inferVideoLang });
 
-    const committed: Record<string, Record<string, VocabEntry>> = {};
+    let committed: Record<string, Record<string, VocabEntry>> = {};
     let wroteAny = false;
     await enqueueVocabWrite(async () => {
       if (epoch !== cacheEpoch) return;
       const wTx = db.transaction([ReviewMod.REVIEW_META], 'readwrite');
-      const mStore = wTx.objectStore(ReviewMod.REVIEW_META), allReq = mStore.getAll();
+      const mStore = wTx.objectStore(ReviewMod.REVIEW_META);
+      const allReq = mStore.getAll();
       allReq.onsuccess = () => {
         const rows = (allReq.result as Record<string, unknown>[] | undefined) ?? [];
-        if (rows.some(r => r && r.id === META_VOCAB_MIGRATED)) return;
-        const existing = extractVocabFromReviewMeta(rows);
-        for (const [lang, entries] of Object.entries(byLang)) {
-          const merged = mergeVocabMaps(existing.deltas[lang]?.entries, entries);
-          if (Object.keys(merged).length > 0) {
-            mStore.put({ id: `${VOCAB_DELTA_PREFIX}${lang}`, entries: merged });
-            committed[lang] = merged;
-            wroteAny = true;
-          }
-        }
-        mStore.put({ id: META_VOCAB_MIGRATED, v: 1 });
+        const res = applyBackfillDeltaRows(rows, byLang, hasBase, row => {
+          mStore.put(row);
+        });
+        committed = res.committed;
+        wroteAny = res.wroteAny;
       };
       await ReviewMod.txFinished(wTx);
     });
     if (epoch !== cacheEpoch) return;
-    for (const [lang, merged] of Object.entries(committed)) deltasCache[lang] = merged;
+    for (const [lang, merged] of Object.entries(committed)) {
+      deltasCache[lang] = merged;
+    }
     migratedFlag = true;
     bumpVersion();
     if (wroteAny) notifySyncDirty();
-  })().finally(() => { if (epoch === cacheEpoch) migratePromise = null; });
+  })().finally(() => {
+    if (epoch === cacheEpoch) migratePromise = null;
+  });
   return migratePromise;
 }
 
@@ -467,6 +461,8 @@ export function useRecordVocabPct(r: VideoRecord): number | null {
 }
 
 async function resolveCardLang(card: ReviewCard): Promise<DictLang | null> {
+  const picLang = langFromPictureId(card.videoId);
+  if (picLang) return picLang;
   if (card.videoId) {
     const rec = await getVideoFromDB(card.videoId).catch(() => null);
     if (rec) { const l = inferVideoLang(rec); if (l) return l; }
@@ -474,17 +470,19 @@ async function resolveCardLang(card: ReviewCard): Promise<DictLang | null> {
   return detectLang([card.text, card.word ?? '']);
 }
 
+const cardWord = (c: ReviewCard, l: DictLang) => barePictureWord(c.word ?? '', c.videoId, l);
+
 ReviewMod.registerReviewVocabHooks?.({
-  onWordCard: card => { if (card.word) return resolveCardLang(card).then(l => { if (l) return recordVocabBookmark(l, card.word!); }); },
+  onWordCard: card => { if (card.word) return resolveCardLang(card).then(l => { if (l) return recordVocabBookmark(l, cardWord(card, l)); }); },
   onMastered: card => resolveCardLang(card).then(l => {
     if (!l) return;
-    if (card.deck === 'word' && card.word) return recordVocabKnown(l, card.word, card.mastered);
+    if (card.deck === 'word' && card.word) return recordVocabKnown(l, cardWord(card, l), card.mastered);
     if (card.deck === 'line') return recordVocabListenKnown(l, card.text, card.mastered);
   }),
-  onAnkiSent: (card, at) => { if (card.word) return resolveCardLang(card).then(l => { if (l) return recordVocabKnown(l, card.word!, at); }); },
+  onAnkiSent: (card, at) => { if (card.word) return resolveCardLang(card).then(l => { if (l) return recordVocabKnown(l, cardWord(card, l), at); }); },
   onOutcome: (card, _outcome, grade, now) => resolveCardLang(card).then(l => {
     if (!l) return;
-    if (card.deck === 'word' && card.word && grade >= 3 && card.fsrs.stability >= 7) return recordVocabKnown(l, card.word, now);
+    if (card.deck === 'word' && card.word && grade >= 3 && card.fsrs.stability >= 7) return recordVocabKnown(l, cardWord(card, l), now);
     if (card.deck === 'line') {
       if (grade <= 2) return recordVocabListenMissed(l, card.text, now);
       return recordVocabListenKnown(l, card.text, now);

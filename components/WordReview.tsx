@@ -10,13 +10,16 @@ import { usePhraseDrag } from '../hooks/usePhraseDrag';
 import { clean } from '../utils/cleanHtml';
 import { formatCombo, getCombo, keyLabel } from '../utils/shortcuts';
 import { getCrossAppear } from '../utils/storage';
+import { barePictureWord } from '../utils/picture/article';
 import CrossAppearRow from './CrossAppearRow';
 
 // A word card's two faces (think first, then turn it) and the four FSRS buttons
 // every review card ends on.
 
+const HTML_IMG = '[&_img]:inline [&_img]:h-[1em] [&_img]:align-[-0.12em] [&_img]:mix-blend-multiply dark:[&_img]:invert dark:[&_img]:hue-rotate-180 dark:[&_img]:mix-blend-screen';
+
 const Html: React.FC<{ html?: string; className?: string }> = ({ html, className }) =>
-  html ? <div className={className} dangerouslySetInnerHTML={{ __html: clean(html) }} /> : null;
+  html ? <div className={`${HTML_IMG}${className ? ` ${className}` : ''}`} dangerouslySetInnerHTML={{ __html: clean(html) }} /> : null;
 
 const MARK = 'text-accent font-semibold underline decoration-2 underline-offset-[10px]';
 
@@ -54,13 +57,14 @@ export const WordFace: React.FC<{ card: ReviewCard; front: WordFront; turned: bo
   const t = useT();
   const jaVersion = useJaVersion();
   const word = card.word ?? '';
+  const bareWord = useMemo(() => barePictureWord(word, card.videoId), [word, card.videoId]);
   const head = useMemo(() => hasKanji(word) ? furigana(word, readingOf(word)) : [{ s: word }], [word, jaVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!turned) return (
     <div className="flex flex-col items-center gap-4 fade-in">
       <p className="text-[13px] text-mute">{t(front === 'word' ? 'review.frontWord' : 'review.frontSentence')}</p>
       {front === 'word'
         ? <p className="font-serif text-[64px] font-semibold leading-tight">{word}</p>
-        : <Sentence text={card.text} word={word} turned={false} onLookup={onLookup} className="font-serif text-[36px] leading-[2]" />}
+        : <Sentence text={card.text} word={bareWord} turned={false} onLookup={onLookup} className="font-serif text-[36px] leading-[2]" />}
     </div>
   );
   return (
@@ -69,9 +73,9 @@ export const WordFace: React.FC<{ card: ReviewCard; front: WordFront; turned: bo
         {head.map((p, k) => p.rt ? <ruby key={k}>{p.s}<rt>{p.rt}</rt></ruby> : <span key={k}>{p.s}</span>)}
       </p>
       <Html html={card.definition} className="text-[16px] leading-relaxed" />
-      {card.ai && <p className="text-[14px] leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-4 py-2.5">AI：{card.ai}</p>}
+      {card.ai && <p className="text-[14px] leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-4 py-2.5">{t('ai.notePrefix')}{card.ai}</p>}
       <div className="px-5 py-3 rounded-2xl bg-shade flex items-center justify-between gap-4">
-        <Sentence text={card.text} word={word} turned onLookup={onLookup} className="font-serif text-[24px] leading-[2]" />
+        <Sentence text={card.text} word={bareWord} turned onLookup={onLookup} className="font-serif text-[24px] leading-[2]" />
         {onReplay && (
           <button type="button" onClick={e => { e.currentTarget.blur(); onReplay(); }} className="press shrink-0 h-9 px-3.5 rounded-full bg-page border border-line text-[13px] flex items-center gap-1.5">
             <RotateCcw size={14} /> {t('review.replay')}
@@ -84,7 +88,7 @@ export const WordFace: React.FC<{ card: ReviewCard; front: WordFront; turned: bo
         </button>
       </div>
       <Html html={card.example} className="text-[14px] leading-relaxed text-mute" />
-      {word && getCrossAppear() && <CrossAppearRow word={word} excludeVideoId={card.videoId} fallbackText={card.text} />}
+      {bareWord && getCrossAppear() && <CrossAppearRow word={bareWord} excludeVideoId={card.videoId} fallbackText={card.text} />}
     </div>
   );
 };

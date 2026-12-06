@@ -2,8 +2,12 @@
 import React, { useMemo } from 'react';
 import { Volume2 } from 'lucide-react';
 import type { PictureItem } from '../../types';
+import type { DictLang } from '../../utils/dictionary';
 import { useT } from '../../utils/i18n';
+import { formatPictureWord } from '../../utils/picture/article';
+import type { PictureJudgeResult } from '../../utils/picture/judge';
 import { sentenceParts } from '../../utils/textTokenizer';
+import { PictureNearWord, nearHintText } from '../../components/PictureNearWord';
 import { btnPlain, btnPrimary, btnSoft } from '../ui';
 
 export const SentenceView: React.FC<{ sentence: string; word: string }> = ({ sentence, word }) => {
@@ -40,13 +44,14 @@ export const AddReviewButton: React.FC<{
 
 export const ExplorePanel: React.FC<{
   item: PictureItem | null;
+  lang?: DictLang;
   voiceAvail: boolean;
   added: boolean;
   adding: boolean;
   onSpeakWord: () => void;
   onSpeakSentence: () => void;
   onAdd: () => void;
-}> = ({ item, voiceAvail, added, adding, onSpeakWord, onSpeakSentence, onAdd }) => {
+}> = ({ item, lang, voiceAvail, added, adding, onSpeakWord, onSpeakSentence, onAdd }) => {
   const t = useT();
   return (
     <div data-testid="picture-explore-panel" className="bg-page rounded-2xl shadow-card p-4 flex flex-col gap-3">
@@ -55,7 +60,16 @@ export const ExplorePanel: React.FC<{
       ) : (
         <>
           <div className="flex items-baseline justify-between gap-2 flex-wrap">
-            <span className="font-serif text-[26px] font-semibold text-ink break-words">{item.word}</span>
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="font-serif text-[26px] font-semibold text-ink break-words">
+                {formatPictureWord(item, lang)}
+              </span>
+              {item.pos && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-shade text-mute">
+                  {item.pos}
+                </span>
+              )}
+            </div>
             {item.phonetic && <span className="text-[13px] text-mute">{item.phonetic}</span>}
           </div>
           <p className="text-[15px] text-ink">
@@ -101,6 +115,7 @@ export const ExplorePanel: React.FC<{
 };
 
 export const RoundSummaryPanel: React.FC<{
+  lang?: DictLang;
   firstTryCount: number;
   totalCount: number;
   missedItems: PictureItem[];
@@ -112,6 +127,7 @@ export const RoundSummaryPanel: React.FC<{
   onAgain: () => void;
   onSwitch: () => void;
 }> = ({
+  lang,
   firstTryCount,
   totalCount,
   missedItems,
@@ -138,7 +154,7 @@ export const RoundSummaryPanel: React.FC<{
             {missedItems.map(it => (
               <li key={it.slot} className="px-3 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[15px] font-medium text-ink truncate">{it.word}</p>
+                  <p className="text-[15px] font-medium text-ink truncate">{formatPictureWord(it, lang)}</p>
                   {it.meaning && <p className="text-[12px] text-mute truncate">{it.meaning}</p>}
                 </div>
                 <AddReviewButton
@@ -177,6 +193,7 @@ export const TapQuizPanel: React.FC<{
   index: number;
   total: number;
   target: PictureItem;
+  lang?: DictLang;
   phase: 'ask' | 'right' | 'revealed';
   hadWrong: boolean;
   feedback: string;
@@ -186,7 +203,7 @@ export const TapQuizPanel: React.FC<{
   onReveal: () => void;
   onAdd: () => void;
   onNext: () => void;
-}> = ({ index, total, target, phase, hadWrong, feedback, added, adding, onListen, onReveal, onAdd, onNext }) => {
+}> = ({ index, total, target, lang, phase, hadWrong, feedback, added, adding, onListen, onReveal, onAdd, onNext }) => {
   const t = useT();
   return (
     <div data-testid="picture-tap-panel" className="bg-page rounded-2xl shadow-card p-4 flex flex-col gap-3">
@@ -208,8 +225,15 @@ export const TapQuizPanel: React.FC<{
       ) : (
         <>
           <div className="flex items-baseline gap-2 flex-wrap">
-            <span className="font-serif text-[24px] font-semibold text-ink">{target.word}</span>
+            <span className="font-serif text-[24px] font-semibold text-ink">
+              {formatPictureWord(target, lang)}
+            </span>
             {target.phonetic && <span className="text-[13px] text-mute">{target.phonetic}</span>}
+            {target.pos && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-shade text-mute">
+                {target.pos}
+              </span>
+            )}
           </div>
           {target.meaning && <p className="text-[14px] text-mute">{target.meaning}</p>}
           {phase === 'right' && !hadWrong ? (
@@ -232,8 +256,10 @@ export const TypeQuizPanel: React.FC<{
   index: number;
   total: number;
   target: PictureItem;
+  lang?: DictLang;
   phase: 'ask' | 'right' | 'revealed';
   hadWrong: boolean;
+  nearResult?: PictureJudgeResult | null;
   typed: string;
   feedback: string;
   shake: boolean;
@@ -247,7 +273,7 @@ export const TypeQuizPanel: React.FC<{
   onAdd: () => void;
   onNext: () => void;
 }> = ({
-  index, total, target, phase, hadWrong, typed, feedback, shake, added, adding,
+  index, total, target, lang, phase, hadWrong, nearResult, typed, feedback, shake, added, adding,
   inputRef, composingRef, onTypedChange, onSubmit, onReveal, onAdd, onNext,
 }) => {
   const t = useT();
@@ -298,13 +324,31 @@ export const TypeQuizPanel: React.FC<{
               {t('pictureSync.typeCheck')}
             </button>
           </div>
+          <p className="text-[12px] text-mute">{t('pictureSync.typeHint')}</p>
         </form>
       ) : (
         <>
           <div className="flex items-baseline gap-2 flex-wrap">
-            <span className="font-serif text-[24px] font-semibold text-ink">{target.word}</span>
-            {target.phonetic && <span className="text-[13px] text-mute">{target.phonetic}</span>}
+            <span className="font-serif text-[24px] font-semibold text-ink">
+              {nearResult
+                ? <PictureNearWord item={target} lang={lang} near={nearResult} />
+                : formatPictureWord(target, lang)}
+            </span>
+            {!nearResult?.isAlt && target.phonetic && <span className="text-[13px] text-mute">{target.phonetic}</span>}
+            {!nearResult?.isAlt && target.pos && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-shade text-mute">
+                {target.pos}
+              </span>
+            )}
+            {nearResult && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-accent-soft text-accent">
+                {t('picture.nearMiss')}
+              </span>
+            )}
           </div>
+          {nearResult && (
+            <p className="text-[13px] text-accent">{nearHintText(nearResult, t)}</p>
+          )}
           {target.sentence && (
             <div className="rounded-xl bg-shade px-3 py-2">
               <SentenceView sentence={target.sentence} word={target.word} />

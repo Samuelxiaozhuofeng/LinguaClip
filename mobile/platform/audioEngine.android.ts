@@ -32,11 +32,22 @@ export async function resolveAudioSource(path: string): Promise<string> {
 
 type NativeEventMeta = { mediaId?: string; gen?: number };
 
+// Shared across all Android engine instances so LinguaBridge's CachedThreadPool never reorders
+// an unmounting page's commands (especially pause) behind a newly mounted page's load/play.
+let nextInstanceId = 0;
+let activeOwnerId = 0;
+let bridgeChain: Promise<unknown> = Promise.resolve();
+
 export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
+  const instanceId = ++nextInstanceId;
+  activeOwnerId = instanceId;
   let activeMediaId = '';
   let activeGen = 0;
   let disposed = false;
   let loadedEmitted = false;
+  // Loads in flight. Native snapshots sent meanwhile (the old page's queued pause, or this load's own
+  // pause / rate while taking over) still hold the old position: only the load's final one publishes.
+  let settling = 0;
   let expectingLoop = false;
   let lastReportedLoopCount = 0;
   const seenBgIds = new Set<string>();
@@ -50,17 +61,16 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     waitingGap: false,
   };
 
-  // Serialize mutating playback.* bridge calls so LinguaBridge's CachedThreadPool never reorders them.
-  let chain: Promise<unknown> = Promise.resolve();
-  let pauseQueued = false;
+  const isOwner = () => activeOwnerId === instanceId;
+
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.catch(() => {});
+    const next = bridgeChain.then(fn, fn);
+    bridgeChain = next.catch(() => {});
     return next;
   };
 
   const isMine = (p?: NativeEventMeta | null): boolean => {
-    if (!p || !activeMediaId) return false;
+    if (!isOwner() || !p || !activeMediaId) return false;
     if (p.mediaId && p.mediaId !== activeMediaId) return false;
     if (activeGen > 0 && typeof p.gen === 'number' && p.gen !== activeGen) return false;
     return true;
@@ -70,8 +80,8 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
     if (!disposed) cbs.onState({ ...state });
   };
 
-  const applySnapshot = (snap: PlaybackSnapshot & { reason?: string }) => {
-    if (disposed || !isMine(snap)) return;
+  const applySnapshot = (snap: PlaybackSnapshot & { reason?: string }, final = false) => {
+    if (disposed || !isMine(snap) || (settling && !final)) return;
     if (typeof snap.gen === 'number' && snap.gen > 0) activeGen = snap.gen;
     const dur = snap.durationMs > 0 ? snap.durationMs / 1000 : state.duration;
     const pos = Math.max(0, snap.positionMs / 1000);
@@ -119,7 +129,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
       durationMs: number;
       playing: boolean;
     }>('playbackTick', tick => {
-      if (disposed || !isMine(tick)) return;
+      if (disposed || settling || !isMine(tick)) return;
       const dur = tick.durationMs > 0 ? tick.durationMs / 1000 : state.duration;
       state = {
         ...state,
@@ -259,7 +269,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
   }));
 
   const onVisibility = () => {
-    if (disposed || document.visibilityState !== 'visible' || !activeMediaId) return;
+    if (disposed || !isOwner() || document.visibilityState !== 'visible' || !activeMediaId) return;
     callAndroid<PlaybackSnapshot>('playback.getState')
       .then(snap => {
         if (disposed || !isMine(snap)) return;
@@ -286,6 +296,8 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
       // Android uses Media3 PlaybackService, never an HTML <audio> element.
     },
     async load(opts) {
+      if (disposed || !isOwner()) return;
+      settling++;
       activeMediaId = opts.mediaId;
       loadedEmitted = false;
       expectingLoop = false;
@@ -296,17 +308,58 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
       }
 
       await enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const stopsMs = opts.stopsSec.map(s => Math.round(s * 1000));
+        const startMs = Math.round(Math.max(0, opts.startSec) * 1000);
         try {
           const cur = await callAndroid<PlaybackSnapshot>('playback.getState');
-          // Do not hard-restart ExoPlayer if the exact same episode is already playing in background.
+          if (disposed || !isOwner()) return;
+          // Reuse ExoPlayer without hard-restarting when the exact same episode is already playing.
           if (cur.mediaId === opts.mediaId && cur.source === opts.source && cur.playing) {
             activeGen = cur.gen ?? 0;
+            if (opts.autoPlay) {
+              // Listen resuming listen (e.g. returning from background): keep hot playback seamless.
+              await callAndroid('playback.setTimeline', { cues: opts.cues, sectionEndMs: -1 });
+              if (disposed || !isOwner()) return;
+              await callAndroid('playback.setStops', { stopsMs });
+              if (disposed || !isOwner()) return;
+              await callAndroid('playback.setRate', { rate: opts.rate });
+              if (disposed || !isOwner()) return;
+              applySnapshot(cur, true);
+              if (!loadedEmitted) {
+                loadedEmitted = true;
+                cbs.onLoaded?.(state.duration, state.time);
+              }
+              return;
+            }
+            // Non-listen ways (dictation / blur / cloze / custom / reader) load with autoPlay: false:
+            // never keep playing; stop, clear listen-mode rules, and seek to startSec.
+            await callAndroid('playback.pause');
+            if (disposed || !isOwner()) return;
+            await callAndroid('playback.clearLoop');
+            if (disposed || !isOwner()) return;
+            await callAndroid('playback.holdAt', { endMs: null });
+            if (disposed || !isOwner()) return;
+            await callAndroid('playback.setAutoPause', { enabled: false });
+            if (disposed || !isOwner()) return;
+            await callAndroid('playback.setNav', { lineIds: null });
+            if (disposed || !isOwner()) return;
             await callAndroid('playback.setTimeline', { cues: opts.cues, sectionEndMs: -1 });
+            if (disposed || !isOwner()) return;
             await callAndroid('playback.setStops', { stopsMs });
+            if (disposed || !isOwner()) return;
             await callAndroid('playback.setRate', { rate: opts.rate });
-            applySnapshot(cur);
+            if (disposed || !isOwner()) return;
+            const seekSnap = await callAndroid<PlaybackSnapshot>('playback.seek', { positionMs: startMs });
+            if (disposed || !isOwner()) return;
+            applySnapshot({
+              ...cur,
+              ...seekSnap,
+              durationMs: seekSnap?.durationMs > 0 ? seekSnap.durationMs : cur.durationMs,
+              positionMs: typeof seekSnap?.positionMs === 'number' ? seekSnap.positionMs : startMs,
+              playing: false,
+              loop: undefined,
+            }, true);
             if (!loadedEmitted) {
               loadedEmitted = true;
               cbs.onLoaded?.(state.duration, state.time);
@@ -316,6 +369,7 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
         } catch {
           // Fall through to fresh load.
         }
+        if (disposed || !isOwner()) return;
 
         const snap = await callAndroid<PlaybackSnapshot>('playback.load', {
           source: opts.source,
@@ -323,110 +377,118 @@ export function createAudioEngine(cbs: EngineCallbacks): AudioEngine {
           title: opts.title,
           artist: opts.artist,
           artworkUri: opts.artworkUri ?? '',
-          startMs: Math.round(opts.startSec * 1000),
+          startMs,
           autoPlay: opts.autoPlay,
           rate: opts.rate,
           cues: opts.cues,
           stopsMs,
         });
+        if (disposed || !isOwner()) return;
         activeGen = snap.gen ?? 0;
-        applySnapshot(snap);
+        applySnapshot(snap, true);
       }).catch(e => {
         console.error('[audioEngine.android load]', e);
-        if (!disposed) cbs.onError?.('listen.failed');
-      });
+        if (!disposed && isOwner()) cbs.onError?.('listen.failed');
+      }).finally(() => { settling--; });
     },
     play() {
+      if (disposed || !isOwner()) return;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const snap = await callAndroid<PlaybackSnapshot>('playback.play');
-        applySnapshot(snap);
+        if (!disposed && isOwner()) applySnapshot(snap);
       }).catch(e => console.error('[audioEngine.android play]', e));
     },
     pause() {
-      pauseQueued = true;
+      // Only the current owner may queue playback.pause; a late pause from a superseded engine
+      // must never stop a newly mounted page. Staying on the shared bridgeChain guarantees an
+      // unmounting page's pause completes strictly before the next engine's commands run.
+      if (disposed || !isOwner()) return Promise.resolve();
       return enqueue(async () => {
-        if (disposed) return;
-        pauseQueued = false;
         const snap = await callAndroid<PlaybackSnapshot>('playback.pause');
-        applySnapshot(snap);
+        if (!disposed && isOwner()) applySnapshot(snap);
       }).catch(e => { console.error('[audioEngine.android pause]', e); });
     },
     seek(sec, autoPlay = false) {
+      if (disposed || !isOwner()) return;
       const clamped = Math.max(0, sec);
       state = { ...state, time: clamped, waitingGap: false };
       emitState();
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const snap = await callAndroid<PlaybackSnapshot>('playback.seek', { positionMs: Math.round(clamped * 1000) });
+        if (disposed || !isOwner()) return;
         applySnapshot(snap);
-        if (autoPlay && !disposed) {
+        if (autoPlay && !disposed && isOwner()) {
           const playSnap = await callAndroid<PlaybackSnapshot>('playback.play');
-          applySnapshot(playSnap);
+          if (!disposed && isOwner()) applySnapshot(playSnap);
         }
       }).catch(e => console.error('[audioEngine.android seek]', e));
     },
     setRate(rate) {
+      if (disposed || !isOwner()) return;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const snap = await callAndroid<PlaybackSnapshot>('playback.setRate', { rate });
-        applySnapshot(snap);
+        if (!disposed && isOwner()) applySnapshot(snap);
       }).catch(e => console.error('[audioEngine.android setRate]', e));
     },
     setStops(stopsSec) {
+      if (disposed || !isOwner()) return;
       const stopsMs = stopsSec.map(s => Math.round(s * 1000));
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         await callAndroid('playback.setStops', { stopsMs });
       }).catch(e => console.error('[audioEngine.android setStops]', e));
     },
     setAutoPause(enabled) {
+      if (disposed || !isOwner()) return;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         await callAndroid('playback.setAutoPause', { enabled });
       }).catch(e => console.error('[audioEngine.android setAutoPause]', e));
     },
     setLoop(startSec, endSec, count, gapMs = 300) {
+      if (disposed || !isOwner()) return;
       expectingLoop = endSec > startSec && count > 0;
       lastReportedLoopCount = 0;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const snap = await callAndroid<PlaybackSnapshot>('playback.setLoop', {
           startMs: Math.round(Math.max(0, startSec) * 1000),
           endMs: Math.round(Math.max(0, endSec) * 1000),
           count,
           gapMs,
         });
-        applySnapshot(snap);
+        if (!disposed && isOwner()) applySnapshot(snap);
       }).catch(e => console.error('[audioEngine.android setLoop]', e));
     },
     clearLoop() {
+      if (disposed || !isOwner()) return;
       expectingLoop = false;
       lastReportedLoopCount = 0;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         const snap = await callAndroid<PlaybackSnapshot>('playback.clearLoop');
-        applySnapshot(snap);
+        if (!disposed && isOwner()) applySnapshot(snap);
       }).catch(e => console.error('[audioEngine.android clearLoop]', e));
     },
     holdAt(endSec) {
+      if (disposed || !isOwner()) return;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         await callAndroid('playback.holdAt', { endMs: endSec !== null && endSec > 0 ? Math.round(endSec * 1000) : null });
       }).catch(e => console.error('[audioEngine.android holdAt]', e));
     },
     setNav(lineIds) {
+      if (disposed || !isOwner()) return;
       void enqueue(async () => {
-        if (disposed) return;
+        if (disposed || !isOwner()) return;
         await callAndroid('playback.setNav', { lineIds });
       }).catch(e => console.error('[audioEngine.android setNav]', e));
     },
     getState: () => ({ ...state }),
     dispose() {
-      // Pages pause and dispose in the same unmount. A pause still waiting behind this engine's
-      // queue goes out now, before the next page's engine starts — sent later it would stop that one.
-      if (pauseQueued && !disposed) void callAndroid('playback.pause').catch(() => {});
-      pauseQueued = false;
       disposed = true;
       for (const off of unsubs) off();
       unsubs.length = 0;

@@ -124,8 +124,7 @@ internal object MediaRoutes {
         val trackIndex = args.optInt("trackIndex", -1)
         val svc = MediaProcessingService.instance ?: throw IllegalStateException("cancelled")
         val appCtx = activity.applicationContext
-        val tmpFiles = listOf("$outStemPath.m4a.tmp", "$outStemPath.webm.tmp", "$outStemPath.mp3.tmp")
-        svc.runOnWorker(jobId, tmpFiles) { cancelled ->
+        svc.runOnWorker(jobId) { cancelled ->
           MediaBridge.extractAudio(appCtx, input, outStemPath, trackIndex, cancelled)
         }
       }
@@ -135,7 +134,7 @@ internal object MediaRoutes {
         val outWavPath = args.getString("outWavPath")
         val svc = MediaProcessingService.instance ?: throw IllegalStateException("cancelled")
         val appCtx = activity.applicationContext
-        svc.runOnWorker(jobId, listOf("$outWavPath.tmp")) { cancelled ->
+        svc.runOnWorker(jobId) { cancelled ->
           MediaBridge.decodeToWav16k(appCtx, input, outWavPath, cancelled)
         }
       }
@@ -147,7 +146,7 @@ internal object MediaRoutes {
         val outM4aPath = args.getString("outM4aPath")
         val bitrate = args.optInt("bitrate", 32_000)
         val svc = MediaProcessingService.instance ?: throw IllegalStateException("cancelled")
-        svc.runOnWorker(jobId, listOf("$outM4aPath.tmp")) { cancelled ->
+        svc.runOnWorker(jobId) { cancelled ->
           MediaBridge.compressPieceAac(wavPath, fromSample, toSample, outM4aPath, bitrate, cancelled)
         }
       }

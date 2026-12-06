@@ -17,6 +17,7 @@
   --c-inverse: 255 255 255;     /* #FFFFFF: text on bg-ink */
   --c-accent: 232 73 43;        /* #E8492B */
   --c-accent-soft: 253 236 232; /* #FDECE8 */
+  --c-accent-ink: 138 46 27;    /* #8A2E1B: text on bg-accent-soft */
   --shadow-card: 0 1px 3px rgba(0,0,0,.08);
   --shadow-lift: 0 16px 40px rgba(0,0,0,.14);
   --shadow-sheet: 0 16px 40px rgba(0,0,0,.12);
@@ -44,6 +45,7 @@ html.dark {
   --c-inverse: 23 22 21;        /* = dark paper */
   --c-accent: 232 73 43;        /* unchanged */
   --c-accent-soft: 58 32 26;    /* #3A201A */
+  --c-accent-ink: 245 158 139;  /* #F59E8B: text on bg-accent-soft (>= 4.5:1) */
   --shadow-card: 0 1px 3px rgba(0,0,0,.5);
   --shadow-lift: 0 16px 40px rgba(0,0,0,.55);
   --shadow-sheet: 0 16px 40px rgba(0,0,0,.5);

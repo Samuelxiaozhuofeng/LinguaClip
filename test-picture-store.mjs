@@ -222,12 +222,13 @@ await test('A1: 12 built-in packs exist on disk as valid compact JPEGs and are b
   assert.equal(conf.bundle?.resources?.['../public/picture-packs/*.jpg'], 'picture-packs/');
 });
 
-await test('A1: all 12 packs × 5 languages produce valid sequential slots and boxes; zh vs en UI meanings behave per spec', async () => {
-  assert.deepEqual([...M.PACK_LANGS], ['en', 'ja', 'fr', 'de', 'es']);
+await test('A1: all 12 packs × 6 languages (incl. Norwegian) produce valid slots, articles, and zh/en UI meanings', async () => {
+  assert.deepEqual([...M.PACK_LANGS], ['en', 'ja', 'fr', 'de', 'es', 'no']);
   assert.equal(M.isPackLang('ko'), false);
-  assert.equal(M.isPackLang('no'), false);
+  assert.equal(M.isPackLang('no'), true);
 
   for (const p of M.listPacks()) {
+    const enBase = M.buildPackItems(p.id, 'en', 'en');
     for (const lang of M.PACK_LANGS) {
       const zhItems = M.buildPackItems(p.id, lang, 'zh');
       const enItems = M.buildPackItems(p.id, lang, 'en');
@@ -238,10 +239,23 @@ await test('A1: all 12 packs × 5 languages produce valid sequential slots and b
         assert.ok(it.word.length > 0);
         assert.ok(it.meaning.length > 0, `${p.id}/${lang}[${idx}] should have zh meaning on zh UI`);
         assert.equal(M.validBox(it.box), true, `${p.id}/${lang}[${idx}] has invalid box`);
+        if (lang === 'en' || lang === 'ja') {
+          assert.equal(it.article, undefined, `${p.id}/${lang}[${idx}] must not have article`);
+        } else if (lang === 'no') {
+          if (it.pos === 'n.pl.') {
+            assert.equal(it.article, undefined, `${p.id}/no[${idx}] plural omits article`);
+          } else {
+            assert.ok(['en', 'ei', 'et'].includes(it.article), `${p.id}/no[${idx}] invalid ar ${it.article}`);
+          }
+        } else {
+          assert.ok(typeof it.article === 'string' && it.article.length > 0, `${p.id}/${lang}[${idx}] missing article`);
+          assert.ok(typeof it.pos === 'string' && it.pos.startsWith('n.'), `${p.id}/${lang}[${idx}] missing gendered pos`);
+        }
       });
       enItems.forEach((it, idx) => {
         assert.equal(it.slot, idx);
-        assert.equal(it.meaning, '', `${p.id}/${lang}[${idx}] meaning must be empty on en UI`);
+        const expectedEn = lang === 'en' ? '' : enBase[idx].word;
+        assert.equal(it.meaning, expectedEn, `${p.id}/${lang}[${idx}] meaning mismatch on en UI`);
         assert.equal(it.sentenceMeaning, undefined, `${p.id}/${lang}[${idx}] sentenceMeaning must be omitted on en UI`);
       });
     }
@@ -250,7 +264,7 @@ await test('A1: all 12 packs × 5 languages produce valid sequential slots and b
   assert.throws(() => M.buildPackItems('nonexistent-pack', 'en', 'zh'));
 });
 
-await test('A1: each of the 5 languages creates an independent pack record and re-creating returns existing id', async () => {
+await test('A1: each of the 6 languages creates an independent pack record and re-creating returns existing id', async () => {
   const createdIds = new Map();
   for (const lang of M.PACK_LANGS) {
     const first = await M.openOrCreatePack('kitchen', lang, { uiLang: 'zh' });
@@ -271,8 +285,8 @@ await test('A1: each of the 5 languages creates an independent pack record and r
     assert.equal(first.record.picture.items[0].slot, 0);
     createdIds.set(lang, first.id);
   }
-  assert.equal(new Set(createdIds.values()).size, 5, '5 languages produce 5 distinct records');
-  assert.equal(packImportCalls.length, 5);
+  assert.equal(new Set(createdIds.values()).size, 6, '6 languages produce 6 distinct records');
+  assert.equal(packImportCalls.length, 6);
 
   // Repeating openOrCreatePack for every language returns the exact existing id without importing again
   for (const lang of M.PACK_LANGS) {
@@ -280,8 +294,8 @@ await test('A1: each of the 5 languages creates an independent pack record and r
     assert.equal(again.created, false);
     assert.equal(again.id, createdIds.get(lang));
   }
-  assert.equal(packImportCalls.length, 5, 'duplicate open must not re-import pack image');
-  assert.equal((await M.getAllVideoRecords()).length, 5);
+  assert.equal(packImportCalls.length, 6, 'duplicate open must not re-import pack image');
+  assert.equal((await M.getAllVideoRecords()).length, 6);
 
   // Concurrent double-click on same pack+lang creates only one record
   const [a, b] = await Promise.all([
@@ -291,7 +305,7 @@ await test('A1: each of the 5 languages creates an independent pack record and r
   assert.equal(a.id, b.id);
   assert.equal(a.record.displayName, 'Bedroom');
   assert.equal(a.record.picture.items[0].meaning, '');
-  assert.equal((await M.getAllVideoRecords()).length, 6);
+  assert.equal((await M.getAllVideoRecords()).length, 7);
 });
 
 // --- A2: Prefix language detection & orphan cleanup ---

@@ -112,4 +112,122 @@ assert.match(keywordPrompt(lines, 'zh'), /\n0\tRunning late again/);
 assert.match(keywordPrompt(lines, 'zh'), /简体中文/);
 assert.match(keywordPrompt(lines, 'en'), /English/);
 
+// 6. A7-4: In-flight prepareKeywords job tracks subtitle hash & target language; editing subtitles or switching lang starts a new job.
+{
+  const ls = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: k => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => { ls.set(k, String(v)); },
+    removeItem: k => { ls.delete(k); },
+  };
+  ls.set('linguaclip_ai_config', JSON.stringify({ baseUrl: 'https://ai.test/v1', apiKey: 'sk-test-123456', model: 'm' }));
+  ls.set('linguaclip_lang', 'zh');
+  globalThis.__kwCache = new Map();
+
+  const jobOut = join(tmpdir(), `keywords-job-${process.pid}.mjs`);
+  await build({
+    stdin: {
+      contents: `export { prepareKeywords } from './utils/keywordPrep.ts'; export { setLang } from './utils/i18n.ts';`,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: jobOut,
+    logLevel: 'error',
+    plugins: [{
+      name: 'stub-kw-job',
+      setup(b) {
+        b.onResolve({ filter: /\/desktop$|^@tauri-apps\// }, a => ({ path: a.path, namespace: 'stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          loader: 'js',
+          contents: `
+            export const readCacheText = async (id, kind) => globalThis.__kwCache.get(id + '.' + kind) ?? null;
+            export const writeCacheText = async (id, kind, text) => { globalThis.__kwCache.set(id + '.' + kind, text); };
+            export const fetch = (...a) => globalThis.__kwFetch(...a);
+            export const jaDictStatus = async () => ({ installed: false, dir: '', bytes: 0 });
+            export const installJaDict = async () => {};
+            export const removeJaDict = async () => {};
+            export const readBinaryFile = async () => new Uint8Array();
+            export const onJaDictProgress = async () => () => {};
+          `,
+        }));
+      },
+    }],
+  });
+
+  const KJ = await import(jobOut);
+  try {
+    const srtOld = '1\n00:00:01,000 --> 00:00:03,000\nShe ran to the station quickly.';
+    const srtNew = '1\n00:00:01,000 --> 00:00:03,000\nThis ubiquitous concept matters today.';
+    const resolvers = [];
+    const prompts = [];
+    globalThis.__kwFetch = (_u, init) => new Promise(resolve => {
+      prompts.push(JSON.parse(init.body).messages[0].content);
+      resolvers.push(payload => resolve({
+        ok: true,
+        text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+      }));
+    });
+
+    const k1 = KJ.prepareKeywords('kw-a7-4', srtOld);
+    assert.equal(KJ.prepareKeywords('kw-a7-4', srtOld), k1, 'A7-4 keywords: identical subtitles & lang still reuse in-flight job');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(prompts.length, 1, 'A7-4 keywords: first job sent AI request');
+
+    const k2 = KJ.prepareKeywords('kw-a7-4', srtNew);
+    assert.notEqual(k2, k1, 'A7-4 keywords: edited subtitles must start a new in-flight job');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(prompts.length, 2, 'A7-4 keywords: second job sent AI request for edited subtitles');
+    assert.ok(prompts[1].includes('ubiquitous'), 'A7-4 keywords: second request uses edited subtitles');
+
+    resolvers[1]({ summary: 'New summary.', words: [{ line: 0, word: 'ubiquitous', meaning: '无处不在的', note: '' }] });
+    const res2 = await k2;
+    resolvers[0]({ summary: 'Old summary.', words: [{ line: 0, word: 'station', meaning: '车站', note: '' }] });
+    const res1 = await k1;
+    assert.equal(res1, null, 'A7-4 keywords: superseded old job returns null');
+    assert.equal(res2?.words[0]?.word, 'ubiquitous');
+    const saved = JSON.parse(globalThis.__kwCache.get('kw-a7-4.keywords'));
+    assert.equal(saved.words[0].word, 'ubiquitous', 'A7-4 keywords: stale job did not overwrite cache');
+
+    // Target UI language changed while in flight -> must NOT reuse old language job!
+    resolvers.length = 0;
+    prompts.length = 0;
+    const kZh = KJ.prepareKeywords('kw-a7-4-lang', srtOld);
+    await new Promise(r => setTimeout(r, 15));
+    KJ.setLang('en');
+    const kEn = KJ.prepareKeywords('kw-a7-4-lang', srtOld);
+    assert.notEqual(kEn, kZh, 'A7-4 keywords: changing target language must not reuse in-flight job');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts[1].includes('English'));
+    resolvers[1]({ summary: 'English summary.', words: [{ line: 0, word: 'station', meaning: 'stop', note: '' }] });
+    resolvers[0]({ summary: '中文摘要。', words: [{ line: 0, word: 'station', meaning: '车站', note: '' }] });
+    const resEn = await kEn;
+    await kZh;
+    assert.equal(resEn?.lang, 'en');
+
+    // Same text, only the times changed while in flight -> new job; result and file carry the new times.
+    resolvers.length = 0;
+    prompts.length = 0;
+    const srtEarly = '1\n00:00:01,000 --> 00:00:03,000\nWe met at the station yesterday.';
+    const srtLate = '1\n00:00:08,000 --> 00:00:10,000\nWe met at the station yesterday.';
+    const kEarly = KJ.prepareKeywords('kw-a7-4-time', srtEarly);
+    await new Promise(r => setTimeout(r, 15));
+    const kLate = KJ.prepareKeywords('kw-a7-4-time', srtLate);
+    assert.notEqual(kLate, kEarly, 'A7-4 keywords: re-timed subtitles must start a new in-flight job');
+    await new Promise(r => setTimeout(r, 15));
+    resolvers[1]({ summary: 'S.', words: [{ line: 0, word: 'station', meaning: 'stop', note: '' }] });
+    resolvers[0]({ summary: 'S.', words: [{ line: 0, word: 'station', meaning: 'stop', note: '' }] });
+    const resLate = await kLate;
+    assert.equal(await kEarly, null);
+    assert.equal(resLate?.words[0]?.start, 8, 'A7-4 keywords: re-timed job returns the new start');
+    assert.equal(JSON.parse(globalThis.__kwCache.get('kw-a7-4-time.keywords')).words[0].start, 8, 'A7-4 keywords: written file has the new start');
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+}
+
 console.log('keywords ok');

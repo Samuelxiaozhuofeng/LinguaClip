@@ -27,6 +27,7 @@ import {
 import { matches } from '../utils/shortcuts';
 import { getShadowing } from '../utils/storage';
 import { getTranscribeConfig, type TranscribeConfig } from '../utils/transcribeConfig';
+import { useShadowLoopHold } from './useShadowLoopHold';
 
 export type ShadowPhase = 'idle' | 'recording' | 'ready' | 'diagnosing' | 'diagnosed';
 
@@ -128,6 +129,7 @@ export function useShadowing(opts: UseShadowingOptions): ShadowingState {
   optsRef.current = opts;
   const phaseRef = useRef<ShadowPhase>(phase);
   phaseRef.current = phase;
+  const pauseMain = useShadowLoopHold(phase === 'recording' || playingMine, opts.onPauseMain);
 
   const recorderRef = useRef<ShadowRecorderHandle | null>(null);
   const startAbortRef = useRef<AbortController | null>(null);
@@ -338,7 +340,7 @@ export function useShadowing(opts: UseShadowingOptions): ShadowingState {
     startAbortRef.current = ac;
     try {
       const handle = await startRecording({
-        beforeOpenMic: () => optsRef.current.onPauseMain(),
+        beforeOpenMic: () => pauseMain(),
         signal: ac.signal,
         onLevel: (rms, ms) => {
           if (!mountedRef.current || recClaimRef.current.currentGen !== gen || lineIdRef.current !== targetId) return;
@@ -373,7 +375,7 @@ export function useShadowing(opts: UseShadowingOptions): ShadowingState {
         startingRef.current = false;
       }
     }
-  }, [acceptRecording, cancelAsr, clearGap, enabled, releaseClock, stopMine]);
+  }, [acceptRecording, cancelAsr, clearGap, enabled, pauseMain, releaseClock, stopMine]);
 
   const stopRec = useCallback(async () => {
     const h = recorderRef.current;
@@ -408,7 +410,7 @@ export function useShadowing(opts: UseShadowingOptions): ShadowingState {
     }
     const seq = ++mineSeqRef.current;
     const url = blobUrlRef.current;
-    void Promise.resolve(optsRef.current.onPauseMain()).then(() => {
+    void Promise.resolve(pauseMain()).then(() => {
       if (!mountedRef.current || mineSeqRef.current !== seq || blobUrlRef.current !== url) return;
       let a = audioRef.current;
       if (!a || a.src !== url) {
@@ -421,7 +423,7 @@ export function useShadowing(opts: UseShadowingOptions): ShadowingState {
       setPlayingMine(true);
       a.play().catch(() => setPlayingMine(false));
     });
-  }, [enabled, playingMine, stopMine]);
+  }, [enabled, pauseMain, playingMine, stopMine]);
 
   const playOriginal = useCallback(() => {
     if (!enabled) return;

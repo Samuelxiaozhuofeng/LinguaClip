@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DrillItem } from '../utils/speakDrill/contract';
 import { findSource, type Source } from '../utils/clips';
-import { isAudioPath, pathExists, videoSrcFromPath } from '../utils/desktop';
+import { isAudioPath, pathExists, pictureFile, videoSrcFromPath } from '../utils/desktop';
 import { getAllCards, getCard, lineCardId, type ReviewCard } from '../utils/review';
 import { getAudioPaddingConfig } from '../utils/storage';
+import { loadClip, releaseClip, type Clip } from '../utils/speech';
 import { clipRangeForDrill, speechLangTag } from '../utils/speakDrillAlign';
 import { isPictureId } from '../utils/picture/ids';
 
@@ -19,6 +20,9 @@ export interface DrillMediaSource extends Source {
 export type DrillPlayingKind = 'orig' | 'prev' | null;
 
 async function resolveDrillSource(item: DrillItem): Promise<{ source: DrillMediaSource | null; missing: boolean }> {
+  if (item.kind === 'picture') {
+    return { source: null, missing: false };
+  }
   if (item.kind === 'ai') {
     if (item.audioPath && await pathExists(item.audioPath).catch(() => false)) {
       return { source: { path: item.audioPath, offset: 0, fullFile: true }, missing: false };
@@ -92,6 +96,10 @@ export interface DrillMediaState {
   sourceMissing: boolean;
   videoSrc: string | undefined;
   hasVideoVisual: boolean;
+  pictureSrc: string | undefined;
+  hasPictureVisual: boolean;
+  hasStageVisual: boolean;
+  onPictureError: () => void;
   playingKind: DrillPlayingKind;
   onLoadedMetadata: () => void;
   playOriginal: () => void;
@@ -103,6 +111,8 @@ export interface DrillMediaState {
 export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDrillMediaOptions): DrillMediaState {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [resolved, setResolved] = useState<{ sig: string; source: DrillMediaSource | null; missing: boolean } | null>(null);
+  const [picResolved, setPicResolved] = useState<{ sig: string; src: string | null } | null>(null);
+  const [picBrokenSig, setPicBrokenSig] = useState('');
   const [playingKind, setPlayingKind] = useState<DrillPlayingKind>(null);
 
   const itemRef = useRef(item);
@@ -117,6 +127,8 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
   const pendingActionRef = useRef<(() => void) | null>(null);
   const pendingFlipPlayRef = useRef(false);
   const ttsSeqRef = useRef(0);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsClipRef = useRef<Clip | null>(null);
   const mountedRef = useRef(true);
 
   const source = resolved?.sig === cardSig ? resolved.source : undefined;
@@ -133,6 +145,16 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
     pendingFlipPlayRef.current = false;
     const v = videoRef.current;
     if (v) v.pause();
+    const ta = ttsAudioRef.current;
+    if (ta) {
+      ta.onended = null;
+      ta.onerror = null;
+      ta.pause();
+    }
+    if (ttsClipRef.current) {
+      releaseClip(ttsClipRef.current);
+      ttsClipRef.current = null;
+    }
     if (typeof speechSynthesis !== 'undefined') {
       try { speechSynthesis.cancel(); } catch { /* ignore */ }
     }
@@ -241,6 +263,37 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
     onBeforePlayRef.current?.();
     const seq = ++ttsSeqRef.current;
     if (mountedRef.current) setPlayingKind('orig');
+    if (cur.kind === 'picture') {
+      const done = () => {
+        if (mountedRef.current && ttsSeqRef.current === seq) setPlayingKind(null);
+      };
+      loadClip(cur.text, cur.lang)
+        .then(clip => {
+          if (ttsSeqRef.current !== seq || !mountedRef.current) {
+            releaseClip(clip);
+            return;
+          }
+          if (!clip.url) {
+            speakSystem(cur.text, cur.lang, done);
+            return;
+          }
+          if (ttsClipRef.current) releaseClip(ttsClipRef.current);
+          ttsClipRef.current = clip;
+          const a = (ttsAudioRef.current ??= new Audio());
+          a.onended = done;
+          a.onerror = done;
+          a.src = clip.url;
+          a.play().catch(() => {
+            if (ttsSeqRef.current !== seq || !mountedRef.current) return;
+            speakSystem(cur.text, cur.lang, done);
+          });
+        })
+        .catch(() => {
+          if (ttsSeqRef.current !== seq || !mountedRef.current) return;
+          speakSystem(cur.text, cur.lang, done);
+        });
+      return;
+    }
     speakSystem(cur.text, cur.lang, () => {
       if (mountedRef.current && ttsSeqRef.current === seq) setPlayingKind(null);
     });
@@ -277,7 +330,7 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
     });
   }, [freezeFront, playSpan, stop]);
 
-  // 切卡时重新找源并清掉上一张卡的播放
+  // 切卡时重新找源、加载图片并清掉上一张卡的播放
   useEffect(() => {
     stop();
     let cancelled = false;
@@ -285,6 +338,17 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
       if (cancelled) return;
       setResolved({ sig: cardSig, source: res.source, missing: res.missing });
     });
+    if (item.kind === 'picture' && item.pictureImage) {
+      pictureFile(item.pictureImage)
+        .then(path => {
+          if (!cancelled) setPicResolved({ sig: cardSig, src: path ? videoSrcFromPath(path) : null });
+        })
+        .catch(() => {
+          if (!cancelled) setPicResolved({ sig: cardSig, src: null });
+        });
+    } else {
+      setPicResolved({ sig: cardSig, src: null });
+    }
     return () => {
       cancelled = true;
       stop();
@@ -326,6 +390,14 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
     !sourceMissing &&
     (item.kind === 'video' || (item.kind === 'starter' && !!source && !isAudioPath(source.path)));
 
+  const pictureSrc =
+    item.kind === 'picture' && picResolved?.sig === cardSig && picBrokenSig !== cardSig
+      ? (picResolved.src ?? undefined)
+      : undefined;
+  const hasPictureVisual = item.kind === 'picture' && !!pictureSrc;
+  const hasStageVisual = hasVideoVisual || hasPictureVisual;
+  const onPictureError = useCallback(() => { setPicBrokenSig(cardSig); }, [cardSig]);
+
   const videoSrc = source?.path ? videoSrcFromPath(source.path) : undefined;
 
   return {
@@ -334,6 +406,10 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
     sourceMissing,
     videoSrc,
     hasVideoVisual,
+    pictureSrc,
+    hasPictureVisual,
+    hasStageVisual,
+    onPictureError,
     playingKind,
     onLoadedMetadata,
     playOriginal,

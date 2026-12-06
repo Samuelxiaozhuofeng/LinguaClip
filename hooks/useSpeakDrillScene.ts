@@ -1,5 +1,5 @@
 // 开口练「按场景找句」与「AI 按场景编句」状态钩子：管理检索、AI 编句、清除分组与返回首屏聚焦。
-import { useCallback, useState, type RefObject } from 'react';
+import { useCallback, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { speakDrill } from '../utils/speakDrill';
 import { SCENE_CHIPS, type DrillItem, type SceneSearchResult } from '../utils/speakDrill/contract';
 import type { useT } from '../utils/i18n';
@@ -14,7 +14,7 @@ export function useSpeakDrillScene(opts: {
   aliveRef: RefObject<boolean>;
   abortRef: { current: AbortController | null };
   cancelPending: () => void;
-  setView: (v: DrillView) => void;
+  setView: Dispatch<SetStateAction<DrillView>>;
   setSceneQuery: (q: string) => void;
   loadHome: (preferredLang?: string) => Promise<void>;
   sayToast: (text: string) => void;
@@ -42,11 +42,15 @@ export function useSpeakDrillScene(opts: {
   const [aiGenLoading, setAiGenLoading] = useState(false);
   const [aiGenError, setAiGenError] = useState(false);
   const [aiGenItems, setAiGenItems] = useState<DrillItem[]>([]);
+  const clearingRef = useRef(false);
+  // Bumped whenever the page moves on (new search / AI batch / back home): a slow clear then leaves the screen alone.
+  const pageSeqRef = useRef(0);
 
   const handleSearchScene = useCallback(
     (raw: string) => {
       const q = raw.trim();
       if (!q) return;
+      pageSeqRef.current++;
       cancelPending();
       setSearchQuery(q);
       setSearchResult(null);
@@ -75,6 +79,7 @@ export function useSpeakDrillScene(opts: {
 
   const handleGenerateAi = useCallback(() => {
     if (!aiReady || !searchQuery.trim()) return;
+    pageSeqRef.current++;
     cancelPending();
     setAiGenItems([]);
     setAiGenError(false);
@@ -98,17 +103,34 @@ export function useSpeakDrillScene(opts: {
       });
   }, [abortRef, activeLang, aiReady, aliveRef, cancelPending, planLang, searchQuery, setView]);
 
-  const handleClearAiGroup = useCallback(() => {
+  const handleClearAiGroup = useCallback(async () => {
+    if (clearingRef.current) return;
     const group = aiGenItems[0]?.aiGroup ?? searchQuery;
-    void speakDrill.clearSceneGroup(group).catch(console.error);
-    setAiGenItems([]);
-    setView('home');
-    sayToast(t('speakDrill.clearedAiToast', { q: formatChipLabel(searchQuery, t) }));
-    void loadHome(activeLang || undefined);
-  }, [activeLang, aiGenItems, loadHome, sayToast, searchQuery, setView, t]);
+    const queryLabel = formatChipLabel(searchQuery, t);
+    clearingRef.current = true;
+    const seq = pageSeqRef.current;
+    try {
+      await speakDrill.clearSceneGroup(group);
+    } catch (err) {
+      console.error(err);
+      if (aliveRef.current) sayToast(t('speakDrill.clearAiFail'));
+      return;
+    } finally {
+      clearingRef.current = false;
+    }
+    if (!aliveRef.current) return;
+    if (seq === pageSeqRef.current) {
+      setAiGenItems([]);
+      // Only leave the AI page if the user is still on it (e.g. not already in the round from 「练这组」).
+      setView(v => (v === 'aiGen' ? 'home' : v));
+      sayToast(t('speakDrill.clearedAiToast', { q: queryLabel }));
+    }
+    await loadHome(activeLang || undefined);
+  }, [activeLang, aiGenItems, aliveRef, loadHome, sayToast, searchQuery, setView, t]);
 
   const backToHome = useCallback(
     (focusQuery?: string) => {
+      pageSeqRef.current++;
       cancelPending();
       setView('home');
       if (focusQuery !== undefined) {

@@ -3,7 +3,9 @@ import type { PictureItem } from '../../types';
 import type { DictLang } from '../dictionary';
 import { addWord, getAllCards, getCard, keepOrphans, wordCardId, type LineRef } from '../review';
 import type { ReviewCard } from '../reviewSchedule';
+import { formatPictureWord } from './article';
 import { isPictureId } from './ids';
+export { findPictureItemForCard } from './crossModule';
 
 /** Sentinel `start`/`end` for words saved from a picture card's example sentence (never a valid slot >= 0). */
 export const PICTURE_EXAMPLE_SLOT = -1;
@@ -60,8 +62,9 @@ export async function addPictureCard(
   item: PictureItem,
   ai = '',
 ): Promise<ReviewCard | null> {
-  const word = item.word.trim();
-  if (!src.id || !word || !Number.isInteger(item.slot) || item.slot < 0) return null;
+  const idWord = item.word.trim();
+  if (!src.id || !idWord || !Number.isInteger(item.slot) || item.slot < 0) return null;
+  const word = formatPictureWord(item, src.lang);
 
   const key = `${src.id}|${item.slot}`;
   const prev = inFlightBySlot.get(key);
@@ -85,8 +88,8 @@ export async function addPictureCard(
         start: item.slot,
         end: item.slot,
       };
-      await addWord(ref, word, definition, example, ai);
-      const id = wordCardId(src.id, item.slot, word);
+      await addWord(ref, word, definition, example, ai, idWord);
+      const id = wordCardId(src.id, item.slot, idWord);
       const card = await getCard(id);
       if (card) keepOrphans([card.id]);
       return card;

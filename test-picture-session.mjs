@@ -568,4 +568,55 @@ await test('Item 1 (R4): example-sentence word uses start=-1, never collides wit
   assert.equal(M.cardForSlot(await M.getAllCards(), picId, 2)?.id, readded.id);
 });
 
+await test('isSameLookupWord, keepPictureLookupWord, and itemDraft preserve & strip article cleanly', async () => {
+  assert.equal(M.isSameLookupWord('der Tisch', 'Tisch', 'de'), true);
+  assert.equal(M.isSameLookupWord("l'armoire", 'armoire', 'fr'), true);
+  assert.equal(M.isSameLookupWord('ei seng', 'seng', 'no'), true);
+  assert.equal(M.isSameLookupWord('der Stuhl', 'Tisch', 'de'), false);
+
+  const deId = M.newPictureId('de');
+  const keepRes = await M.keepPictureLookupWord({
+    videoId: deId,
+    videoName: 'Zimmer',
+    slot: 1,
+    word: 'Tisch',
+    article: 'der',
+    definition: '<b>Tisch</b><br/>桌子',
+    example: '桌子',
+    sentence: 'Der Tisch ist aus Holz.',
+    lang: 'de',
+  });
+  assert.equal(keepRes, 'saved');
+  const savedCard = (await M.getAllCards()).find(c => c.videoId === deId);
+  assert.equal(savedCard?.word, 'der Tisch');
+
+  const dupRes = await M.keepPictureLookupWord({
+    videoId: deId,
+    videoName: 'Zimmer',
+    slot: 1,
+    word: 'Tisch',
+    article: 'der',
+    definition: '桌子',
+    example: '桌子',
+    sentence: 'Der Tisch ist aus Holz.',
+    lang: 'de',
+  });
+  assert.equal(dupRes, 'already_exists');
+
+  const timers = makeFakeTimers();
+  const commits = [];
+  const ctrl = M.createItemDraftController({
+    onCommit: (slot, patch) => commits.push([slot, patch]),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  ctrl.syncItem({ slot: 0, word: 'Tisch', article: 'der', meaning: '桌子', box: [0, 0, 100, 100] });
+  ctrl.setField('article', 'ein');
+  ctrl.blur();
+  assert.equal(commits.some(([slot, p]) => slot === 0 && p.article === 'ein'), true);
+  ctrl.setField('article', '');
+  ctrl.dispose();
+  assert.equal(commits.some(([slot, p]) => slot === 0 && p.article === ''), true);
+});
+
 console.log(`test-picture-session: ${passed} passed`);

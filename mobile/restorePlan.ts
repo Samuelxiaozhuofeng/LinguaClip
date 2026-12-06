@@ -2,18 +2,39 @@
 // guarantees an existing `pre` snapshot is never overwritten if taking a new snapshot,
 // committing copies (e.g. QuotaExceededError on `staged`), or setting the pending marker fails;
 // and snapshots current state into `pre` before undoing so an undo itself can be undone.
-import { BackupProblem, checkMobile, type MobileBackup, type Pending } from './backup';
+import { BackupProblem, checkMobile, readPending, type MobileBackup, type Pending } from './backup';
+
+export type RestoreIntent = 'restore' | 'undo';
+export interface PendingWithIntent extends Pending {
+  intent?: RestoreIntent;
+  /** Records/cards are already back to `pre` after a failed swap; only moving `staged` into `pre` is left. */
+  promote?: true;
+}
+
+/** Reads `PENDING_KEY` while preserving optional persisted `intent` (compatible with legacy markers). */
+export function readPendingWithIntent(raw: string | null): PendingWithIntent | null | 'unreadable' {
+  const base = readPending(raw);
+  if (base === null || base === 'unreadable') return base;
+  try {
+    const parsed = JSON.parse(raw!) as { intent?: unknown; promote?: unknown };
+    const out: PendingWithIntent = { ...base };
+    if (parsed?.intent === 'restore' || parsed?.intent === 'undo') out.intent = parsed.intent;
+    if (parsed?.promote === true) out.promote = true;
+    return out;
+  } catch { /* base already validated JSON */ }
+  return base;
+}
 
 export interface StageRestoreDeps {
   hasPending: () => boolean;
   prepare: () => Promise<void>;
-  snapshot: () => Promise<MobileBackup>;
+  snapshot: (opts?: { skipPictures?: boolean }) => Promise<MobileBackup>;
   /** Atomically writes both `staged` and `pre`, returning the previous `pre` value (or null). */
   commitCopies: (staged: MobileBackup, newPre: MobileBackup) => Promise<unknown>;
   /** Restores previous `pre` (or deletes `pre` if null) and deletes `staged` when setPending fails. */
   rollbackCopies: (prevPre: unknown) => Promise<void>;
-  setPending: (pending: Pending) => void;
-  setIntent?: (intent: 'restore' | 'undo') => void;
+  setPending: (pending: PendingWithIntent) => void;
+  setIntent?: (intent: RestoreIntent) => void;
   clearIntent?: () => void;
 }
 
@@ -35,9 +56,10 @@ export async function stageRestorePlan(
 ): Promise<'already-pending' | 'ready'> {
   if (deps.hasPending()) return 'already-pending';
   await deps.prepare().catch(console.error);
-  const now = await deps.snapshot().catch(e => { throw asPreProblem(e); });
+  const skipPictures = opts?.cross === true && target.pictures === undefined;
+  const now = await deps.snapshot(skipPictures ? { skipPictures: true } : undefined).catch(e => { throw asPreProblem(e); });
   const prevPre = await deps.commitCopies(target, now).catch(e => { throw asPreProblem(e); });
-  const pending: Pending = { use: 'staged', tries: 0 };
+  const pending: PendingWithIntent = { use: 'staged', tries: 0, intent: 'restore' };
   if (opts?.zip) pending.zip = opts.zip;
   if (opts?.cross) pending.cross = true;
   try {
@@ -64,9 +86,10 @@ export async function prepareUndoPlan(deps: UndoRestoreDeps): Promise<'already-p
   if (problem) throw new BackupProblem(problem.code, problem.why);
   const oldPre = raw as MobileBackup;
   await deps.prepare().catch(console.error);
-  const now = await deps.snapshot().catch(e => { throw asPreProblem(e); });
+  const skipPictures = oldPre.keepLocalPictures === true;
+  const now = await deps.snapshot(skipPictures ? { skipPictures: true } : undefined).catch(e => { throw asPreProblem(e); });
   const prevPre = await deps.commitCopies(oldPre, now).catch(e => { throw asPreProblem(e); });
-  const pending: Pending = { use: 'staged', tries: 0 };
+  const pending: PendingWithIntent = { use: 'staged', tries: 0, intent: 'undo' };
   try {
     deps.setIntent?.('undo');
     deps.setPending(pending);

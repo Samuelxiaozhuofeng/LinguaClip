@@ -648,7 +648,7 @@ const setAiCfg = (extra = {}) => {
     interval: 6,
     ease: 2.5,
     due: 999999,
-    clip: 'clip-line-1.m4a',
+    clip: { kind: 'audio', file: 'clip-line-1_1.00-6.50.m4a', from: 1 }, // span-named: [1.00, 6.50] still covers the 2.3-5.2 edit below
     ankiAt: 4242,
     mastered: true,
     note: 'Important nuance',
@@ -671,7 +671,7 @@ const setAiCfg = (extra = {}) => {
     interval: 1,
     ease: 2.5,
     due: 888888,
-    clip: 'clip-word-1.m4a',
+    clip: { kind: 'audio', file: 'clip-word-1_1.00-6.50.m4a', from: 1 },
   });
 
   let dirtyEvents = 0;
@@ -693,12 +693,12 @@ const setAiCfg = (extra = {}) => {
   assert.ok(cardsStore.has(oldLineId) && cardsStore.has(oldWordId), 'cards remain at same IDs on text-only edit');
   assert.equal(cardsStore.get(oldLineId).text, 'Second line corrected.', 'B8: sentence card text updated on text-only edit');
   assert.equal(cardsStore.get(oldWordId).text, 'Second line corrected.', 'B8: word card example sentence text updated on text-only edit');
-  assert.equal(cardsStore.get(oldLineId).clip, 'clip-line-1.m4a', 'B8: text-only edit preserves line clip');
+  assert.equal(cardsStore.get(oldLineId).clip?.file, 'clip-line-1_1.00-6.50.m4a', 'B8: text-only edit preserves line clip');
   assert.equal(cardsStore.get(oldLineId).saved, true, 'B8: text-only edit preserves saved');
   assert.equal(cardsStore.get(oldLineId).ankiAt, 4242, 'B8: text-only edit preserves ankiAt');
   assert.equal(cardsStore.get(oldLineId).mastered, true, 'B8: text-only edit preserves mastered');
   assert.equal(cardsStore.get(oldLineId).due, 999999, 'B8: text-only edit preserves schedule');
-  assert.equal(cardsStore.get(oldWordId).clip, 'clip-word-1.m4a', 'B8: text-only edit preserves word clip');
+  assert.equal(cardsStore.get(oldWordId).clip?.file, 'clip-word-1_1.00-6.50.m4a', 'B8: text-only edit preserves word clip');
   const metaAfterText = ensureStore('linguaclip_review', 'meta').get(syncMeta.META_SYNC_TOMBSTONES);
   assert.equal(Object.keys(metaAfterText?.cards ?? {}).length, 0, 'B8: text-only edit writes 0 tombstones');
   const savedAfterText = await M.videoStorage.getVideoRecord('vid-edit-1');
@@ -782,12 +782,12 @@ const setAiCfg = (extra = {}) => {
   assert.equal(migratedLine.start, 2.3);
   assert.equal(migratedLine.end, 5.2);
   assert.equal(migratedLine.text, 'Second line shifted.');
-  assert.equal(migratedLine.clip, 'clip-line-1.m4a', 'line clip preserved by real remapVideoCards');
+  assert.equal(migratedLine.clip?.file, 'clip-line-1_1.00-6.50.m4a', 'line clip preserved by real remapVideoCards');
   assert.equal(migratedLine.ankiAt, 4242, 'line ankiAt preserved by real remapVideoCards');
   assert.equal(migratedLine.mastered, true, 'line mastered preserved by real remapVideoCards');
   assert.equal(migratedLine.note, 'Important nuance', 'line note preserved by real remapVideoCards');
   assert.ok(migratedWord, 'remapped word card exists at new timestamp ID');
-  assert.equal(migratedWord.clip, 'clip-word-1.m4a', 'word clip preserved by real remapVideoCards');
+  assert.equal(migratedWord.clip?.file, 'clip-word-1_1.00-6.50.m4a', 'word clip preserved by real remapVideoCards');
   const metaStore = ensureStore('linguaclip_review', 'meta');
   const tombs = metaStore.get(syncMeta.META_SYNC_TOMBSTONES);
   assert.ok(tombs?.cards?.[oldLineId] > 0 && tombs?.cards?.[oldWordId] > 0, 'old card IDs tombstoned');
@@ -955,6 +955,63 @@ const setAiCfg = (extra = {}) => {
   const mobileFacesSrc = readFileSync('mobile/ReviewFaces.tsx', 'utf8');
   const dictationBlock = mobileFacesSrc.slice(mobileFacesSrc.indexOf('export const Dictation'), mobileFacesSrc.indexOf('export const SilentLineFace'));
   assert.ok(dictationBlock.includes('card.ai'), 'D4: mobile ReviewFaces.tsx Dictation back must render card.ai');
+}
+
+// =========================================================================
+// 10. A9-1 / A9-2: English UI language produces localized English errors in askTutorStream
+// =========================================================================
+{
+  const hasCjk = s => /[\u4e00-\u9fff]/.test(s);
+  resetStorage();
+  setAiCfg();
+  ls.set('linguaclip_lang', 'en');
+
+  // Pre-aborted askTutorStream in English
+  const preAc = new AbortController();
+  preAc.abort();
+  await assert.rejects(
+    tutor.askTutorStream({
+      context: { lineText: 'Break a leg!', lang: 'en', uiLang: 'en' },
+      history: [],
+      question: 'What does this mean?',
+      signal: preAc.signal,
+    }),
+    err => err instanceof AiError && err.code === 'aborted' && err.kind === 'aborted' && !hasCjk(err.message),
+    'English pre-aborted tutor stream rejects with English AiError',
+  );
+
+  // HTTP 401 preserves provider detail with English message
+  mockStreamImpl = async (_req, onEvent) => {
+    onEvent({ type: 'error', code: 'http', status: 401, message: 'bad_key_detail' });
+  };
+  await assert.rejects(
+    tutor.askTutorStream({
+      context: { lineText: 'Break a leg!', lang: 'en', uiLang: 'en' },
+      history: [],
+      question: 'Explain',
+    }),
+    err => err instanceof AiError && err.code === 'http' && err.kind === 'http' && err.status === 401
+      && err.message.includes('bad_key_detail') && !hasCjk(err.message),
+    'English tutor HTTP error keeps provider detail and has no CJK',
+  );
+
+  // Post-first-token interruption keeps received deltas and emits English stream_interrupted error
+  mockStreamImpl = async (_req, onEvent) => {
+    onEvent({ type: 'delta', text: 'Good luck ' });
+    onEvent({ type: 'error', code: 'http_fallback', message: 'SSE stream interrupted' });
+  };
+  const kept = [];
+  await assert.rejects(
+    tutor.askTutorStream({
+      context: { lineText: 'Break a leg!', lang: 'en', uiLang: 'en' },
+      history: [],
+      question: 'Explain',
+      onDelta: c => kept.push(c),
+    }),
+    err => err instanceof AiError && err.code === 'http' && err.kind === 'stream_interrupted' && !hasCjk(err.message),
+    'English tutor mid-stream interruption has kind=stream_interrupted and no CJK',
+  );
+  assert.deepEqual(kept, ['Good luck '], 'received delta preserved on mid-stream interruption');
 }
 
 console.log('ai-tutor ok');

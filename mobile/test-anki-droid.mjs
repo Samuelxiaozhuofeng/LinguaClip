@@ -325,4 +325,68 @@ assert.deepEqual(linguaClipModelSpec().fields, ['Sentence', 'Audio', 'Image', 'W
   assert.equal(getAnkiDroidProgress(), null);
 }
 
+// --- 3. Default Android staging delegates android_paths / tts_cache_put / picture_import_bytes via mobile/platform/ankiDroidStage.ts ---
+{
+  const tauriCalls = [];
+  const addedMedia = [];
+  const removedFiles = [];
+  installMockAndroid((method, args) => {
+    if (method === 'anki.status') return { installed: true, permitted: true, apiAvailable: true };
+    if (method === 'anki.ensureModel') return { modelId: 1 };
+    if (method === 'anki.ensureDeck') return { deckId: 10 };
+    if (method === 'anki.addMedia') {
+      addedMedia.push(args);
+      const ext = args.kind === 'image' ? 'jpg' : 'mp3';
+      const fileName = `${args.preferredName}.${ext}`;
+      return { ref: args.kind === 'audio' ? `[sound:${fileName}]` : `<img src="${fileName}">`, fileName };
+    }
+    if (method === 'anki.addNote') return { noteId: 777 };
+    if (method === 'media.removeFile') {
+      removedFiles.push(args.path);
+      return { deleted: true };
+    }
+    throw new Error(`unexpected method: ${method}`);
+  });
+  globalThis.window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      tauriCalls.push({ cmd, args });
+      if (cmd === 'android_paths') return { ownDir: '/data/lc' };
+      if (cmd === 'tts_cache_put') return null;
+      if (cmd === 'picture_import_bytes') return { name: 'staged_pic.jpg' };
+      throw new Error(`unexpected tauri cmd: ${cmd}`);
+    },
+  };
+
+  const picCard = makeCard('c-pic', {
+    deck: 'word',
+    videoId: 'img-en-pic1',
+    word: 'kettle',
+    text: 'Boil the kettle.',
+    start: 1,
+    end: 1,
+  });
+  const res = await exportToAnkiDroid([picCard], undefined, {
+    getVideos: async () => [],
+    getAllCards: async () => [picCard],
+    getCard: async () => ({ ...picCard }),
+    markSent: async () => {},
+    fetchWordVoice: async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, ext: 'MP3!' }),
+    buildPictureImage: async () => 'FAKE_JPEG_B64',
+    now: () => 3000,
+  });
+  assert.deepEqual(res.sent, ['c-pic']);
+  const ttsPut = tauriCalls.find(c => c.cmd === 'tts_cache_put');
+  assert.ok(ttsPut, 'stageAndroidAnkiVoice must invoke tts_cache_put');
+  assert.match(ttsPut.args.key, /^[0-9a-f]{64}$/);
+  assert.equal(ttsPut.args.ext, 'mp3');
+  assert.equal(ttsPut.args.b64, 'AQIDBA==');
+  const picPut = tauriCalls.find(c => c.cmd === 'picture_import_bytes');
+  assert.deepEqual(picPut?.args, { b64: 'FAKE_JPEG_B64' });
+  const expectedVoice = `/data/lc/tts-cache/${ttsPut.args.key}.mp3`;
+  const expectedImg = '/data/lc/images/staged_pic.jpg';
+  assert.ok(addedMedia.some(m => m.kind === 'audio' && m.path === expectedVoice));
+  assert.ok(addedMedia.some(m => m.kind === 'image' && m.path === expectedImg));
+  assert.ok(removedFiles.includes(expectedVoice) && removedFiles.includes(expectedImg));
+}
+
 console.log('mobile ankiDroidExport ok');

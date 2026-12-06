@@ -8,7 +8,8 @@ import type { RekeyFilesResult } from './desktop';
 import { getAllVideosFromDB, initDB } from './fileSystemAccess';
 import { isImage } from './mediaKind';
 import { isPictureId } from './picture/ids';
-import { readAll, setClip, type Clip, type ReviewCard } from './review';
+import { isRestorePending, withExclusiveRestoreLock } from './picture/localLocks';
+import { setClip, type ReviewCard } from './review';
 import { srtHash } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
 import { mergeCard, type SyncMergeResult } from './syncMerge';
@@ -16,9 +17,10 @@ import {
   META_SYNC_CARDS, META_SYNC_PENDING_CLIPS, META_SYNC_REDIRECTS, META_SYNC_TOMBSTONES,
   readSyncMetaFromReviewMeta, type PendingClipEntry,
 } from './syncMeta';
+import { openSyncReviewDB, settleIdbTx } from './syncPendingClips';
 import { META_SYNC_SETTINGS, SAFE_SYNC_SETTING_KEYS, applyLiveLocalStorageMerge } from './syncSettingsApply';
 import { headerToVideoRecord, isReadableLocalVideo } from './syncSnapshotBuild';
-import type { CardSyncMeta, MergeResult, NeededClip, SyncPlatform, SyncTombstones } from './syncTypes';
+import type { CardSyncMeta, MergeResult, SyncPlatform, SyncTombstones } from './syncTypes';
 import { applyDaysDev } from './today';
 import {
   extractLedgerFromReviewMeta, mergeLedgerDev, mergeVocabMonthly, META_SYNC_LEDGER, refreshLedgerCache,
@@ -35,37 +37,17 @@ export {
   buildLocalSnapshot, parsePeerSnapshot, remergeWithoutUnreadyRekeys,
   type BuildSnapshotOptions, type LocalSnapshotBundle,
 } from './syncSnapshotBuild';
+export {
+  clearPendingClips, downloadablePendingClipsList, filterDownloadableClips,
+  getPendingClipsMap, isClipsUnpacking, mountExtractedClips, pendingClipsList, withClipsUnpacking,
+} from './syncPendingClips';
 export const RESTORE_LOCK = 'linguaclip-restore';
-const REVIEW_DB = 'linguaclip_review';
 
-let clipsUnpackingDepth = 0;
-export const isClipsUnpacking = (): boolean => clipsUnpackingDepth > 0;
-export async function withClipsUnpacking<T>(fn: () => Promise<T>): Promise<T> {
-  clipsUnpackingDepth++;
-  try { return await fn(); } finally { clipsUnpackingDepth--; }
-}
-
-/** Run `fn` exclusively under the shared Web Lock `'linguaclip-restore'` when available. */
+/** Run `fn` exclusively under the shared Web Lock `'linguaclip-restore'`, aborting if a restore is pending. */
 export function withRestoreLock<T>(fn: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-  return locks?.request ? locks.request(RESTORE_LOCK, fn) : fn();
-}
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-const settleTx = (tx: IDBTransaction, what: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error(`${what} failed`));
-    tx.onabort = () => reject(tx.error ?? new Error(`${what} aborted`));
-  });
-
-function openReviewDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(REVIEW_DB, 1);
-    req.onupgradeneeded = () => { for (const n of ['cards', 'meta']) if (!req.result.objectStoreNames.contains(n)) req.result.createObjectStore(n, { keyPath: 'id' }); };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open review database'));
+  return withExclusiveRestoreLock(async () => {
+    if (isRestorePending()) throw new Error('sync:restore_pending');
+    return fn();
   });
 }
 
@@ -195,7 +177,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         else liveVideoIds.add(id);
       }
     };
-    await settleTx(tx, 'sync videos');
+    await settleIdbTx(tx, 'sync videos');
   }
 
   // 4. Cards & sync metadata: single incremental readwrite transaction with concurrent re-merge.
@@ -211,7 +193,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   let pendingClipsCount = 0;
 
   {
-    const rdb = await openReviewDB();
+    const rdb = await openSyncReviewDB();
     const tx = rdb.transaction(['cards', 'meta'], 'readwrite');
     const cStore = tx.objectStore('cards'), mStore = tx.objectStore('meta');
     const cAllReq = cStore.getAll(), mAllReq = mStore.getAll();
@@ -330,7 +312,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
     };
     cAllReq.onsuccess = () => { cardsReady = true; run(); };
     mAllReq.onsuccess = () => { metaReady = true; run(); };
-    await settleTx(tx, 'sync review');
+    await settleIdbTx(tx, 'sync review');
   }
 
   await setClip([], { kind: 'audio', file: '', from: 0 }).catch(() => {});
@@ -342,77 +324,4 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   const actualWatchUpdatedIds = await applyLiveLocalStorageMerge({ result, devId, liveVideoIds, readyRekeys });
   if (actualWatchUpdatedIds.length > 0) await args.onWatchPosUpdated?.(actualWatchUpdatedIds);
   return { skippedMissingSubVideos, pendingClipsCount };
-}
-
-/** Read pending (not-yet-downloaded) clip map from `linguaclip_review.meta`. */
-export async function getPendingClipsMap(): Promise<Record<string, PendingClipEntry>> {
-  return readSyncMetaFromReviewMeta((await readAll()).meta).pendingClips;
-}
-
-/** Return unique filenames of ALL pending clips so `clips.ts` sweep protects them. */
-export async function pendingClipsList(): Promise<string[]> {
-  const out = new Set<string>();
-  for (const clip of Object.values(await getPendingClipsMap())) {
-    if (clip.file) out.add(clip.file);
-    if (clip.image) out.add(clip.image);
-  }
-  return [...out];
-}
-
-/** Return unique filenames of pending clips that actually have an uploaded remote pack. */
-export async function downloadablePendingClipsList(): Promise<string[]> {
-  const out = new Set<string>();
-  for (const clip of Object.values(await getPendingClipsMap())) {
-    if (!clip.packName) continue;
-    if (clip.file) out.add(clip.file);
-    if (clip.image) out.add(clip.image);
-  }
-  return [...out];
-}
-
-/** Remove mounted card IDs from `sync_pending_clips` after their clip files land on disk. */
-export async function clearPendingClips(cardIds: string[]): Promise<void> {
-  if (cardIds.length === 0) return;
-  const rdb = await openReviewDB();
-  const tx = rdb.transaction(['meta'], 'readwrite');
-  const mStore = tx.objectStore('meta');
-  const req = mStore.get(META_SYNC_PENDING_CLIPS);
-  req.onsuccess = () => {
-    const row = req.result;
-    const map = isRecord(row) && isRecord(row.map) ? { ...(row.map as Record<string, PendingClipEntry>) } : {};
-    let changed = false;
-    for (const id of cardIds) if (id in map) { delete map[id]; changed = true; }
-    if (changed) mStore.put({ id: META_SYNC_PENDING_CLIPS, map });
-  };
-  await settleTx(tx, 'clear pending clips');
-}
-
-/** Skip needed clips whose source video exists locally (can be cut locally for free). */
-export async function filterDownloadableClips(
-  items: NeededClip[], cardMap: Map<string, ReviewCard>, findVideo?: (c: ReviewCard) => Promise<string | null>,
-): Promise<NeededClip[]> {
-  if (!findVideo) return items;
-  const out: NeededClip[] = [];
-  for (const item of items) {
-    const card = cardMap.get(item.cardId);
-    if (card && await findVideo(card).catch(() => null)) continue;
-    out.push(item);
-  }
-  return out;
-}
-
-/** Mount extracted clip files onto cards via `setClip(..., true)` and clear them from `sync_pending_clips`. */
-export async function mountExtractedClips(
-  items: NeededClip[], extracted: string[], mountClip: typeof setClip = setClip,
-): Promise<number> {
-  const got = new Set(extracted), mountedIds: string[] = [];
-  for (const item of items) {
-    if (!got.has(item.clip.file)) continue;
-    const clip: Clip = item.clip.image && !got.has(item.clip.image)
-      ? { kind: item.clip.kind, file: item.clip.file, from: item.clip.from } : item.clip;
-    await mountClip([item.cardId], clip, true);
-    mountedIds.push(item.cardId);
-  }
-  if (mountedIds.length > 0) await clearPendingClips(mountedIds);
-  return mountedIds.length;
 }

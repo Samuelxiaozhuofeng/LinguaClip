@@ -36,6 +36,7 @@ export function useFrameSnap(opts: {
   sourceId: string | null;
   name: string;
   lang: () => DictLang | null;
+  line?: () => string | null;
   /** Own key listener for this action id (dictation page). The watch page routes its key itself. */
   listenKey?: string;
   keysOn?: boolean;
@@ -53,6 +54,8 @@ export function useFrameSnap(opts: {
     capture: () => captureFrame(ref.current.media.current),
     lang: () => ref.current.lang(),
     at: () => ref.current.media.current?.currentTime ?? 0,
+    videoId: () => ref.current.sourceId,
+    line: () => ref.current.line?.() ?? null,
     importBytes: pictureImportBytes,
     create: input => createPictureRecord(input),
     source: async () => {

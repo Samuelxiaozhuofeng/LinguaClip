@@ -255,7 +255,7 @@ const StoryStudioModal: React.FC<Props> = ({ initialLang, onClose, onOpen }) => 
 
               <p className="text-xs text-mute leading-relaxed">{t('story.noFsrsHint')}</p>
               {!aiReady && <p className="text-xs text-accent">{t('story.needAi')}</p>}
-              {err && <p className="text-xs text-accent" role="alert">{err}</p>}
+              {err && <p className="text-xs text-accent" role="alert">{err === 'story:empty' ? t('story.errEmpty') : err}</p>}
               {busy && ttsProg && (
                 <p className="text-xs text-mute flex items-center gap-1.5" role="status">
                   <Loader2 size={13} className="animate-spin" /> {t('story.ttsProgress', ttsProg)}

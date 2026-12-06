@@ -7,6 +7,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -89,5 +90,20 @@ assert.equal(
 assert.equal(T.pausedOverlapMs(0, 5000, [{ start: 3000, end: 7400 }]), 2000, 'cross-window left half');
 assert.equal(T.pausedOverlapMs(5000, 10000, [{ start: 3000, end: 7400 }]), 2400, 'cross-window right half');
 assert.equal(T.effectiveTickSec(5000, 10000, [{ start: 3000, end: 12000 }]), 0, 'full window covered -> 0s');
+
+// --- Picture clock holder & page wiring (review bucket + picture language) ---
+{
+  const h = T.pushPracticeHolder('review', 'ja');
+  assert.deepEqual(T.getActiveClockHolder(), { skill: 'review', lang: 'ja' });
+  h.release();
+  assert.equal(T.getActiveClockHolder(), null);
+
+  const picPage = readFileSync('components/PicturePage.tsx', 'utf8');
+  assert.ok(!/usePracticeClock\s*\(\s*\)/.test(picPage), 'PicturePage must not call bare usePracticeClock()');
+  assert.ok(/usePracticeClock\(\s*'review'\s*,/.test(picPage), 'PicturePage must bill time to review bucket with lang');
+
+  const mobilePic = readFileSync('mobile/picture/PicturePractice.tsx', 'utf8');
+  assert.ok(/usePracticeClock\(\s*'review'\s*,/.test(mobilePic), 'mobile PicturePractice must bill time to review bucket with lang');
+}
 
 console.log('today: all checks passed');

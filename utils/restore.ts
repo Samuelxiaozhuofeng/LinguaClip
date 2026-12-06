@@ -16,6 +16,8 @@ import {
 import { autoBackup, saveBackup } from './backupData';
 import { AUTO_ADD_DEFAULT_KEY } from './autoAddReview';
 import { isPictureId } from './picture/ids';
+import { withRestoreLock } from './syncApply';
+import { markSyncDirty } from './syncConfig';
 import { dialog } from '../components/Dialog';
 import { t } from './i18n';
 
@@ -78,18 +80,28 @@ export const cancelBackup = () => dropStaged();
 
 // The user said yes: refuse while an import runs, keep the current state, then reload into the restore.
 export async function startRestore(c: Candidate, opts?: { disablePictureToPhone?: boolean }): Promise<void> {
-  const importing = (await getAllVideosFromDB()).some(r => r.importJob && !r.importJob.error);
-  if (importing) throw new RestoreError('busy', 'import');
-  const pre = await saveBackup('pre') // fails: nothing touched
-    .catch(e => { throw new RestoreError('pre', e instanceof Error ? e.message : String(e)); });
-  const pending: Pending = {
-    staged: c.staged,
-    pre: pre?.path ?? null,
-    use: 'staged',
-    tries: 0,
-    ...(opts?.disablePictureToPhone ? { disablePictureToPhone: true } : {}),
-  };
-  localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  try {
+    await withRestoreLock(async () => {
+      const importing = (await getAllVideosFromDB()).some(r => r.importJob && !r.importJob.error);
+      if (importing) throw new RestoreError('busy', 'import');
+      const pre = await saveBackup('pre') // fails: nothing touched
+        .catch(e => { throw new RestoreError('pre', e instanceof Error ? e.message : String(e)); });
+      const pending: Pending = {
+        staged: c.staged,
+        pre: pre?.path ?? null,
+        use: 'staged',
+        tries: 0,
+        ...(opts?.disablePictureToPhone ? { disablePictureToPhone: true } : {}),
+      };
+      localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message === 'sync:restore_pending') {
+      location.reload();
+      return;
+    }
+    throw e;
+  }
   location.reload();
 }
 
@@ -129,6 +141,7 @@ async function run(p: Pending): Promise<void> {
   for (const k of plan.remove) localStorage.removeItem(k);
   // Restoring an existing user's backup on a fresh install keeps their legacy autoAddReview default.
   if (data.videos.length > 0 || data.cards.length > 0) localStorage.setItem(AUTO_ADD_DEFAULT_KEY, '0');
+  markSyncDirty();
   localStorage.removeItem(PENDING_KEY);
   await backupRemove([STAGED]).catch(console.error);
   const relicense = manifest.hadLicense && localStorage.getItem(LICENSE_KEY) === null;

@@ -4,6 +4,8 @@
 import type { DictKey } from '../utils/i18n';
 import { zh } from '../utils/i18n.zh';
 import { en } from '../utils/i18n.en';
+import type { Level } from '../utils/customPick';
+import { getSpeakDrill, getUserLevel } from '../utils/storage';
 
 export type SettingsPageId = 'general' | 'practice' | 'speak' | 'lookup' | 'cards' | 'ai' | 'import' | 'data';
 export type SettingsGroupId = 'daily' | 'connect';
@@ -44,7 +46,15 @@ export interface SettingsIndexItem {
 }
 
 /** What the page currently renders conditionally, so search never lands on a hidden control. */
-export interface SettingsSearchCtx { windows: boolean; localTranscribe: boolean; customAi: boolean; aiReady?: boolean; pictureWords?: boolean }
+export interface SettingsSearchCtx {
+  windows: boolean;
+  localTranscribe: boolean;
+  customAi: boolean;
+  aiReady?: boolean;
+  pictureWords?: boolean;
+  speakDrill?: boolean;
+  userLevel?: Level | null;
+}
 
 export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 通用 ---
@@ -63,6 +73,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-condensed-play', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'settingsGeneral.condensedPlay', hintKey: 'settingsGeneral.condensedPlayHint', anchorId: 's-condensed-play' },
   { id: 's-vocab-marks', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'settingsGeneral.vocabMarks', hintKey: 'settingsGeneral.vocabMarksHint', anchorId: 's-vocab-marks' },
   { id: 's-picture-words', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.settingSwitch', hintKey: 'picture.settingSwitchHint', anchorId: 's-picture-words', extra: '看图 图片学词 picture words' },
+  { id: 's-picture-auto-zoom', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.autoZoom', hintKey: 'picture.autoZoomHint', anchorId: 's-picture-auto-zoom', extra: '看图学词 特写 放大 小物件 缩放 picture zoom closeup', when: c => c.pictureWords !== false },
   { id: 's-picture-prewarm', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.prewarmVoice', hintKey: 'picture.prewarmVoiceHint', anchorId: 's-picture-prewarm', extra: '看图学词 发音 预取 提前 朗读 TTS prewarm', when: c => c.pictureWords !== false },
   { id: 's-picture-ignore', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.ignoreTitle', hintKey: 'picture.ignoreHint', anchorId: 's-picture-ignore', extra: '看图学词 屏蔽 不要 拿掉 不再显示 名单 hidden words ignore block', when: c => c.pictureWords !== false },
   { id: 's-section-length', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.sectionLength', hintKey: 'settingsGeneral.sectionLengthHintFull', foldIds: ['practice-detail'], anchorId: 's-section-length' },
@@ -73,7 +84,10 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-shadowing', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.shadowing', hintKey: 'settingsGeneral.shadowingHint', anchorId: 's-shadowing', extra: 'shadowing 录音' },
   { id: 's-speak-drill', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.settingTitle', hintKey: 'speakDrill.settingHint', anchorId: 's-speak-drill', extra: '口语' },
   { id: 's-user-level', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelSettingTitle', hintKey: 'speakDrill.levelSettingHint', anchorId: 's-user-level', extra: 'CEFR A1 A2 B1 B2 C1 C2 难度 difficulty level' },
-  { id: 's-speak-band', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelBandTitle', hintKey: 'speakDrill.levelBandHint', anchorId: 's-speak-band', extra: '难度 difficulty' },
+  {
+    id: 's-speak-band', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelBandTitle', hintKey: 'speakDrill.levelBandHint', anchorId: 's-speak-band', extra: '难度 difficulty',
+    when: c => (c.speakDrill ?? getSpeakDrill()) && (c.userLevel !== undefined ? c.userLevel !== null : getUserLevel() !== null),
+  },
   { id: 's-speak-output', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.speakOutput', hintKey: 'settingsGeneral.speakOutputHint', anchorId: 's-speak-output' },
   { id: 's-story-studio', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.storyStudio', hintKey: 'settingsGeneral.storyStudioHint', anchorId: 's-story-studio', extra: 'AI 故事 播客' },
 

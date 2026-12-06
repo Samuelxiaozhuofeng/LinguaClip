@@ -26,6 +26,10 @@ const TABS = [
 // The last tab is remembered while the app is open (not across launches).
 let lastTab: Tab = 'general';
 
+export function setInitialSettingsTab(next: Tab): void {
+  lastTab = next;
+}
+
 export const Settings: React.FC<{ needKey: boolean; onBack?: () => void }> = ({ needKey, onBack }) => {
   const t = useT();
   const [tab, setTabState] = useState<Tab>(needKey ? 'transcribe' : lastTab);

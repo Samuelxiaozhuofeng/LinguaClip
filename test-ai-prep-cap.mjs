@@ -1,6 +1,6 @@
 /**
  * Verifies A1: dailyTokenCap blocks background prefetch jobs, while user-initiated
- * calls (reader translation, urgent levelPrep, urgent keywordPrep, urgent cloze) still proceed.
+ * calls (reader translation, urgent levelPrep, urgent keywordPrep, urgent cloze, reader-page phrases) still proceed.
  * Run with: node test-ai-prep-cap.mjs
  */
 import { build } from 'esbuild';
@@ -23,6 +23,7 @@ await build({
       export { prepareLevels } from './utils/levelPrep.ts';
       export { prepareKeywords } from './utils/keywordPrep.ts';
       export { generateCloze } from './utils/aiDrills.ts';
+      export { preparePhrases } from './utils/phrasePrep.ts';
       export { clearUsage, recordUsage } from './utils/aiUsage.ts';
     `,
     resolveDir: process.cwd(),
@@ -143,6 +144,20 @@ const exceedDailyCap = () => {
   const urgent = await M.generateCloze(texts, undefined, () => true);
   assert.equal(calls, 1, 'urgent cloze (user opened cloze practice) must proceed over dailyTokenCap');
   assert.ok(Array.isArray(urgent[0]), 'urgent cloze returns picks');
+}
+
+// 5. Episode phrases (utils/phrasePrep.ts): only ever asked when the user opens the reader page → proceeds over the cap.
+{
+  exceedDailyCap();
+  let calls = 0;
+  globalThis.__fetch = async () => {
+    calls++;
+    return okJson(JSON.stringify({ items: [{ line: 0, text: 'picked it up', base: 'pick up', meaning: '买了', note: '口语' }] }));
+  };
+  const srt = '1\n00:00:00,000 --> 00:00:03,000\nShe picked it up on the way home.\n';
+  const got = await M.preparePhrases('rec-phr', srt);
+  assert.ok(calls >= 1, 'opening the reader page (phrases) must proceed over dailyTokenCap');
+  assert.equal(got?.items[0]?.base, 'pick up');
 }
 
 console.log('test-ai-prep-cap: all passed');

@@ -4,6 +4,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,9 +14,11 @@ await build({
     contents: [
       "export * from './utils/picture/ids.ts';",
       "export * from './utils/picture/boxes.ts';",
+      "export * from './utils/picture/article.ts';",
       "export * from './utils/picture/judge.ts';",
       "export * from './utils/picture/store.ts';",
       "export * from './utils/picture/cards.ts';",
+      "export * from './utils/picture/crossModule.ts';",
       "export { mediaKindOf, isImage, isTextOnly, cardHasAudio } from './utils/mediaKind.ts';",
       "export { hasAudio, inReview } from './utils/reviewSchedule.ts';",
     ].join('\n'),
@@ -152,6 +155,32 @@ test('isCorrect supports Japanese hiragana readings in alts, NFC normalization, 
   assert.equal(M.isCorrect(nfdCafe, { word: nfcCafe }, 'fr'), true);
   assert.equal(M.isCorrect(nfcCafe, { word: nfdCafe }, 'fr'), true);
   assert.equal(M.normalizeAnswer(nfdCafe, 'fr'), nfcCafe);
+});
+
+test('Bug #1/#2 red-green: hyphen=space, accent near miss, and Japanese phonetic kana equivalence', () => {
+  // Hyphen and space treated identically
+  assert.equal(M.isCorrect('porte manteau', { word: 'porte-manteau' }, 'fr'), true);
+  assert.equal(M.isCorrect('porte-manteau', { word: 'porte manteau' }, 'fr'), true);
+
+  // Accent-only difference is NOT right; judgePictureAnswer returns near with accentMarks
+  assert.equal(M.isCorrect('reveil', { word: 'réveil' }, 'fr'), false);
+  assert.equal(typeof M.judgePictureAnswer, 'function');
+  const nearAccent = M.judgePictureAnswer('reveil', { word: 'réveil', article: 'le' }, 'fr');
+  assert.equal(nearAccent.verdict, 'near');
+  assert.equal(nearAccent.reason, 'accent');
+  assert.deepEqual(nearAccent.accentMarks, [false, true, false, false, false, false]);
+
+  // Japanese phonetic (without alts) and hiragana <-> katakana <-> half-width katakana equivalence
+  const manualJa = { word: '鉛筆', phonetic: 'えんぴつ' };
+  assert.equal(M.isCorrect('えんぴつ', manualJa, 'ja'), true);
+  assert.equal(M.isCorrect('エンピツ', manualJa, 'ja'), true);
+  assert.equal(M.isCorrect('べっど', { word: 'ベッド' }, 'ja'), true);
+  assert.equal(M.isCorrect('ﾍﾞｯﾄﾞ', { word: 'ベッド' }, 'ja'), true);
+  assert.equal(M.isCorrect('ヤカン', { word: 'やかん' }, 'ja'), true);
+
+  // English IPA phonetic must NEVER be accepted as answer
+  assert.equal(M.isCorrect('/ˈketl/', { word: 'kettle', phonetic: '/ˈketl/' }, 'en'), false);
+  assert.equal(M.isCorrect('ˈketl', { word: 'kettle', phonetic: '/ˈketl/' }, 'en'), false);
 });
 
 // --- 4. Hit detection ---
@@ -297,6 +326,177 @@ test('mediaKindOf, isImage, isTextOnly, cardHasAudio, and reviewSchedule.hasAudi
   // Red line: reviewSchedule.hasAudio & inReview remain true for picture cards (start >= 0 && videoId)
   assert.equal(M.hasAudio(picCard), true);
   assert.equal(M.inReview(picCard), true);
+});
+
+// --- 7. Article helpers & full judgePictureAnswer matrix (Phase 2) ---
+test('article helpers: usesArticle, cleanArticle, formatPictureWord, stripPictureArticle, barePictureWord, articlePromptSpec', () => {
+  for (const l of ['de', 'fr', 'es', 'no']) assert.equal(M.usesArticle(l), true);
+  for (const l of ['en', 'ja', 'ko', '', null, undefined]) assert.equal(M.usesArticle(l), false);
+
+  assert.equal(M.cleanArticle('DER', 'de'), 'der');
+  assert.equal(M.cleanArticle(" L’ ", 'fr'), "l'");
+  assert.equal(M.cleanArticle('ei', 'no'), 'ei');
+  assert.equal(M.cleanArticle('bad', 'de'), undefined);
+  assert.equal(M.cleanArticle('the', 'en'), undefined);
+  assert.equal(M.cleanArticle('la', 'ja'), undefined);
+
+  assert.equal(M.stripDuplicateArticle('der Tisch', 'der'), 'Tisch');
+  assert.equal(M.stripDuplicateArticle("L’armoire", "l'"), 'armoire');
+  assert.equal(M.formatPictureWord({ word: 'Tisch', article: 'der' }, 'de'), 'der Tisch');
+  assert.equal(M.formatPictureWord({ word: 'der Tisch', article: 'der' }, 'de'), 'der Tisch');
+  assert.equal(M.formatPictureWord({ word: 'armoire', article: "l'" }, 'fr'), "l'armoire");
+  assert.equal(M.formatPictureWord({ word: 'stol', article: 'en' }, 'no'), 'en stol');
+  assert.equal(M.formatPictureWord({ word: 'table', article: 'the' }, 'en'), 'table');
+  assert.equal(M.formatPictureWord({ word: '椅子', article: 'la' }, 'ja'), '椅子');
+
+  assert.equal(M.stripPictureArticle('der Tisch', 'de'), 'Tisch');
+  assert.equal(M.stripPictureArticle("l'armoire", 'fr'), 'armoire');
+  assert.equal(M.stripPictureArticle('ei seng', 'no'), 'seng');
+  assert.equal(M.stripPictureArticle('the table', 'en'), 'the table');
+
+  const deId = M.newPictureId('de');
+  assert.equal(M.barePictureWord('der Tisch', deId, 'de'), 'Tisch');
+  assert.equal(M.barePictureWord('der Tisch', 'regular-video-1', 'de'), 'der Tisch');
+
+  assert.ok(M.articlePromptSpec('de'));
+  assert.ok(M.articlePromptSpec('no'));
+  assert.equal(M.articlePromptSpec('en'), null);
+  assert.equal(M.articlePromptSpec('ja'), null);
+});
+
+test('judgePictureAnswer handles article optionality, gender/plural agreement, near-miss reasons, alts, and Japanese kana', () => {
+  // Omitting article -> right; matching definite or same-gender indefinite -> right; wrong article -> near
+  const deTisch = { word: 'Tisch', article: 'der', pos: 'n.m.' };
+  assert.equal(M.judgePictureAnswer('Tisch', deTisch, 'de').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('der Tisch', deTisch, 'de').verdict, 'right');
+  // 挪威语阴性名词也可以用 en：期望 ei 时 en 算对；期望 en 时 ei 仍算差一点；et 写错仍差一点。
+  const noSengEi = { word: 'seng', article: 'ei' };
+  assert.equal(M.judgePictureAnswer('ei seng', noSengEi, 'no').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('en seng', noSengEi, 'no').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('et seng', noSengEi, 'no').verdict, 'near');
+  assert.equal(M.judgePictureAnswer('ei stol', { word: 'stol', article: 'en' }, 'no').verdict, 'near');
+  assert.equal(M.judgePictureAnswer('ein Tisch', deTisch, 'de').verdict, 'right');
+  assert.deepEqual(
+    M.judgePictureAnswer('die Tisch', deTisch, 'de'),
+    { verdict: 'near', reason: 'article', expectedArticle: 'der', targetWord: 'Tisch' },
+  );
+
+  // French l' + gender pos
+  const frArmoire = { word: 'armoire', article: "l'", pos: 'n.f.' };
+  assert.equal(M.judgePictureAnswer("l'armoire", frArmoire, 'fr').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('une armoire', frArmoire, 'fr').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('armoire', frArmoire, 'fr').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('un armoire', frArmoire, 'fr').verdict, 'near');
+
+  // Plurals (de / fr / es) and Norwegian en/ei/et
+  const esGafas = { word: 'tijeras', article: 'las', pos: 'n.f.pl.' };
+  assert.equal(M.judgePictureAnswer('las tijeras', esGafas, 'es').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('unas tijeras', esGafas, 'es').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('los tijeras', esGafas, 'es').verdict, 'near');
+
+  const noSeng = { word: 'seng', article: 'ei', pos: 'n.' };
+  assert.equal(M.judgePictureAnswer('seng', noSengEi, 'no').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('ei seng', noSengEi, 'no').verdict, 'right');
+  assert.deepEqual(
+    M.judgePictureAnswer('et seng', noSengEi, 'no'),
+    { verdict: 'near', reason: 'article', expectedArticle: 'ei', targetWord: 'seng' },
+  );
+
+  // Accent + wrong article simultaneously -> reason 'both' with both accentMarks & expectedArticle
+  const esLampara = { word: 'lámpara', article: 'la', pos: 'n.f.' };
+  const both = M.judgePictureAnswer('el lampara', esLampara, 'es');
+  assert.equal(both.verdict, 'near');
+  assert.equal(both.reason, 'both');
+  assert.equal(both.expectedArticle, 'la');
+  assert.deepEqual(both.accentMarks, [false, true, false, false, false, false, false]);
+
+  // Alts not constrained by primary article gender; accent near-miss on alt marks isAlt: true
+  const altItem = { word: 'Bett', article: 'das', pos: 'n.n.', alts: ['Kästchen'] };
+  assert.equal(M.judgePictureAnswer('der Kästchen', altItem, 'de').verdict, 'right');
+  const altNear = M.judgePictureAnswer('Kastchen', altItem, 'de');
+  assert.equal(altNear.verdict, 'near');
+  assert.equal(altNear.reason, 'accent');
+  assert.equal(altNear.isAlt, true);
+  assert.equal(altNear.targetWord, 'Kästchen');
+
+  // Legacy data without article keeps allowing any valid article
+  assert.equal(M.judgePictureAnswer('le café', { word: 'café' }, 'fr').verdict, 'right');
+  assert.equal(M.judgePictureAnswer('der table', { word: 'Tisch' }, 'de').verdict, 'wrong');
+
+  // Japanese never produces near
+  assert.equal(M.judgePictureAnswer('まくら', { word: '枕' }, 'ja').verdict, 'wrong');
+  assert.equal(M.judgePictureAnswer('エンピツ', { word: '鉛筆', phonetic: 'えんぴつ' }, 'ja').verdict, 'right');
+});
+
+test('mergeDetected preserves existing article when omitted and updates when detected', () => {
+  const cur = {
+    image: 'a1b2c3d4e5f60718293a4b5c6d7e8f90.jpg',
+    level: 'daily',
+    rev: 1,
+    nextSlot: 2,
+    items: [
+      { slot: 0, word: 'Tisch', article: 'der', meaning: '桌子', box: [100, 100, 300, 300] },
+      { slot: 1, word: 'Stuhl', meaning: '椅子', box: [400, 400, 600, 600] },
+    ],
+  };
+  const merged = M.mergeDetected(cur, [
+    { word: 'Tisch', meaning: '餐桌', box: [110, 110, 310, 310] },
+    { word: 'Stuhl', article: 'der', meaning: '木椅', box: [410, 410, 610, 610] },
+    { word: 'Lampe', article: 'die', meaning: '台灯', box: [50, 50, 150, 150] },
+  ], 1, new Set());
+  assert.notEqual(merged, 'stale');
+  const bySlot = new Map(merged.items.map(it => [it.slot, it]));
+  assert.equal(bySlot.get(0)?.article, 'der', 'existing article kept if re-detect omits it');
+  assert.equal(bySlot.get(1)?.article, 'der', 'newly detected article attached to existing slot');
+  assert.equal(bySlot.get(2)?.article, 'die', 'new item gets detected article');
+});
+
+// --- 7. Cross-module rules (Items 4, 5, 8) ---
+test('isWordTtsMode ignores global clip setting for picture records', () => {
+  assert.equal(M.isWordTtsMode('img-en-abc', 'clip'), true);
+  assert.equal(M.isWordTtsMode('img-ja-xyz', 'clip'), true);
+  assert.equal(M.isWordTtsMode('img-en-abc', 'tts'), true);
+  assert.equal(M.isWordTtsMode('vid-123', 'clip'), false);
+  assert.equal(M.isWordTtsMode('vid-123', 'tts'), true);
+  assert.equal(M.isWordTtsMode(undefined, 'clip'), false);
+});
+
+test('shouldAutoPlayWordOnFlip enables auto voice on desktop flip for picture word cards without source', () => {
+  assert.equal(M.shouldAutoPlayWordOnFlip({ isPic: true, isWord: true, hasSource: false }), true);
+  assert.equal(M.shouldAutoPlayWordOnFlip({ isPic: true, isWord: false, hasSource: false }), false);
+  assert.equal(M.shouldAutoPlayWordOnFlip({ isPic: false, isWord: true, hasSource: false }), false);
+  assert.equal(M.shouldAutoPlayWordOnFlip({ isPic: false, isWord: true, hasSource: true }), false);
+});
+
+test('isCardListPlayable & pictureCardSceneName handle CardsPage word list picture rows without mutating cardHasAudio', () => {
+  const picWord = { id: '1', deck: 'word', videoId: 'img-en-1', videoName: 'Old Kitchen', word: 'kettle', start: 0, end: 0 };
+  const picWordBlank = { id: '2', deck: 'word', videoId: 'img-en-1', videoName: 'Old Kitchen', word: '  ', start: 0, end: 0 };
+  const artLine = { id: '3', deck: 'line', videoId: 'art-1', videoName: 'Article', start: 1, end: 2 };
+  const vidLine = { id: '4', deck: 'line', videoId: 'vid-1', videoName: 'Vid', videoPath: '/v.mp4', start: 1, end: 2 };
+
+  assert.equal(M.cardHasAudio(picWord, null), false, 'cardHasAudio must stay false for picture cards');
+  assert.equal(M.isCardListPlayable(picWord, null), true);
+  assert.equal(M.isCardListPlayable(picWordBlank, null), false);
+  assert.equal(M.isCardListPlayable(artLine, { mediaKind: 'article', videoPath: '' }), false);
+  assert.equal(M.isCardListPlayable(vidLine, { mediaKind: 'video', videoPath: '/v.mp4' }), true);
+
+  assert.equal(M.pictureCardSceneName(picWord, { displayName: 'Renamed Kitchen' }), 'Renamed Kitchen');
+  assert.equal(M.pictureCardSceneName(picWord, null), 'Old Kitchen');
+});
+
+test('Desktop wiring guards: DefinitionPanel, ReviewSession (without modifying ReviewPicture), CardsPage', () => {
+  const defSrc = readFileSync('components/DefinitionPanel.tsx', 'utf8');
+  assert.ok(defSrc.includes('isWordTtsMode('), 'DefinitionPanel must use isWordTtsMode');
+
+  const revSrc = readFileSync('components/ReviewSession.tsx', 'utf8');
+  assert.ok(revSrc.includes('shouldAutoPlayWordOnFlip('), 'ReviewSession turn() must auto-play picture word cards on flip');
+  assert.ok(/say=\{card\s*&&\s*\(source\s*\|\|\s*isPic\)/.test(revSrc), 'ReviewSession must pass say for picture cards in DefinitionPanel');
+
+  const cardsSrc = readFileSync('components/CardsPage.tsx', 'utf8');
+  assert.ok(cardsSrc.includes('isCardListPlayable('), 'CardsPage must allow listening to picture word cards');
+  assert.ok(cardsSrc.includes('pictureCardSceneName('), 'CardsPage must resolve scene name for picture word cards');
+  assert.ok(cardsSrc.includes('CardsPictureThumb'), 'CardsPage must render scene thumbnail for picture word cards');
+  assert.ok(cardsSrc.includes('wordVoiceUrl('), 'CardsPage must pronounce picture word cards via wordVoiceUrl');
 });
 
 console.log(`picture ok (${passed} tests)`);

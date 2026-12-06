@@ -1,11 +1,12 @@
-// 看图学词 WebDAV 单向同步编排（电脑发布图片与清单、手机按 ETag/30天窗口/仅 Wi-Fi 接收，零 Tauri 直调、PWA 安全，docs/picture.md §3）。
+// 看图学词 WebDAV 单向同步编排（电脑发布图片与清单、手机按 ETag / 仅 Wi-Fi 接收，零 Tauri 直调、PWA 安全，docs/picture.md §3）。
 import * as desktop from './desktop';
 import type { RemoteEntry } from './desktop';
+import { stickSupersededPeers } from './picture/stickSuperseded';
 import { getAllVideosFromDB } from './fileSystemAccess';
 import {
   gcUnusedPictureImages, getMissingPictureImages, getPicturePeerMeta, isValidPictureImageName,
-  notifyPictureCopiesChanged, putPicturePeerMeta, readAllPictureMeta, removePeerCopies,
-  replacePeerScenes, savePictureImage,
+  LOCAL_PICTURE_FROM, notifyPictureCopiesChanged, putPicturePeerMeta, readAllPictureMeta,
+  removePeerCopies, replacePeerScenes, savePictureImage, setPeerNotFoundImage,
   type PictureManifest, type PicturePeerMeta,
 } from './picture/localCopies';
 import {
@@ -17,6 +18,9 @@ import {
 import { bumpTs } from './syncClock';
 import type { WebDavConfig } from './syncConfig';
 import type { DeviceSnapshot, SyncPlatform } from './syncTypes';
+import {
+  clearStaleTargetFields, errStr, hasStaleTargetFields, isAuthLike, isNotFound, isSeenOnWebDavTarget, webDavDeviceIds,
+} from './picture/syncHelpers';
 
 export {
   applyOfflinePictures, base64ToBytes, buildOfflinePictureExport, buildPublishableScenes,
@@ -29,7 +33,6 @@ export const PICTURE_SYNC_KEY = 'linguaclip_picture_sync';
 export const PICTURE_MAX_UPLOAD_PER_ROUND = 50;
 export const PICTURE_MAX_DELETE_PER_ROUND = 50;
 export const PICTURE_MAX_DOWNLOAD_PER_ROUND = 50;
-export const PICTURE_ACTIVE_PEER_WINDOW_MS = 30 * 86_400_000;
 export const PICTURE_UPLOAD_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000] as const;
 
 interface PictureUploadBackoff {
@@ -53,29 +56,9 @@ const EMPTY_TARGET_STATE: DesktopTargetState = {
   failedUploads: {},
 };
 
-const errStr = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const isNotFound = (e: unknown): boolean => errStr(e) === 'sync:notfound';
-const isAuthLike = (e: unknown): boolean => { const m = errStr(e); return m === 'sync:auth' || m.startsWith('sync:auth:'); };
-
 async function checkLocalPictureExists(name: string): Promise<boolean> {
   if (typeof desktop.pictureFile !== 'function') return true;
   try { return (await desktop.pictureFile(name)) !== null; } catch { return true; }
-}
-
-function webDavDeviceIds(deviceEntries: readonly RemoteEntry[]): Set<string> {
-  return new Set(
-    deviceEntries
-      .filter(e => e.name.endsWith('.json.gz'))
-      .map(e => e.name.slice(0, -8))
-      .filter(id => VALID_PICTURE_DEV_ID.test(id)),
-  );
-}
-
-function isSeenOnWebDavTarget(m: PicturePeerMeta, targetKey: string): boolean {
-  if (typeof m.webdavTarget === 'string' && m.webdavTarget.length > 0) return m.webdavTarget === targetKey;
-  if (m.source === 'offline') return false;
-  if (m.source === 'webdav') return true;
-  return Boolean(m.etag) || m.readFailed === true;
 }
 
 function readPictureSyncStore(): Record<string, DesktopTargetState> {
@@ -166,7 +149,7 @@ export async function checkPendingPictureWork(
 
   if (platform !== 'android') return { pending: false, remoteEntries: null };
 
-  // Phone: list `pictures/` once per round and check ETag / readFailed / missing images / gone or expired peers.
+  // Phone: list `pictures/` once per round and check ETag / readFailed / missing images / gone peers.
   let remoteEntries: RemoteEntry[];
   try {
     remoteEntries = await desktop.syncWebdavList(cfg, 'pictures');
@@ -178,24 +161,27 @@ export async function checkPendingPictureWork(
 
   try {
     const devIds = webDavDeviceIds(deviceEntries);
-    const [metas, missing] = await Promise.all([readAllPictureMeta(), getMissingPictureImages(devIds)]);
+    const metas = await readAllPictureMeta();
     const metaByFrom = new Map(metas.map(m => [m.from, m]));
 
     for (const m of metas) {
-      if (!devIds.has(m.from)) {
-        if (isSeenOnWebDavTarget(m, targetKey)) return { pending: true, remoteEntries };
-        continue;
-      }
-      if (!m.hidden && typeof m.peerSeenAt === 'number' && m.peerSeenAt < now - PICTURE_ACTIVE_PEER_WINDOW_MS) {
-        return { pending: true, remoteEntries };
+      if (m.from === LOCAL_PICTURE_FROM) continue;
+      if (!devIds.has(m.from) && isSeenOnWebDavTarget(m, targetKey)) return { pending: true, remoteEntries };
+      const targetChanged = !!m.webdavTarget && m.webdavTarget !== targetKey;
+      if (m.hidden || (targetChanged && hasStaleTargetFields(m))) {
+        const nextMeta = { ...m, hidden: false };
+        if (targetChanged) clearStaleTargetFields(nextMeta);
+        await putPicturePeerMeta(nextMeta);
+        Object.assign(m, nextMeta);
+        if (targetChanged) clearStaleTargetFields(m);
       }
     }
+    const missing = await getMissingPictureImages(devIds);
     for (const e of remoteEntries) {
       if (!e.name.endsWith('.json.gz')) continue;
       const from = e.name.slice(0, -8);
       if (!VALID_PICTURE_DEV_ID.test(from) || !devIds.has(from)) continue;
       const m = metaByFrom.get(from);
-      if (m?.hidden) continue;
       if (!m || m.readFailed || !e.etag || m.etag !== e.etag) {
         return { pending: true, remoteEntries };
       }
@@ -336,54 +322,64 @@ async function receivePicturesFromWebDav(args: SyncPicturesPhaseArgs): Promise<v
   }
 
   let changed = false;
+  // Judge supersession before this round's manifests can remove the shared scenes it depends on.
+  await stickSupersededPeers(args.now).catch(() => false);
 
-  // 1) Remove copies of desktops previously seen on THIS WebDAV target whose `devices/<id>.json.gz` disappeared.
+  // 1) Remove copies of desktops previously seen on THIS WebDAV target whose `devices/<id>.json.gz` disappeared;
+  // also clear any legacy `hidden: true` flag even if a corrupt `devices/` snapshot keeps `from` out of `args.peers`.
   const existingMetas = await readAllPictureMeta();
   for (const m of existingMetas) {
+    if (m.from === LOCAL_PICTURE_FROM) continue;
     if (!devIds.has(m.from) && isSeenOnWebDavTarget(m, args.targetKey)) {
       await removePeerCopies(m.from);
       changed = true;
+    } else if (m.hidden || (m.webdavTarget && m.webdavTarget !== args.targetKey && hasStaleTargetFields(m))) {
+      const nextMeta = { ...m, hidden: false };
+      if (m.webdavTarget && m.webdavTarget !== args.targetKey) clearStaleTargetFields(nextMeta);
+      await putPicturePeerMeta(nextMeta);
     }
   }
   if (args.isStale()) return;
 
   const webdavStamp = { source: 'webdav' as const, webdavTarget: args.targetKey };
+  const markReadFailed = async (from: string, lastSeen: number, targetChanged: boolean) => {
+    const latest = await getPicturePeerMeta(from);
+    const next: PicturePeerMeta = {
+      ...(latest ?? {}), from, appliedAt: latest?.appliedAt ?? 0, etag: latest?.etag,
+      hidden: false, readFailed: true, peerSeenAt: lastSeen, ...webdavStamp,
+    };
+    if (targetChanged) clearStaleTargetFields(next);
+    await putPicturePeerMeta(next);
+  };
 
-  // 2) Inspect desktop peers from `devices/` snapshots: hide >30d stale ones, sync active ones.
+  // 2) Inspect desktop peers from `devices/` snapshots: keep all present peers visible regardless of sync age.
   for (const peer of args.peers) {
     if (args.isStale()) return;
     if (!isDesktopPlatform(peer.platform) || !VALID_PICTURE_DEV_ID.test(peer.devId)) continue;
     const from = peer.devId;
     const lastSeen = Math.max(peer.exportedAt || 0, peer.lastMergedAt || 0);
-    const prevMeta = await getPicturePeerMeta(from);
+    let curMeta = await getPicturePeerMeta(from);
+    const targetChanged = !!curMeta?.webdavTarget && curMeta.webdavTarget !== args.targetKey;
 
-    if (lastSeen < args.now - PICTURE_ACTIVE_PEER_WINDOW_MS) {
-      if (!prevMeta) {
-        await putPicturePeerMeta({ from, appliedAt: 0, hidden: true, peerSeenAt: lastSeen, ...webdavStamp });
-      } else if (!prevMeta.hidden || prevMeta.peerSeenAt !== lastSeen || prevMeta.webdavTarget !== args.targetKey) {
-        await putPicturePeerMeta({ ...prevMeta, hidden: true, peerSeenAt: lastSeen, ...webdavStamp });
-        if (!prevMeta.hidden) changed = true;
-      }
-      continue;
-    }
-
-    if (prevMeta?.hidden) {
-      await putPicturePeerMeta({ ...prevMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp });
-      changed = true;
+    if (curMeta && (curMeta.hidden || targetChanged)) {
+      const nextMeta: PicturePeerMeta = { ...curMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp };
+      if (targetChanged) clearStaleTargetFields(nextMeta);
+      curMeta = nextMeta;
+      await putPicturePeerMeta(curMeta);
     }
 
     const entry = remoteByDev.get(from);
     if (!entry) {
-      if (prevMeta && (prevMeta.peerSeenAt !== lastSeen || prevMeta.webdavTarget !== args.targetKey)) {
-        await putPicturePeerMeta({ ...prevMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp });
+      if (curMeta && (curMeta.peerSeenAt !== lastSeen || curMeta.webdavTarget !== args.targetKey)) {
+        await putPicturePeerMeta({ ...curMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp });
       }
       continue;
     }
 
-    const needRead = !prevMeta || !!prevMeta.readFailed || !entry.etag || prevMeta.etag !== entry.etag;
+    const needRead = !curMeta || !!curMeta.readFailed || targetChanged || !entry.etag || curMeta.etag !== entry.etag;
     if (!needRead) {
-      if (prevMeta.peerSeenAt !== lastSeen || prevMeta.webdavTarget !== args.targetKey) {
-        await putPicturePeerMeta({ ...prevMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp });
+      if (curMeta.peerSeenAt !== lastSeen || curMeta.webdavTarget !== args.targetKey) {
+        await putPicturePeerMeta({ ...curMeta, hidden: false, peerSeenAt: lastSeen, ...webdavStamp });
       }
       continue;
     }
@@ -393,35 +389,33 @@ async function receivePicturesFromWebDav(args: SyncPicturesPhaseArgs): Promise<v
       raw = await desktop.syncWebdavGetGz(args.cfg, `pictures/${from}.json.gz`);
     } catch (e) {
       if (args.isAuthErr(errStr(e))) throw e;
-      await putPicturePeerMeta({
-        from, appliedAt: prevMeta?.appliedAt ?? 0, etag: prevMeta?.etag,
-        hidden: false, readFailed: true, peerSeenAt: lastSeen, ...webdavStamp,
-      });
+      await markReadFailed(from, lastSeen, targetChanged);
       continue;
     }
 
     const parsed = parsePictureManifest(raw);
     if (!parsed) {
-      await putPicturePeerMeta({
-        from, appliedAt: prevMeta?.appliedAt ?? 0, etag: prevMeta?.etag,
-        hidden: false, readFailed: true, peerSeenAt: lastSeen, ...webdavStamp,
-      });
+      await markReadFailed(from, lastSeen, targetChanged);
       continue;
     }
 
-    const appliedAt = prevMeta?.appliedAt ?? 0;
+    const latestMeta = await getPicturePeerMeta(from);
+    const appliedAt = latestMeta?.appliedAt ?? 0;
     if (parsed.at <= appliedAt) {
+      const sameManifest = !targetChanged && latestMeta?.webdavTarget === args.targetKey
+        && (!entry.etag || latestMeta.etag === entry.etag) && latestMeta.webdavManifestAt === parsed.at;
+      const keepNotFound = sameManifest && latestMeta.notFoundImages?.length ? { notFoundImages: latestMeta.notFoundImages } : {};
       await putPicturePeerMeta({
-        from, appliedAt, etag: entry.etag ?? undefined,
-        hidden: false, readFailed: false, peerSeenAt: lastSeen, ...webdavStamp,
+        from, appliedAt, etag: entry.etag ?? undefined, webdavManifestAt: parsed.at,
+        hidden: false, readFailed: false, peerSeenAt: lastSeen, ...webdavStamp, ...keepNotFound,
       });
       continue;
     }
 
-    await replacePeerScenes(from, parsed.at, parsed.scenes, {
-      etag: entry.etag ?? undefined, hidden: false, readFailed: false, peerSeenAt: lastSeen, ...webdavStamp,
-    });
-    changed = true;
+    if (await replacePeerScenes(from, parsed.at, parsed.scenes, {
+      etag: entry.etag ?? undefined, webdavManifestAt: parsed.at,
+      hidden: false, readFailed: false, peerSeenAt: lastSeen, ...webdavStamp,
+    })) changed = true;
   }
 
   if (args.isStale()) return;
@@ -432,9 +426,13 @@ async function receivePicturesFromWebDav(args: SyncPicturesPhaseArgs): Promise<v
   // 4) Download missing images respecting "clips Wi-Fi only" setting (max 50/round) + SHA-256 verify.
   const netOk = await desktop.syncClipNetworkOk(args.cfg.wifiOnlyClips).catch(() => false);
   if (netOk) {
-    const missing = await getMissingPictureImages(devIds);
-    for (const { from, image } of missing.slice(0, PICTURE_MAX_DOWNLOAD_PER_ROUND)) {
-      if (args.isStale()) break;
+    const missing = await getMissingPictureImages(devIds, { includeNotFound: !!args.manual });
+    const fetched = new Set<string>();
+    let attempts = 0;
+    for (const { from, image } of missing) {
+      if (args.isStale() || attempts >= PICTURE_MAX_DOWNLOAD_PER_ROUND) break;
+      if (fetched.has(image)) continue;
+      attempts++;
       try {
         const b64 = await desktop.syncWebdavGetBytes(args.cfg, `pictures/${from}/${image}`);
         const bytes = base64ToBytes(b64);
@@ -445,14 +443,18 @@ async function receivePicturesFromWebDav(args: SyncPicturesPhaseArgs): Promise<v
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
         await savePictureImage(image, new Blob([copy], { type: 'image/jpeg' }));
+        fetched.add(image);
+        if (args.manual) await setPeerNotFoundImage(from, image, false);
         changed = true;
       } catch (e) {
         if (args.isAuthErr(errStr(e))) throw e;
-        console.warn('sync: picture download failed', image, errStr(e));
+        if (isNotFound(e)) await setPeerNotFoundImage(from, image, true);
+        else console.warn('sync: picture download failed', image, errStr(e));
       }
     }
   }
 
+  if (await stickSupersededPeers(args.now).catch(() => false)) changed = true;
   if (changed) notifyPictureCopiesChanged();
 }
 

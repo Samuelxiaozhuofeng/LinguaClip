@@ -11,6 +11,7 @@ import {
   wordCardId,
   type ReviewCard,
 } from './review';
+import { clipCoversSpan } from './clipSpan';
 import { parseSRT, serializeSRT } from './srtParser';
 import { mergeCard } from './syncCardMerge';
 import { bumpTs } from './syncClock';
@@ -216,8 +217,14 @@ export async function remapVideoCards(
       const finalCards = new Map<string, ReviewCard>();
       const finalMeta = new Map<string, CardSyncMeta>();
 
-      const stripClipIfNeeded = (card: ReviewCard): ReviewCard => {
-        if (!dropClip || !card.clip) return card;
+      const stripClipIfNeeded = (
+        card: ReviewCard,
+        refSpan: { start: number; end: number },
+        toStart: number,
+        toEnd: number,
+      ): ReviewCard => {
+        if (!card.clip) return card;
+        if (!dropClip && clipCoversSpan(card.clip, refSpan, toStart, toEnd)) return card;
         const { clip: _dropped, ...rest } = card;
         return rest;
       };
@@ -235,7 +242,7 @@ export async function remapVideoCards(
           end: pair.toEnd,
           ...(pair.toText ? { text: pair.toText } : {}),
           ...(patch?.videoPath !== undefined ? { videoPath: patch.videoPath } : {}),
-        });
+        }, old, pair.toStart, pair.toEnd);
 
         const rawMeta = liveMeta.cardMeta[old.id];
         const baseMeta: CardSyncMeta = rawMeta ? { ...rawMeta } : { bornAt: old.createdAt || now };
@@ -253,13 +260,13 @@ export async function remapVideoCards(
         const prevTarget = finalCards.get(newId);
         if (prevTarget) {
           const merged = mergeCard(nextCard, baseMeta, devId, prevTarget, finalMeta.get(newId), devId);
-          finalCards.set(newId, stripClipIfNeeded({
+          finalCards.set(newId, {
             ...merged.card,
             id: newId,
             start: pair.toStart,
             end: pair.toEnd,
             ...(pair.toText ? { text: pair.toText } : {}),
-          }));
+          });
           finalMeta.set(
             newId,
             pair.toText && pair.toText !== merged.card.text
@@ -269,13 +276,17 @@ export async function remapVideoCards(
         } else if (!sourceIdSet.has(newId) && cardMap.has(newId)) {
           const existing = cardMap.get(newId)!;
           const merged = mergeCard(nextCard, baseMeta, devId, existing, liveMeta.cardMeta[newId], devId);
-          finalCards.set(newId, stripClipIfNeeded({
+          const mergedCard: ReviewCard = {
             ...merged.card,
             id: newId,
             start: pair.toStart,
             end: pair.toEnd,
             ...(pair.toText ? { text: pair.toText } : {}),
-          }));
+          };
+          finalCards.set(
+            newId,
+            nextCard.clip ? mergedCard : stripClipIfNeeded(mergedCard, existing, pair.toStart, pair.toEnd),
+          );
           finalMeta.set(
             newId,
             pair.toText && pair.toText !== merged.card.text

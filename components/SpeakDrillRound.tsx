@@ -158,7 +158,7 @@ export function useSpeakDrillKeys(opts: {
   onCardExit: () => void;
   onOpenStarter: () => void;
   onLaunch: (items: DrillItem[], from: DrillLaunchFrom) => void;
-  onHomeWordsEnter?: () => boolean;
+  onHomeWordsEnter?: (panelMounted?: boolean) => boolean;
   onEpisodeEnter?: () => boolean;
   onSummaryAgain: () => void;
 }) {
@@ -215,14 +215,14 @@ export function useSpeakDrillKeys(opts: {
         const enterStartBtn = wordsEnterStart || epEnterStart;
         if (inside && (isEditable(e.target) || (e.target instanceof HTMLButtonElement && !enterStartBtn))) return;
         if (cur.view === 'home' && !cur.homeLoading && cur.plan) {
+          if (wordsEnterStart) {
+            cur.onHomeWordsEnter?.(true);
+            consume(e);
+            return;
+          }
           if (cur.plan.emptyLibrary && HomeStarterComp) {
             consume(e);
             cur.onOpenStarter();
-            return;
-          }
-          if (wordsEnterStart) {
-            cur.onHomeWordsEnter?.();
-            consume(e);
             return;
           }
           if (cur.plan.items.length > 0) {

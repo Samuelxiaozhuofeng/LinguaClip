@@ -15,7 +15,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -101,7 +100,6 @@ class MediaProcessingService : Service() {
   private val stateLock = Any()
   private val activeJobs = ConcurrentHashMap<String, JobState>()
   private val cancelledFlags = ConcurrentHashMap<String, AtomicBoolean>()
-  private val jobTmpFiles = ConcurrentHashMap<String, MutableSet<String>>()
   private var wakeLock: PowerManager.WakeLock? = null
   private var inForeground = false
   @Volatile
@@ -161,7 +159,6 @@ class MediaProcessingService : Service() {
     for (id in ids) {
       arr.put(id)
       cancelledFlags.computeIfAbsent(id) { AtomicBoolean(false) }.set(true)
-      cleanupJobTemps(id)
     }
     synchronized(stateLock) {
       activeJobs.clear()
@@ -180,7 +177,6 @@ class MediaProcessingService : Service() {
     val ids = activeJobs.keys.toList()
     for (id in ids) {
       cancelledFlags.computeIfAbsent(id) { AtomicBoolean(false) }.set(true)
-      cleanupJobTemps(id)
     }
     synchronized(stateLock) {
       activeJobs.clear()
@@ -254,7 +250,6 @@ class MediaProcessingService : Service() {
       val stale = activeJobs.keys.filter { it !in keepIds }
       for (id in stale) {
         cancelledFlags.computeIfAbsent(id) { AtomicBoolean(false) }.set(true)
-        cleanupJobTemps(id)
         activeJobs.remove(id)
         removed++
       }
@@ -269,7 +264,6 @@ class MediaProcessingService : Service() {
     synchronized(stateLock) {
       activeJobs.remove(jobId)
       cancelledFlags.remove(jobId)
-      jobTmpFiles.remove(jobId)
       refreshOrStopLocked()
     }
     return JSONObject().put("ok", true).put("jobId", jobId)
@@ -277,7 +271,6 @@ class MediaProcessingService : Service() {
 
   fun cancelJob(jobId: String, emitEvent: Boolean = true): JSONObject {
     cancelledFlags.computeIfAbsent(jobId) { AtomicBoolean(false) }.set(true)
-    cleanupJobTemps(jobId)
     synchronized(stateLock) {
       activeJobs.remove(jobId)
       refreshOrStopLocked()
@@ -290,28 +283,21 @@ class MediaProcessingService : Service() {
 
   fun isCancelled(jobId: String): Boolean = cancelledFlags[jobId]?.get() == true
 
+  // Temp files belong to the task that creates them: each writer (MediaBridge / AudioEncodeUtil /
+  // MediaExtractorHelper / MediaWavDecoder) deletes its own temp when it fails or sees the cancel,
+  // and commits with MediaFileCommit. Cancel / timeout / reconcile only raise the flag: an import
+  // `<id>` and a repick `repick-<id>` share one target, so deleting by name from here could unlink
+  // the temp another job is writing (and then lose the old file).
   fun runOnWorker(
     jobId: String,
-    tempCandidates: List<String>,
     task: (isCancelled: () -> Boolean) -> JSONObject,
   ): JSONObject {
     if (!activeJobs.containsKey(jobId) || isCancelled(jobId)) throw IllegalStateException("cancelled")
-    val set = jobTmpFiles.computeIfAbsent(jobId) { ConcurrentHashMap.newKeySet() }
-    set.addAll(tempCandidates)
     val future = try {
       worker.submit<JSONObject> {
         val check: () -> Boolean = { isCancelled(jobId) }
         if (check()) throw IllegalStateException("cancelled")
-        try {
-          task(check)
-        } catch (e: Throwable) {
-          if (check() || e.message == "cancelled") {
-            cleanupFiles(tempCandidates)
-          }
-          throw e
-        } finally {
-          jobTmpFiles[jobId]?.removeAll(tempCandidates.toSet())
-        }
+        task(check)
       }
     } catch (e: java.util.concurrent.RejectedExecutionException) {
       throw IllegalStateException("interrupted", e)
@@ -324,23 +310,6 @@ class MediaProcessingService : Service() {
       // Do NOT cancel the background worker if the Activity/LinguaBridge thread was interrupted.
       Thread.currentThread().interrupt()
       throw IllegalStateException("interrupted")
-    }
-  }
-
-  private fun cleanupJobTemps(jobId: String) {
-    val paths = jobTmpFiles.remove(jobId) ?: return
-    cleanupFiles(paths)
-  }
-
-  private fun cleanupFiles(paths: Collection<String>) {
-    val ownRoot = runCatching { filesDir.canonicalFile.path }.getOrNull() ?: return
-    for (p in paths) {
-      runCatching {
-        val f = File(p).canonicalFile
-        if (f.path.startsWith(ownRoot + File.separator) && f.isFile) {
-          f.delete()
-        }
-      }
     }
   }
 
@@ -385,7 +354,6 @@ class MediaProcessingService : Service() {
       ids.forEach {
         arr.put(it)
         cancelledFlags.computeIfAbsent(it) { AtomicBoolean(false) }.set(true)
-        cleanupJobTemps(it)
       }
       activeJobs.clear()
       releaseWakeLockLocked()

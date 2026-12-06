@@ -21,7 +21,7 @@ export const TabBar: React.FC<{
   const t = useT();
   return (
     <nav
-      aria-label="Primary"
+      aria-label={t('m.navPrimary')}
       className="fixed bottom-0 inset-x-0 z-20 bg-page/95 backdrop-blur border-t border-line pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
     >
       <div className="grid grid-cols-4">

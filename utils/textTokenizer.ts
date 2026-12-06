@@ -284,6 +284,8 @@ export const targetWords = (words: string[], word: string): number[] => {
   }
   const i = words.findIndex(w => norm(w) === norm(word));
   if (i >= 0 || !word.trim()) return i >= 0 ? [i] : [];
+  const elided = words.findIndex(w => /^l['’](.+)$/i.test(norm(w)) && norm(w).replace(/^l['’]/i, '') === norm(word));
+  if (elided >= 0) return [elided];
   if (!hasKana(word + words.join(''))) return [];
   const at = words.join('').indexOf(word);
   if (at < 0) {

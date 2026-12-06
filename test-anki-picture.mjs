@@ -134,7 +134,7 @@ const desktopStub = (ankiGlobal, cutImpl) => `
   export const pickDictZip = async () => null;
   export const backupKeptClips = async () => [];
   export const sweepClips = async () => 0;
-  export const readCacheText = async () => null;
+  export const readCacheText = async () => null; export const pictureB64 = async () => { throw new Error('picture:missing'); };
 `;
 
 // =========================================================================

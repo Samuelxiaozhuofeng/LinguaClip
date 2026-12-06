@@ -1,6 +1,8 @@
 // Android native home/app helpers (swapped for mobile/platform/homePlatform.ts in vite.android.config.ts).
 import { invoke } from '@tauri-apps/api/core';
-import { callAndroid, type ExtractedAudio, type ProbeTracksResult } from './androidBridge';
+import { open } from '@tauri-apps/plugin-dialog';
+import { readFile } from '@tauri-apps/plugin-fs';
+import { callAndroid, isAndroidNative, type ExtractedAudio, type ProbeTracksResult } from './androidBridge';
 import {
   pickAndroidMediaFile,
   pickAndroidSrtFile,
@@ -72,3 +74,34 @@ export async function clearAndroidJobTmp(id: string): Promise<void> {
 }
 
 export const sweepAndroidMediaOrphans = sweepAndroidOrphans;
+
+export async function pickAndroidImage(): Promise<{ blob: Blob; name: string } | null> {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: 'Image', extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'bmp'] }],
+  });
+  if (typeof selected !== 'string') return null;
+  let localPath = selected;
+  let copiedTmp = false;
+  if (selected.startsWith('content://') && isAndroidNative()) {
+    const { tmpDir } = await invoke<{ tmpDir: string }>('android_paths');
+    const copied = await callAndroid<{ path: string }>('media.copyUriToPath', {
+      uri: selected,
+      destPath: `${tmpDir}/picked-img-${Date.now()}.tmp`,
+    });
+    localPath = copied.path;
+    copiedTmp = true;
+  }
+  try {
+    const raw = await readFile(localPath);
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    // content:// URIs end in opaque ids (e.g. image%3A1234), not a file name — leave the name blank so it defaults to today's date.
+    const label = selected.startsWith('content://') ? '' : selected.split(/[/\\]/).pop()?.replace(/\.[a-z0-9]+$/i, '') ?? '';
+    return { blob: new Blob([copy]), name: label };
+  } finally {
+    if (copiedTmp && isAndroidNative()) {
+      await callAndroid('media.removeFile', { path: localPath }).catch(() => {});
+    }
+  }
+}

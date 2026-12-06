@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { DictLang } from '../utils/dictionary';
 import { addWord, getAllCards, getCard, keepOrphans, markAnkiSent } from '../utils/review';
 import { wordCardId } from '../utils/reviewSchedule';
+import { stripPictureArticle } from '../utils/picture/article';
 import { addPictureCard, cardForSlot, PICTURE_EXAMPLE_SLOT } from '../utils/picture/cards';
 import { isPictureId, langFromPictureId } from '../utils/picture/ids';
 
@@ -21,20 +22,20 @@ export type LineAt = { videoId: string; start: number; slotWord?: string };
 
 const normLookupWord = (w: string) => w.normalize('NFC').trim().toLowerCase();
 
-export function isSameLookupWord(a?: string | null, b?: string | null): boolean {
-  return !!a && !!b && normLookupWord(a) === normLookupWord(b);
+export function isSameLookupWord(a?: string | null, b?: string | null, lang?: DictLang | null): boolean {
+  if (!a || !b) return false;
+  const ca = lang ? stripPictureArticle(a, lang) : a;
+  const cb = lang ? stripPictureArticle(b, lang) : b;
+  return normLookupWord(ca) === normLookupWord(cb);
 }
 
 export function usesPictureSlotDedup(at: LineAt | null, word: string | null): boolean {
-  return !!at
-    && isPictureId(at.videoId)
-    && Number.isInteger(at.start)
-    && at.start >= 0
-    && (!at.slotWord || isSameLookupWord(word, at.slotWord));
+  if (!at || !isPictureId(at.videoId) || !Number.isInteger(at.start) || at.start < 0) return false;
+  return !at.slotWord || isSameLookupWord(word, at.slotWord, langFromPictureId(at.videoId));
 }
 
 function wordMarkStart(at: LineAt, word: string): number {
-  if (isPictureId(at.videoId) && (at.start < 0 || (!!at.slotWord && !isSameLookupWord(word, at.slotWord)))) {
+  if (isPictureId(at.videoId) && (at.start < 0 || (!!at.slotWord && !isSameLookupWord(word, at.slotWord, langFromPictureId(at.videoId))))) {
     return PICTURE_EXAMPLE_SLOT;
   }
   return at.start;
@@ -60,6 +61,7 @@ export async function keepPictureLookupWord(opts: {
   videoName: string;
   slot: number;
   word: string;
+  article?: string;
   definition: string;
   fallbackMeaning?: string;
   fallbackPhonetic?: string;
@@ -69,7 +71,8 @@ export async function keepPictureLookupWord(opts: {
   lang?: DictLang | null;
   slotWord?: string;
 }): Promise<'saved' | 'already_exists'> {
-  if (opts.slot < 0 || (opts.slotWord && !isSameLookupWord(opts.word, opts.slotWord))) {
+  const picLang = opts.lang ?? langFromPictureId(opts.videoId);
+  if (opts.slot < 0 || (opts.slotWord && !isSameLookupWord(opts.word, opts.slotWord, picLang))) {
     const pos = PICTURE_EXAMPLE_SLOT;
     const id = wordCardId(opts.videoId, pos, opts.word);
     await addWord(
@@ -93,13 +96,14 @@ export async function keepPictureLookupWord(opts: {
     keepOrphans([existing.id]);
     return 'already_exists';
   }
-  const lang = opts.lang ?? langFromPictureId(opts.videoId) ?? 'en';
+  const lang = picLang ?? 'en';
   const chosenDef = opts.definition.trim();
   await addPictureCard(
     { id: opts.videoId, name: opts.videoName, lang },
     {
       slot: opts.slot,
       word: opts.word,
+      ...(opts.article ? { article: opts.article } : {}),
       meaning: chosenDef || (opts.fallbackMeaning ?? ''),
       ...(!chosenDef && opts.fallbackPhonetic ? { phonetic: opts.fallbackPhonetic } : {}),
       box: [0, 0, 0, 0],

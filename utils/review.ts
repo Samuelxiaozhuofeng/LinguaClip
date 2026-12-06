@@ -13,10 +13,11 @@ import { Rating, type Grade } from 'ts-fsrs';
 import { getVideoFromDB } from './fileSystemAccess';
 import { cardHasAudio } from './mediaKind';
 import * as SM from './syncMeta';
+import { bumpTs } from './syncClock';
 import { purgeSpeakDrillVideo } from './speakDrill/store';
-import type { RevGrade } from './syncTypes';
+import type { CardSyncMeta, RevGrade } from './syncTypes';
 import {
-  gradeOf, hasAudio, lineCardId, newCard, revertAddedLine, schedule, STUCK, unmastered, withReason, wordCardId,
+  gradeOf, localReviewAt, hasAudio, lineCardId, newCard, revertAddedLine, schedule, STUCK, unmastered, withReason, wordCardId,
   type AddLineResult, type Clip, type Outcome, type Reason, type ReviewCard,
 } from './reviewSchedule';
 import { createMigrateSavedLines, findOrphanCards, forget } from './reviewLegacy';
@@ -193,9 +194,9 @@ export const undoAddLine = async (res: AddLineResult, reason: Reason): Promise<U
 };
 
 // Kept again without an AI note (none asked this time): the earlier note stays.
-export const addWord = async (ref: LineRef, word: string, definition: string, example: string, ai = '') => {
+export const addWord = async (ref: LineRef, word: string, definition: string, example: string, ai = '', idWord?: string) => {
   if (!ref.videoId || !word) return;
-  const id = wordCardId(ref.videoId, ref.start, word), full = await withPath(ref);
+  const id = wordCardId(ref.videoId, ref.start, idWord || word), full = await withPath(ref);
   const written = await update(id, old => old ? { ...old, definition, example, ...(ai ? { ai } : {}) } : newCard({ id, deck: 'word', ...full, word, definition, example, ...(ai ? { ai } : {}) }, 'lookup'),
     false, (cards, tomb, old, card) => { if (card) SM.metaOnAddWord(cards, tomb, id, old, card); });
   if (written) runVocabHook(() => vocabHooks?.onWordCard?.(written));
@@ -234,18 +235,58 @@ export const lineCardsFor = async (videoId: string, lines: { startTime: number }
   return all.filter(c => c.deck === 'line' && c.videoId === videoId && starts.has(c.start.toFixed(2)) && cardHasAudio(c, rec));
 };
 
+const nextMasteredTs = (old: ReviewCard, meta: CardSyncMeta | undefined, now: number): number => {
+  let known = Math.max(old.mastered ?? 0, meta?.unmasteredAt ?? 0);
+  if (Array.isArray(meta?.logs)) {
+    for (const entry of meta.logs) {
+      if (Array.isArray(entry) && (entry[1] === 1 || entry[1] === 2) && Number.isFinite(entry[2]) && entry[2] > known) {
+        known = entry[2];
+      }
+    }
+  }
+  return bumpTs(known, now);
+};
+
 // Again / Hard: the line is a struggle again, so "got it" comes off.
 export const recordOutcome = async (card: ReviewCard, o: Outcome | Grade, now = Date.now()) => {
   const g = typeof o === 'number' ? o : gradeOf(o);
-  const written = await update(card.id, old => old ? { ...(g === Rating.Again || g === Rating.Hard ? unmastered(old) : old), videoPath: card.videoPath ?? old.videoPath, fsrs: schedule(old, g, now).fsrs } : undefined,
-    false, (cards, _t, old) => { if (old) SM.metaOnRecordOutcome(cards, card.id, old, g as RevGrade, now); });
-  if (written) runVocabHook(() => vocabHooks?.onOutcome?.(written, o, g, now));
+  let effectiveAt = now;
+  const written = await update(card.id, old => {
+    if (!old) return undefined;
+    effectiveAt = localReviewAt(old.fsrs, now);
+    return { ...(g === Rating.Again || g === Rating.Hard ? unmastered(old) : old), videoPath: card.videoPath ?? old.videoPath, fsrs: schedule(old, g, effectiveAt).fsrs };
+  }, false, (cards, _t, old) => { if (old) SM.metaOnRecordOutcome(cards, card.id, old, g as RevGrade, localReviewAt(old.fsrs, now)); });
+  if (written) runVocabHook(() => vocabHooks?.onOutcome?.(written, o, g, effectiveAt));
 };
 
 // "Got it" on / off (off = undo, or "back to review" in the library); the schedule is untouched.
 export const setMastered = async (id: string, on: boolean) => {
-  const written = await update(id, old => old ? (on ? { ...old, mastered: Date.now() } : unmastered(old)) : undefined, false, (cards, _t, old) => { if (old && !on) SM.metaOnUnmastered(cards, id, old); });
-  if (on && written) runVocabHook(() => vocabHooks?.onMastered?.(written));
+  if (!on) {
+    await update(id, old => old ? unmastered(old) : undefined, false, (cards, _t, old) => { if (old) SM.metaOnUnmastered(cards, id, old); });
+    return;
+  }
+  await migrateSavedLines().catch(console.error);
+  const t = (await db()).transaction([STORE, META], 'readwrite');
+  const s = t.objectStore(STORE), m = t.objectStore(META);
+  let written: ReviewCard | undefined;
+  const rCard = s.get(id), rMeta = m.get(SM.META_SYNC_CARDS);
+  let cardDone = false, metaDone = false;
+  const commit = () => {
+    if (!cardDone || !metaDone) return;
+    const old = (rCard.result as ReviewCard | undefined) ?? null;
+    if (!old) return;
+    const metaMap = (rMeta.result as { map?: Record<string, CardSyncMeta> } | undefined)?.map;
+    written = { ...old, mastered: nextMasteredTs(old, metaMap?.[id], Date.now()) };
+    s.put(written);
+  };
+  rCard.onsuccess = () => { cardDone = true; commit(); };
+  rMeta.onsuccess = () => { metaDone = true; commit(); };
+  await finished(t);
+  if (written) {
+    changed();
+    SM.notifySyncDirty();
+    runVocabHook(() => vocabHooks?.onMastered?.(written!));
+  }
 };
 
 // Sent to Anki from the library: only this card, everything else kept; a card deleted meanwhile stays deleted.

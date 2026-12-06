@@ -1,34 +1,40 @@
 // 看图学词全屏练习页外壳（探索 / 听音点图 / 看图打词 / 改框 / 查词弹窗 / 发音），遵循 docs/picture.md §1。
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import type { PictureBox, PictureItem, VideoRecord } from '../types';
+import type { PictureItem, VideoRecord } from '../types';
 import { useLookup } from '../hooks/useLookup';
+import { usePictureBoxEdit } from '../hooks/usePictureBoxEdit';
 import { usePictureDismiss } from '../hooks/usePictureDismiss';
 import { usePictureSession } from '../hooks/usePictureSession';
-import { keepPictureLookupWord } from '../hooks/useWordMarks';
+import { isSameLookupWord, keepPictureLookupWord } from '../hooks/useWordMarks';
 import { langName } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
 import { pickPicturePath, pictureFile, pictureImportPath, videoSrcFromPath } from '../utils/desktop';
 import { useLang, useT } from '../utils/i18n';
 import { addPictureCard, cardForSlot, countPictureReviewSlots } from '../utils/picture/cards';
+import { usesArticle } from '../utils/picture/article';
 import { isVisionReady } from '../utils/picture/config';
 import { formatPictureError } from '../utils/picture/errors';
 import {
   clearDetectNotice,
   getDetectNotice,
   getPictureJobsVersion,
+  cancelDetectJob,
   isDetectingPicture,
   isFillingSlot,
+  isQueuedDetect,
   runDetectJob,
   runFillBlankMeaningsJob,
   runFillSingleBoxJob,
   subscribePictureJobs,
 } from '../utils/picture/jobs';
-import { editPicture, getPictureRecord } from '../utils/picture/store';
+import { backfillPackItems } from '../utils/picture/packs';
+import { editPicture, getPictureRecord, markPictureSlotDone } from '../utils/picture/store';
 import { IS_WINDOWS } from '../utils/platform';
 import { getAllCards, subscribeCards, type ReviewCard } from '../utils/review';
 import { usePracticeClock } from '../utils/today';
 import DefinitionPanel from './DefinitionPanel';
+import PictureBackToVideo from './PictureBackToVideo';
 import PictureCard from './PictureCard';
 import PictureStage, { type PicturePracticeMode } from './PictureStage';
 import UndoToast from './UndoToast';
@@ -37,13 +43,14 @@ import { Btn, Seg, useToast } from './ui';
 interface PicturePageProps {
   record: VideoRecord;
   onExit: () => void;
+  onJumpToVideo?: (record: VideoRecord, sec: number) => void;
   onOpenPictureSettings?: () => void;
 }
 
-const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit, onOpenPictureSettings }) => {
+const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit, onJumpToVideo, onOpenPictureSettings }) => {
   const t = useT();
   const uiLang = useLang();
-  usePracticeClock();
+  usePracticeClock('review', initialRecord.lang ?? initialRecord.id.match(/^img-([a-z]{2,})-/)?.[1] ?? 'en');
 
   const [record, setRecord] = useState<VideoRecord>(initialRecord);
   const [cards, setCards] = useState<ReviewCard[]>([]);
@@ -54,7 +61,6 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
   const [editing, setEditing] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
-  const [deletedUndo, setDeletedUndo] = useState<{ item: PictureItem; nonce: number } | null>(null);
   const [lookupSlot, setLookupSlot] = useState<number>(0);
   const [lookupCtx, setLookupCtx] = useState<string>('');
 
@@ -81,7 +87,25 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     for (const item of list) await addCard(item);
   }, [addCard]);
 
+  const handleSlotCorrect = useCallback((slot: number) => {
+    void markPictureSlotDone(record.id, slot).then(updated => {
+      if (!updated) return;
+      setRecord(prev => {
+        if (prev.id !== updated.id) return updated;
+        const prevRev = prev.picture?.rev ?? -1;
+        const nextRev = updated.picture?.rev ?? -1;
+        if (nextRev >= prevRev) return updated;
+        if (!prev.picture) return prev;
+        const doneSlots = [...new Set([...(prev.picture.doneSlots ?? []), ...(updated.picture?.doneSlots ?? [])])]
+          .sort((a, b) => a - b);
+        return { ...prev, picture: { ...prev.picture, doneSlots } };
+      });
+    }).catch(() => {});
+  }, [record.id]);
+
   const dismissRef = useRef<(item: PictureItem) => void>(() => {});
+  const editDeleteRef = useRef<(slot: number) => void>(() => {});
+  const editUndoRef = useRef<() => boolean>(() => false);
   const session = usePictureSession({
     recordId: record.id,
     lang,
@@ -94,8 +118,12 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     setEditing,
     setDrawing,
     closeDef,
+    onExit,
     onAddReview: handleAddReview,
     onDismiss: (item) => dismissRef.current(item),
+    onCorrect: handleSlotCorrect,
+    onEditDelete: (slot) => editDeleteRef.current(slot),
+    onEditUndo: () => editUndoRef.current(),
     onQuizEmpty: () => sayToast(t('picture.quizNeedWords')),
   });
 
@@ -149,15 +177,42 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     return () => { live = false; };
   }, [imageName]);
 
+  // Non-Chinese UI on built-in non-English packs: backfill blank meanings locally from bundled English lemmas first.
+  const enBackfillStarted = useRef('');
+  const [enBackfillReadyFor, setEnBackfillReadyFor] = useState('');
+  const needsLocalEnBackfill = !!pic?.pack && (
+    (uiLang !== 'zh' && lang !== 'en' && activeItems.some(it => !it.meaning.trim()))
+    || (usesArticle(lang) && activeItems.some(it => it.article === undefined))
+  );
+  useEffect(() => {
+    if (!needsLocalEnBackfill || enBackfillStarted.current === record.id) return;
+    enBackfillStarted.current = record.id;
+    let live = true;
+    void backfillPackItems(record, uiLang).then(updated => {
+      if (!live) return;
+      if (updated) {
+        setRecord(prev => {
+          if (prev.id !== updated.id) return updated;
+          const prevRev = prev.picture?.rev ?? -1;
+          const nextRev = updated.picture?.rev ?? -1;
+          return nextRev >= prevRev ? updated : prev;
+        });
+      }
+      setEnBackfillReadyFor(record.id);
+    }).catch(() => { if (live) setEnBackfillReadyFor(record.id); });
+    return () => { live = false; };
+  }, [needsLocalEnBackfill, record, uiLang]);
+
   // English UI on built-in packs: silently fill blank English meanings in background if AI is configured.
   const autoFillStarted = useRef('');
   useEffect(() => {
     if (uiLang !== 'en' || !pic?.pack || !isVisionReady()) return;
+    if (needsLocalEnBackfill && enBackfillReadyFor !== record.id) return;
     if (autoFillStarted.current === record.id) return;
-    if (!activeItems.some(it => !it.meaning.trim())) return;
+    if (!activeItems.some(it => !it.meaning.trim() || (lang !== 'en' && !!it.sentence?.trim() && !it.sentenceMeaning?.trim()))) return;
     autoFillStarted.current = record.id;
     void runFillBlankMeaningsJob(record.id, { uiLang: 'en' });
-  }, [uiLang, pic?.pack, record.id, activeItems]);
+  }, [uiLang, pic?.pack, record.id, lang, activeItems, needsLocalEnBackfill, enBackfillReadyFor]);
 
   const hasCard = useCallback((slot: number) => !!cardForSlot(cards, record.id, slot), [cards, record.id]);
   const reviewCount = useMemo(() => countPictureReviewSlots(cards, record.id), [cards, record.id]);
@@ -184,43 +239,11 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
   });
   dismissRef.current = dismiss.dismissOne;
 
-  const handleMoveBox = useCallback((slot: number, box: PictureBox) => {
-    void applyEdit(cur => ({ ...cur, items: cur.items.map(it => (it.slot === slot ? { ...it, box } : it)) }));
-  }, [applyEdit]);
-
-  const handleDeleteBox = useCallback((slot: number) => {
-    const target = activeItems.find(it => it.slot === slot);
-    if (!target) return;
-    if (selectedSlot === slot) setSelectedSlot(null);
-    setDeletedUndo({ item: target, nonce: Date.now() });
-    void applyEdit(cur => ({ ...cur, items: cur.items.filter(it => it.slot !== slot) }));
-  }, [activeItems, selectedSlot, applyEdit]);
-
-  const handleUndoDelete = useCallback(() => {
-    if (!deletedUndo) return;
-    const restored = deletedUndo.item;
-    setDeletedUndo(null);
-    setSelectedSlot(restored.slot);
-    void applyEdit(cur => (cur.items.some(it => it.slot === restored.slot) ? cur : { ...cur, items: [...cur.items, restored] }));
-  }, [deletedUndo, applyEdit]);
-
-  const handleAddBox = useCallback((box: PictureBox) => {
-    setDrawing(false);
-    let createdSlot: number | null = null;
-    void applyEdit(cur => {
-      const slot = Math.max(cur.nextSlot, ...cur.items.map(it => it.slot + 1), 0);
-      createdSlot = slot;
-      return { ...cur, items: [...cur.items, { slot, word: '', meaning: '', box }], nextSlot: slot + 1 };
-    }).then(() => { if (createdSlot !== null) setSelectedSlot(createdSlot); });
-  }, [applyEdit]);
-
-  const handleEditItem = useCallback((slot: number, patch: Partial<PictureItem>) => {
-    void applyEdit(cur => ({ ...cur, items: cur.items.map(it => (it.slot === slot ? { ...it, ...patch } : it)) }));
-  }, [applyEdit]);
-
-  const handleRemoveGone = useCallback((slot: number) => {
-    void applyEdit(cur => ({ ...cur, items: cur.items.filter(it => it.slot !== slot) }));
-  }, [applyEdit]);
+  const {
+    deletedUndoStack, clearDeletedUndo, handleMoveBox, handleDeleteBox, handleUndoDelete, handleAddBox, handleEditItem, handleRemoveGone,
+  } = usePictureBoxEdit({ lang, applyEdit, selectedSlot, setSelectedSlot, setDrawing });
+  editDeleteRef.current = handleDeleteBox;
+  editUndoRef.current = handleUndoDelete;
 
   const handleFillBoxAi = useCallback(async (slot: number) => {
     const res = await runFillSingleBoxJob(record.id, slot, { uiLang });
@@ -234,9 +257,9 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
       const imported = await pictureImportPath(picked);
       await applyEdit(cur => ({ ...cur, image: imported.name }));
     } catch (err) {
-      sayToast(err instanceof Error ? err.message : String(err));
+      sayToast(formatPictureError(err instanceof Error ? err.message : String(err), t));
     }
-  }, [applyEdit, sayToast]);
+  }, [applyEdit, sayToast, t]);
 
   const handleRetryDetect = useCallback(() => {
     if (!isVisionReady()) {
@@ -253,25 +276,33 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
     void lookup(item.word, item.sentence?.trim() || item.word);
   }, [lookup]);
 
+  const lookupItem = useMemo(() => activeItems.find(it => it.slot === lookupSlot) ?? null, [activeItems, lookupSlot]);
+
   const handleKeepFromLookup = useCallback(async (word: string, definition: string, example: string, ai: string) => {
-    const item = activeItems.find(it => it.slot === lookupSlot);
-    if (!item) return;
+    if (!lookupItem) return;
+    const sameAsSlot = isSameLookupWord(word, lookupItem.word, lang);
     return keepPictureLookupWord({
       videoId: record.id,
       videoName: record.displayName,
-      slot: item.slot,
-      word: item.word || word,
+      slot: lookupItem.slot,
+      slotWord: lookupItem.word,
+      word: sameAsSlot ? (lookupItem.word || word) : word,
+      article: sameAsSlot ? lookupItem.article : undefined,
       definition,
-      fallbackMeaning: item.meaning,
-      fallbackPhonetic: item.phonetic,
-      example: example.trim() || item.sentenceMeaning || '',
-      sentence: item.sentence?.trim() || item.word || word,
+      fallbackMeaning: sameAsSlot ? lookupItem.meaning : '',
+      fallbackPhonetic: sameAsSlot ? lookupItem.phonetic : undefined,
+      example: example.trim() || (sameAsSlot ? lookupItem.sentenceMeaning : '') || '',
+      sentence: (sameAsSlot ? lookupItem.sentence?.trim() : '') || word,
       ai,
       lang,
     });
-  }, [activeItems, lookupSlot, record.id, record.displayName, lang]);
+  }, [lookupItem, record.id, record.displayName, lang]);
 
-  const detecting = isDetectingPicture(record.id);
+  const queued = isQueuedDetect(record.id);
+  const running = !queued && isDetectingPicture(record.id);
+  const detecting = running || queued;
+  // Hand-drawn boxes would be overwritten when the queued detect finally runs: take this picture out of the queue.
+  const dequeueBeforeEdit = () => { if (queued) cancelDetectJob(record.id); };
   const canAiFill = isVisionReady();
   const fillingSlot = session.selectedItem ? isFillingSlot(record.id, session.selectedItem.slot) : false;
 
@@ -299,6 +330,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PictureBackToVideo source={pic?.source} onJump={onJumpToVideo} />
           <Seg<PicturePracticeMode>
             size="sm"
             value={session.mode}
@@ -315,6 +347,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
             flat={!editing}
             onClick={() => {
               const next = !editing;
+              if (next) dequeueBeforeEdit();
               setEditing(next);
               setDrawing(false);
               if (next) {
@@ -341,14 +374,16 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
             drawing={drawing}
             selectedSlot={selectedSlot}
             targetSlot={session.targetSlot}
+            tapFocusSlot={session.tapFocusSlot}
             answered={session.answered}
             wrongSlot={session.wrongSlot}
             detecting={detecting}
+            detectQueued={queued}
             detectError={pic?.detect?.error}
             onImageError={() => setImageMissing(true)}
             onRepickImage={() => void handleRepickImage()}
             onRetryDetect={handleRetryDetect}
-            onEnterEdit={() => { setEditing(true); session.setMode('explore'); }}
+            onEnterEdit={() => { dequeueBeforeEdit(); setEditing(true); session.setMode('explore'); }}
             onStageClick={session.handleStageClick}
             onSelectSlot={setSelectedSlot}
             onMoveBox={handleMoveBox}
@@ -370,6 +405,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
             firstTry={session.firstTry}
             inputVal={session.inputVal}
             inputWrongTick={session.inputWrongTick}
+            nearResult={session.nearResult}
             roundTotal={session.order.length}
             roundRight={session.roundRight}
             missedItems={session.missedItems}
@@ -400,15 +436,18 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
       </main>
 
       {!editing && dismiss.undoView}
-      {deletedUndo && (
-        <UndoToast
-          nonce={deletedUndo.nonce}
-          message={t('picture.editDeletedToast', { word: deletedUndo.item.word || `#${deletedUndo.item.slot}` })}
-          undoLabel={t('picture.editUndo')}
-          onUndo={handleUndoDelete}
-          onDismiss={() => setDeletedUndo(null)}
-        />
-      )}
+      {(() => {
+        const deletedTop = deletedUndoStack[deletedUndoStack.length - 1];
+        return deletedTop ? (
+          <UndoToast
+            nonce={deletedTop.nonce}
+            message={t('picture.editDeletedToast', { word: deletedTop.item.word || `#${deletedTop.item.slot}` })}
+            undoLabel={t('picture.editUndo')}
+            onUndo={() => { void handleUndoDelete(); }}
+            onDismiss={clearDeletedUndo}
+          />
+        ) : null;
+      })()}
 
       {def.word && (
         <DefinitionPanel
@@ -417,7 +456,7 @@ const PicturePage: React.FC<PicturePageProps> = ({ record: initialRecord, onExit
           onExplain={explain}
           onKeepWord={handleKeepFromLookup}
           say={{ videoId: record.id, text: lookupCtx, start: lookupSlot, end: lookupSlot, source: null }}
-          at={{ videoId: record.id, start: lookupSlot }}
+          at={{ videoId: record.id, start: lookupSlot, slotWord: lookupItem?.word }}
           phraseTip={false}
         />
       )}

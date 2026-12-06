@@ -1,9 +1,10 @@
 // 文章 / 网页入库、Edge TTS 升级有声课文（安全重映射卡片）与全局「添加文章」事件总线。
 import type { VideoRecord } from '../types';
 import { articleToSrt } from './articleSplit';
-import { fetchArticleHtml, ttsArticle, writeCacheText, type FetchArticleResult, type TtsArticleProgress, type TtsArticleResult } from './desktop';
+import * as Desktop from './desktop';
+import type { FetchArticleResult, TtsArticleProgress, TtsArticleResult } from './desktop';
 import { detectLang, type DictLang } from './dictionary';
-import { saveVideoToDB } from './fileSystemAccess';
+import { getVideoFromDB, saveVideoToDB } from './fileSystemAccess';
 import { remapVideoCards, type RemapPair } from './reviewRemap';
 import { VOICES } from './speech';
 import { parseSRT } from './srtParser';
@@ -47,11 +48,12 @@ export interface CreateArticleArgs {
 
 /** Create and persist a pure-text article VideoRecord (`mediaKind: 'article'`, no videoPath). */
 export async function createArticleRecord(args: CreateArticleArgs): Promise<VideoRecord> {
-  const { srt, lines } = articleToSrt(args.text);
-  if (lines.length === 0) throw new Error('article:empty');
+  const { srt } = articleToSrt(args.text);
+  const parsed = parseSRT(srt);
+  if (parsed.length === 0) throw new Error('article:empty');
 
   const now = Date.now();
-  const displayName = args.title.trim() || lines[0].slice(0, 48);
+  const displayName = args.title.trim() || parsed[0].text.slice(0, 48);
   const safeStem = sanitizeFileNameTitle(displayName);
   const record: VideoRecord = {
     id: crypto.randomUUID(),
@@ -61,7 +63,7 @@ export async function createArticleRecord(args: CreateArticleArgs): Promise<Vide
     subtitleText: srt,
     currentSubtitleIndex: 0,
     currentSectionIndex: 0,
-    totalSubtitles: lines.length,
+    totalSubtitles: parsed.length,
     completionRate: 0,
     dateAdded: now,
     lastPracticed: now,
@@ -87,7 +89,7 @@ export interface ClippedWebArticle extends ExtractedArticle {
 /** Normalize URL (upgrading `http://` -> `https://`), fetch via SSRF-safe native command, and extract main body. */
 export async function fetchAndExtractArticle(
   rawUrl: string,
-  fetcher: (url: string) => Promise<FetchArticleResult | string> = fetchArticleHtml,
+  fetcher: (url: string) => Promise<FetchArticleResult | string> = Desktop.fetchArticleHtml,
 ): Promise<ClippedWebArticle> {
   const norm = normalizeArticleUrl(rawUrl);
   if (norm.ok === false) throw new Error(`article:url_${norm.reason}`);
@@ -113,12 +115,19 @@ export interface UpgradeArticleDeps {
     onProgress?: (p: TtsArticleProgress) => void,
   ) => Promise<TtsArticleResult>;
   writeWords?: (id: string, text: string) => Promise<void>;
+  /** Resolves null only when the record is really gone; a failed read must reject. */
+  getRecord?: (id: string) => Promise<VideoRecord | null>;
+  trashFile?: (path: string) => Promise<void>;
+  deleteWords?: (id: string) => Promise<void>;
 }
 
 /**
  * Upgrade a pure-text (or missing-audio) article to an audio lesson via Edge TTS (`tts_article`).
  * Remaps all existing review cards safely across IDBs via `remapVideoCards`.
  * If Edge TTS fails (403 / offline / unsupported), the original text-only article stays intact.
+ * If the article record was deleted mid-flight, generated files are trashed — unless the card remap
+ * already moved cards onto the new mp3 (deleted with "keep cards" while it ran). Files are only
+ * trashed on a confirmed deletion: a failed read never counts as "deleted".
  */
 export async function upgradeArticleToAudio(
   record: VideoRecord,
@@ -130,13 +139,44 @@ export async function upgradeArticleToAudio(
   const lines = oldSubs.map(s => s.text);
   if (lines.length === 0) throw new Error('article:empty');
 
-  const synthesize = deps.synthesize ?? ttsArticle;
-  const writeWords = deps.writeWords ?? ((id: string, text: string) => writeCacheText(id, 'words', text));
+  const synthesize = deps.synthesize ?? Desktop.ttsArticle;
+  const writeWords = deps.writeWords ?? ((id: string, text: string) => Desktop.writeCacheText(id, 'words', text));
+  const getRecord = deps.getRecord ?? (getVideoFromDB as (id: string) => Promise<VideoRecord | null>);
+  const removeFile = deps.trashFile ?? Desktop.trashFile;
+  const removeWords = deps.deleteWords ?? (async (id: string) => removeFile(await Desktop.cacheFilePath(id, 'words')));
   const chosenVoice = voice || voiceForRecord(record);
 
+  let generatedAudioPath: string | undefined;
+  let wordsWritten = false;
+  const cleanupGenerated = async () => {
+    const tasks: Promise<unknown>[] = [];
+    if (generatedAudioPath) {
+      const p = generatedAudioPath;
+      generatedAudioPath = undefined;
+      tasks.push(removeFile(p).catch(() => {}));
+    }
+    if (wordsWritten) {
+      wordsWritten = false;
+      tasks.push(removeWords(record.id).catch(() => {}));
+      invalidateWordsCache(record.id);
+    }
+    if (tasks.length > 0) await Promise.allSettled(tasks);
+  };
+
   const res = await synthesize(record.id, lines, chosenVoice, '+0%', onProgress);
+  if (res?.audioPath) generatedAudioPath = res.audioPath;
+
+  // Check before remapping cards: deleted during synthesis -> clean up mp3, exit untouched (a failed read rejects as-is).
+  if (!(await getRecord(record.id))) {
+    await cleanupGenerated();
+    throw new Error('article:deleted');
+  }
+
   const newSubs = parseSRT(res.srt);
-  if (!res.audioPath || newSubs.length === 0) throw new Error('tts:empty_result');
+  if (!res.audioPath || newSubs.length === 0) {
+    await cleanupGenerated();
+    throw new Error('tts:empty_result');
+  }
 
   const pairs: RemapPair[] = oldSubs.slice(0, newSubs.length).map((oldSub, i) => ({
     fromStart: oldSub.startTime,
@@ -155,7 +195,7 @@ export async function upgradeArticleToAudio(
         .map(x => ({ w: x.word, from: Math.round(x.start * 1000), to: Math.round(x.end * 1000) }))
     : [];
 
-  await remapVideoCards({
+  const remap = await remapVideoCards({
     videoId: record.id,
     remapId: crypto.randomUUID(),
     newSubtitleText: res.srt,
@@ -169,13 +209,33 @@ export async function upgradeArticleToAudio(
     },
   });
 
+  // From here the record (and any migrated card) may already point at the mp3: only a confirmed
+  // deletion cleans up, and never once cards were moved onto it; a failed read just carries on.
+  const afterRemap = async (): Promise<VideoRecord | null> => {
+    let rec: VideoRecord | null;
+    try { rec = await getRecord(record.id); } catch (e) { console.error(e); return null; }
+    if (rec) return rec;
+    if (remap.remapped === 0) await cleanupGenerated();
+    throw new Error('article:deleted');
+  };
+
+  await afterRemap();
+
   if (mappedWords.length > 0) {
-    await writeWords(record.id, JSON.stringify(mappedWords)).catch(console.error);
-    invalidateWordsCache(record.id);
+    try {
+      await writeWords(record.id, JSON.stringify(mappedWords));
+      wordsWritten = true;
+      invalidateWordsCache(record.id);
+    } catch (e) {
+      console.error(e);
+    }
   }
 
+  // Final check before notifying (cleans mp3 + words.json on a confirmed deletion, see above).
+  const current = (await afterRemap()) ?? record;
+
   const updated: VideoRecord = {
-    ...record,
+    ...current,
     subtitleText: res.srt,
     totalSubtitles: newSubs.length,
     subsAt: newSubsAt,

@@ -1,7 +1,7 @@
 // 双栈 AI 流式对话与 SSE 解析器：经 desktop.ts 统一走桌面/安卓 Rust 通道或 PWA ReadableStream，首字前失败静默回退非流式。
 import { aiRouter, getAIConfig, providerOf, sendsTemperature } from './aiConfig';
-import { AiError, chat, chatCompletionsUrl, type ChatOptions, type ChatResult } from './aiClient';
-import { messageText } from './aiVisionFormat';
+import { AiError, chat, chatCompletionsUrl, type AiErrorKind, type ChatOptions, type ChatResult } from './aiClient';
+import { messageText, visionErrorMeta, visionUiLang } from './aiVisionFormat';
 import { estimateTokens, isOverDailyCap, recordUsage } from './aiUsage';
 import { abortAiChat, streamAiChat, type AiStreamEvent } from './desktop';
 
@@ -76,10 +76,11 @@ export function createSseParser(onEvent: (event: AiStreamEvent) => void): SsePar
     if (done) return;
     done = true;
     if (hadParseError || (sawUnknown && !emittedText)) {
+      const meta = visionErrorMeta(emittedText ? 'stream_interrupted' : 'bad_json', visionUiLang());
       onEvent({
         type: 'error',
         code: 'http_fallback',
-        message: emittedText ? '流式响应中断，已保留已接收内容' : 'AI 返回内容无法解析，请稍后重试',
+        message: meta.message,
       });
     } else {
       onEvent({ type: 'done' });
@@ -266,25 +267,23 @@ let reqSeq = 0;
 const nextRequestId = (): string =>
   `ai_${Date.now().toString(36)}_${++reqSeq}_${Math.random().toString(36).slice(2, 8)}`;
 
-function formatStreamHttpError(status: number | undefined, detail: string): string {
-  const clean = detail.trim();
-  if (status === undefined) return clean ? `AI 请求失败：${clean}` : 'AI 请求失败，请稍后重试';
-  let base: string;
-  if (status === 401 || status === 403) base = `AI 认证失败（HTTP ${status}），请检查 API Key 或权限`;
-  else if (status === 404) base = 'AI 接口或模型不存在（HTTP 404），请检查地址和模型名';
-  else if (status === 429) base = 'AI 请求过于频繁或额度不足（HTTP 429），请稍后重试';
-  else if (status >= 500) base = `AI 服务暂时不可用（HTTP ${status}），请稍后重试`;
-  else base = `AI 请求失败（HTTP ${status}）`;
-  return clean && clean !== `HTTP ${status}` ? `${base}：${clean}` : base;
-}
+const makeStreamError = (
+  kind: AiErrorKind,
+  lang: 'zh' | 'en',
+  extra?: { status?: number; detail?: string },
+): AiError => {
+  const meta = visionErrorMeta(kind, lang, extra);
+  return new AiError(meta.code, meta.message, meta.status, kind, meta.detail);
+};
 
 export async function streamChat(opts: StreamChatOptions): Promise<ChatResult> {
-  if (opts.signal?.aborted) throw new AiError('aborted', 'AI 请求已取消');
+  const lang = visionUiLang(opts.uiLang);
+  if (opts.signal?.aborted) throw makeStreamError('aborted', lang);
   const router = aiRouter(opts.feature);
-  if (!router) throw new AiError('no_config', '请先在设置中配置 AI 地址与密钥');
+  if (!router) throw makeStreamError('no_config', lang);
 
   const cfg = getAIConfig();
-  if (opts.background && isOverDailyCap(cfg)) throw new AiError('daily_cap', '已达到今日 AI 用量上限');
+  if (opts.background && isOverDailyCap(cfg)) throw makeStreamError('daily_cap', lang);
 
   const isClaude = providerOf({ baseUrl: router.baseUrl, provider: cfg.provider }) === 'claude'
     || ANTHROPIC_URL_RE.test(router.baseUrl);
@@ -347,13 +346,13 @@ export async function streamChat(opts: StreamChatOptions): Promise<ChatResult> {
   }
 
   if (aborted || opts.signal?.aborted) {
-    throw new AiError('aborted', 'AI 请求已取消');
+    throw makeStreamError('aborted', lang);
   }
   if (timedOut || streamError?.code === 'timeout') {
-    throw new AiError('timeout', 'AI 响应超时，请稍后重试');
+    throw makeStreamError('timeout', lang);
   }
   if (streamError?.code === 'aborted') {
-    throw new AiError('aborted', 'AI 请求已取消');
+    throw makeStreamError('aborted', lang);
   }
   if (streamError) {
     const canFallback = !firstTokenSeen && (
@@ -361,20 +360,19 @@ export async function streamChat(opts: StreamChatOptions): Promise<ChatResult> {
       || (streamError.status !== undefined && FALLBACK_STATUSES.has(streamError.status))
     );
     if (canFallback) {
-      const fallbackRes = await chat(opts);
+      const fallbackRes = await chat({ ...opts, uiLang: lang });
       if (fallbackRes.content && !opts.signal?.aborted) opts.onDelta?.(fallbackRes.content);
       return fallbackRes;
     }
-    const code = streamError.code === 'http' || streamError.code === 'http_fallback' ? 'http' : 'network';
-    const detail = firstTokenSeen && streamError.code === 'http_fallback' && streamError.status === undefined
-      ? '流式响应中断，已保留已接收内容'
-      : streamError.message;
-    const msg = code === 'http'
-      ? formatStreamHttpError(streamError.status, detail)
-      : (streamError.message ? `网络请求失败：${streamError.message}` : '网络请求失败，请检查网络或代理设置');
-    throw new AiError(code, msg, streamError.status);
+    if (firstTokenSeen && streamError.code === 'http_fallback' && streamError.status === undefined) {
+      throw makeStreamError('stream_interrupted', lang);
+    }
+    if (streamError.code === 'http' || streamError.code === 'http_fallback') {
+      throw makeStreamError('http', lang, { status: streamError.status, detail: streamError.message });
+    }
+    throw makeStreamError('network', lang, { detail: streamError.message });
   }
-  if (!content) throw new AiError('empty', 'AI 返回了空内容');
+  if (!content) throw makeStreamError('empty', lang);
 
   const promptText = opts.messages.map(m => messageText(m.content)).join('\n');
   const hasReal = reportedUsage !== null && (reportedUsage.input > 0 || reportedUsage.output > 0);

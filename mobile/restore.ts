@@ -9,13 +9,17 @@
 import { getAllVideosFromDB, replaceAllVideos } from '../utils/fileSystemAccess';
 import { readAll, replaceAll } from '../utils/review';
 import { PENDING_KEY } from '../utils/backup';
-import { isPictureId } from '../utils/picture/ids';
+import { isMobilePictureId, isPictureId } from '../utils/picture/ids';
+import { listAllLocalPictureSceneRows, replaceLocalPictureScenes } from '../utils/picture/localCopies';
+import { withExclusiveRestoreLock } from '../utils/picture/localLocks';
+import { decodeMobilePictureBackup, exportMobilePictureBackup } from '../utils/picture/mobileBackup';
+import { markSyncDirty } from '../utils/syncConfig';
 import { t } from '../utils/i18n';
-import { BackupProblem, checkMobile, fromDesktopBackup, makeBackup, parseBackup, planLocal, readPending, type MobileBackup, type Pending } from './backup';
+import { BackupProblem, checkMobile, fromDesktopBackup, keepsLocalPictures, makeBackup, parseBackup, planLocal, type MobileBackup } from './backup';
 import { isAndroidNative } from './platform/androidBridge';
 import { cleanupAndroidStagedZip, exportAndroidBackupZip, pickAndroidBackup, prepareAndroidRestore, unpackAndroidZip } from './platform/desktop';
-import { RESTORE_LOCK, deleteCopy, getCopy, putCopy, readAllCache, replaceAllCache } from './store';
-import { prepareUndoPlan, stageRestorePlan, type StageRestoreDeps } from './restorePlan';
+import { RESTORE_LOCK, deleteCopy, getCopy, readAllCache, replaceAllCache } from './store';
+import { prepareUndoPlan, readPendingWithIntent, stageRestorePlan, type PendingWithIntent, type RestoreIntent, type StageRestoreDeps } from './restorePlan';
 
 const LOCK = RESTORE_LOCK;
 const RESULT_KEY = 'linguaclip_phone_restore_result';
@@ -32,7 +36,7 @@ export const filterMobileLocalPlan = (plan: { set: [string, string][]; remove: s
   set: plan.set.filter(([k]) => !MOBILE_SKIP_KEYS.has(k)),
   remove: plan.remove.filter(k => !MOBILE_SKIP_KEYS.has(k)),
 });
-const locked = <T>(fn: () => Promise<T>): Promise<T> => (navigator.locks ? navigator.locks.request(LOCK, fn) : fn());
+const locked = withExclusiveRestoreLock;
 const never = () => new Promise<never>(() => {});
 const reloading = () => { location.reload(); return never(); };
 
@@ -77,13 +81,33 @@ async function rollbackCopiesAtomically(prevPre: unknown): Promise<void> {
   await settleTx(tx);
 }
 
-const setSessionIntent = (intent: 'restore' | 'undo') => {
-  try { sessionStorage.setItem(INTENT_KEY, intent); } catch { /* sessionStorage unavailable */ }
-};
+// A failed swap went back to `pre`: moves the older copy in `staged` into `pre` in one transaction,
+// so a failed write keeps `staged` (and the marker) for a retry. No `staged` = already moved.
+async function promoteStagedToPre(): Promise<void> {
+  const tx = (await openAudioDb()).transaction('pre', 'readwrite');
+  const s = tx.objectStore('pre');
+  const req = s.get('staged');
+  req.onsuccess = () => {
+    if (req.result === undefined || req.result === null) return;
+    s.put(req.result, 'pre');
+    s.delete('staged');
+  };
+  await settleTx(tx);
+}
+
+// Last step of going back after a failed swap; safe to run again after a kill at any point.
+async function finishPromote(p: PendingWithIntent): Promise<void> {
+  localStorage.setItem(PENDING_KEY, JSON.stringify({ ...p, promote: true }));
+  await promoteStagedToPre();
+  localStorage.removeItem(PENDING_KEY);
+  if (p.zip) await cleanupAndroidStagedZip().catch(console.error);
+  location.reload();
+}
+
 const clearSessionIntent = () => {
   try { sessionStorage.removeItem(INTENT_KEY); } catch { /* sessionStorage unavailable */ }
 };
-const readSessionIntent = (): 'restore' | 'undo' | null => {
+const readSessionIntent = (): RestoreIntent | null => {
   try {
     const v = sessionStorage.getItem(INTENT_KEY);
     return v === 'undo' || v === 'restore' ? v : null;
@@ -104,10 +128,12 @@ export interface RestoreResult {
   cards: number;
 }
 
-/** Reads current record and card counts; throws if either database is unreadable. */
-export async function currentCounts(): Promise<{ videos: number; cards: number }> {
-  const [videos, review] = await Promise.all([getAllVideosFromDB(), readAll()]);
-  return { videos: videos.length, cards: review.cards.length };
+/** Reads current record and card counts; throws if either database is unreadable. `photos` is null when the photo library can't be read. */
+export async function currentCounts(): Promise<{ videos: number; cards: number; photos: number | null }> {
+  const [videos, review, scenes] = await Promise.all([
+    getAllVideosFromDB(), readAll(), listAllLocalPictureSceneRows().catch(() => null),
+  ]);
+  return { videos: videos.length, cards: review.cards.length, photos: scenes ? scenes.filter(s => isMobilePictureId(s.id)).length : null };
 }
 
 /** Summary of the pre-restore snapshot saved in IndexedDB, or null when none exists or unreadable. */
@@ -147,28 +173,74 @@ const allLocal = () => {
 };
 
 // Everything as it is now, checked. Any read failing throws: never half a backup.
-export async function snapshot(): Promise<MobileBackup> {
-  const [videos, review, cache] = await Promise.all([getAllVideosFromDB(), readAll(), readAllCache()]);
-  const b = makeBackup({ videos, cards: review.cards, meta: review.meta, local: allLocal(), cache }, Date.now());
+async function buildSnapshotWithInfo(): Promise<{ backup: MobileBackup; omittedPictures: number; changedDuringRead?: boolean }> {
+  const [videos, review, cache, pic] = await Promise.all([
+    getAllVideosFromDB(),
+    readAll(),
+    readAllCache(),
+    exportMobilePictureBackup(),
+  ]);
+  const b = makeBackup({
+    videos,
+    cards: review.cards,
+    meta: review.meta,
+    local: allLocal(),
+    cache,
+    ...(pic.backup.scenes.length > 0 ? { pictures: pic.backup } : {}),
+  }, Date.now());
   const p = checkMobile(b);
   if (p) throw new BackupProblem('bad', p.why);
-  return b;
+  return {
+    backup: b,
+    omittedPictures: pic.omittedScenes,
+    ...(pic.changedDuringRead ? { changedDuringRead: true } : {}),
+  };
+}
+
+export async function snapshot(opts?: { skipPictures?: boolean }): Promise<MobileBackup> {
+  if (opts?.skipPictures) {
+    const [videos, review, cache] = await Promise.all([
+      getAllVideosFromDB(),
+      readAll(),
+      readAllCache(),
+    ]);
+    const b: MobileBackup = {
+      ...makeBackup({ videos, cards: review.cards, meta: review.meta, local: allLocal(), cache }, Date.now()),
+      keepLocalPictures: true,
+    };
+    const p = checkMobile(b);
+    if (p) throw new BackupProblem('bad', p.why);
+    return b;
+  }
+  const { backup, omittedPictures, changedDuringRead } = await buildSnapshotWithInfo();
+  if (changedDuringRead) {
+    throw new BackupProblem('pre', t('pictureMobile.preChanged'));
+  }
+  if (omittedPictures > 0) {
+    throw new BackupProblem('pre', t('pictureMobile.preTooBig', { n: omittedPictures }));
+  }
+  return backup;
 }
 
 // Share sheet (iPhone: "Save to Files") when it takes files, else a download.
 // On Android native, writes a desktop-compatible .zip (with optional API keys + clips) and opens system share.
-export async function exportBackup(opts?: { includeKeys?: boolean }): Promise<{ videos: number; cards: number } | null> {
+export async function exportBackup(opts?: { includeKeys?: boolean }): Promise<{ videos: number; cards: number; omittedPictures?: number } | null> {
   if (isAndroidNative()) {
     const res = await exportAndroidBackupZip(opts?.includeKeys ?? true);
-    return res ? { videos: res.videos, cards: res.cards } : null;
+    return res ? { videos: res.videos, cards: res.cards, ...(res.omittedPictures ? { omittedPictures: res.omittedPictures } : {}) } : null;
   }
-  const b = await snapshot();
+  const { backup: b, omittedPictures } = await buildSnapshotWithInfo();
   const date = new Date(b.at).toLocaleDateString('sv-SE'); // this phone's date, YYYY-MM-DD
   const file = new File([JSON.stringify(b)], t('m.bkFileName', { date }), { type: 'application/json' });
+  const summary = {
+    videos: b.videos.length,
+    cards: b.review.cards.length,
+    ...(omittedPictures > 0 ? { omittedPictures } : {}),
+  };
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
-      return { videos: b.videos.length, cards: b.review.cards.length };
+      return summary;
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return null; // the user closed the sheet
     }
@@ -179,7 +251,7 @@ export async function exportBackup(opts?: { includeKeys?: boolean }): Promise<{ 
   a.download = file.name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return { videos: b.videos.length, cards: b.review.cards.length };
+  return summary;
 }
 
 // A picked file → a checked backup (BackupProblem when not one). Touches no data.
@@ -218,7 +290,6 @@ const stageDeps = (): StageRestoreDeps => ({
   commitCopies: commitCopiesAtomically,
   rollbackCopies: rollbackCopiesAtomically,
   setPending: p => { localStorage.setItem(PENDING_KEY, JSON.stringify(p)); },
-  setIntent: setSessionIntent,
   clearIntent: clearSessionIntent,
 });
 
@@ -232,13 +303,18 @@ export const startRestore = (b: MobileBackup, opts?: { zip?: string; cross?: boo
 
 // Replaces records, cards, settings and caches with the copy `use` points at. Throws on any
 // failure; the marker stays.
-async function run(p: Pending): Promise<void> {
+async function run(p: PendingWithIntent): Promise<void> {
+  if (p.promote) return finishPromote(p);
   localStorage.setItem(PENDING_KEY, JSON.stringify({ ...p, tries: p.tries + 1 }));
   const raw = await getCopy(p.use);
   if (raw === null) throw new BackupProblem('gone', p.use);
   const problem = checkMobile(raw);
   if (problem) throw new BackupProblem(problem.code, problem.why);
   const b = raw as MobileBackup;
+  const preserveLocalPictures = keepsLocalPictures(b, p.cross);
+  const decodedPictures = preserveLocalPictures
+    ? null
+    : (b.pictures ? decodeMobilePictureBackup(b.pictures) : { scenes: [], images: new Map<string, Blob>() });
   if (p.use === 'staged' && p.zip) {
     await unpackAndroidZip(p.zip);
   }
@@ -253,7 +329,11 @@ async function run(p: Pending): Promise<void> {
   for (const [k, v] of plan.set) localStorage.setItem(k, v);
   for (const k of plan.remove) localStorage.removeItem(k);
   await replaceAllCache(b.cache);
-  const intent = readSessionIntent();
+  if (decodedPictures) {
+    await replaceLocalPictureScenes(decodedPictures.scenes, decodedPictures.images);
+  }
+  markSyncDirty();
+  const intent = p.intent ?? readSessionIntent();
   const kind: RestoreResult['kind'] = p.use === 'pre' || intent === 'undo' ? 'undo' : 'restore';
   clearSessionIntent();
   try {
@@ -263,17 +343,14 @@ async function run(p: Pending): Promise<void> {
       cards: b.review.cards.length,
     } satisfies RestoreResult));
   } catch { /* sessionStorage unavailable */ }
-  localStorage.removeItem(PENDING_KEY);
   if (p.use === 'pre' && intent === 'undo') {
     // A failed swap ("换回上一份") went back to the state before it: `staged` still holds the
     // older copy the swap was bringing back, so it becomes the new `pre` and can still be swapped in.
-    const older = await getCopy('staged').catch(() => null);
-    if (older !== null) await putCopy('pre', older as MobileBackup).catch(console.error);
-    await deleteCopy('staged').catch(console.error);
-  } else {
-    await deleteCopy('staged').catch(console.error);
-    if (p.use === 'pre') await deleteCopy('pre').catch(console.error);
+    return finishPromote({ ...p, tries: p.tries + 1, intent: 'undo' });
   }
+  localStorage.removeItem(PENDING_KEY);
+  await deleteCopy('staged').catch(console.error);
+  if (p.use === 'pre') await deleteCopy('pre').catch(console.error);
   if (p.zip) await cleanupAndroidStagedZip().catch(console.error);
   location.reload();
 }
@@ -287,7 +364,7 @@ export const describe = (e: unknown) => {
   return t('backup.bad', { why: e.message });
 };
 
-export type Boot = { ok: boolean; pending: Pending | null; error: string | null; waiting?: boolean };
+export type Boot = { ok: boolean; pending: PendingWithIntent | null; error: string | null; waiting?: boolean };
 
 // Before render: no marker → start the app. Another window holding the lock = it is
 // restoring: "wait" until it lets go, then start over. A marker already tried once (the page
@@ -304,16 +381,16 @@ export async function bootRestore(): Promise<Boot> {
 
 // Holding the lock (or no locks at all): the marker read again, as it is now.
 async function boot(): Promise<Boot> {
-  const p = readPending(localStorage.getItem(PENDING_KEY));
+  const p = readPendingWithIntent(localStorage.getItem(PENDING_KEY));
   if (p === null) return { ok: true, pending: null, error: null };
   if (p === 'unreadable') return { ok: false, pending: null, error: t('restore.marker') };
-  if (p.tries >= 1) return { ok: false, pending: p, error: null };
+  if (p.tries >= 1 && !p.promote) return { ok: false, pending: p, error: null };
   try {
     await run(p);
     return never(); // reloading
   } catch (e) {
     console.error('restore failed', e);
-    const now = readPending(localStorage.getItem(PENDING_KEY));
+    const now = readPendingWithIntent(localStorage.getItem(PENDING_KEY));
     return { ok: false, pending: now === 'unreadable' ? null : now, error: describe(e) };
   }
 }
@@ -321,7 +398,7 @@ async function boot(): Promise<Boot> {
 // The failure screen's buttons. Each resolves only on failure (success reloads). Under the
 // lock the marker is read again: another window may have finished or given up meanwhile
 // (no marker: just reload), or switched it to `pre`.
-export const currentPending = () => { const p = readPending(localStorage.getItem(PENDING_KEY)); return p === 'unreadable' ? null : p; };
+export const currentPending = () => { const p = readPendingWithIntent(localStorage.getItem(PENDING_KEY)); return p === 'unreadable' ? null : p; };
 export const retryRestore = () => locked(async () => {
   const p = currentPending();
   if (!p) return reloading();
@@ -330,8 +407,10 @@ export const retryRestore = () => locked(async () => {
 });
 export const restorePre = () => locked(async () => {
   if (localStorage.getItem(PENDING_KEY) === null) return reloading();
+  const cur = currentPending();
+  if (cur?.promote) { await run(cur); return never(); } // already back on `pre`: only the move is left
   await cleanupAndroidStagedZip().catch(console.error);
-  await run({ use: 'pre', tries: 0 });
+  await run({ use: 'pre', tries: 0, ...(cur?.intent ? { intent: cur.intent } : {}) });
   return never();
 });
 // From Settings after a completed restore: snapshots the current state into `pre`, stages the

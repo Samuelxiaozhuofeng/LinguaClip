@@ -3,9 +3,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Volume2 } from 'lucide-react';
 import type { WordFront } from '../../types';
 import type { ReviewCard } from '../../utils/review';
-import { getCrossAppear } from '../../utils/storage';
+import { getCrossAppear, getPictureAutoZoom } from '../../utils/storage';
 import { useT } from '../../utils/i18n';
 import { sentenceParts } from '../../utils/textTokenizer';
+import { barePictureWord } from '../../utils/picture/article';
+import { validBox } from '../../utils/picture/boxes';
 import {
   findVisiblePictureScene,
   subscribePictureCopies,
@@ -53,13 +55,23 @@ export const PictureFace: React.FC<{
   const activeScene = hasSlot && scene && scene !== 'loading' ? scene : null;
   const imgUrl = usePictureImageUrl(activeScene?.image);
   const item = useMemo(
-    () => (hasSlot ? activeScene?.items.find(it => it.slot === card.start && !it.gone) ?? null : null),
+    () => {
+      if (!hasSlot) return null;
+      const found = activeScene?.items.find(it => it.slot === card.start) ?? null;
+      return found && validBox(found.box) ? found : null;
+    },
     [activeScene, card.start, hasSlot],
   );
   const word = card.word ?? '';
+  const bareWord = useMemo(
+    () => barePictureWord(word, card.videoId, activeScene?.lang),
+    [word, card.videoId, activeScene?.lang],
+  );
   const lineParts = useMemo(
-    () => (card.text && card.text.trim() !== word.trim() ? sentenceParts(card.text, word).flatMap(g => g.pieces) : null),
-    [card.text, word],
+    () => (card.text && card.text.trim() !== word.trim() && card.text.trim() !== bareWord.trim()
+      ? sentenceParts(card.text, bareWord).flatMap(g => g.pieces)
+      : null),
+    [card.text, word, bareWord],
   );
 
   if (scene === 'loading') {
@@ -108,6 +120,7 @@ export const PictureFace: React.FC<{
           imgUrl={imgUrl}
           alt={card.videoName}
           spotlightBox={item.box}
+          autoCloseup={getPictureAutoZoom()}
           maxHeightClass="max-h-[34vh]"
         />
         <button type="button" className={`${btnPrimary} w-full`} onClick={onTurn}>
@@ -132,7 +145,7 @@ export const PictureFace: React.FC<{
       <Html html={card.definition} className="text-[16px] leading-relaxed" />
       {card.ai && (
         <p className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">
-          AI：{card.ai}
+          {t('ai.notePrefix')}{card.ai}
         </p>
       )}
       {lineParts && (
@@ -145,8 +158,8 @@ export const PictureFace: React.FC<{
         </div>
       )}
       <Html html={card.example} className="text-sm leading-relaxed text-mute" />
-      {word && getCrossAppear() && (
-        <CrossAppearRow word={word} excludeVideoId={card.videoId} fallbackText={card.text} compact />
+      {bareWord && getCrossAppear() && (
+        <CrossAppearRow word={bareWord} excludeVideoId={card.videoId} fallbackText={card.text} compact />
       )}
     </div>
   );

@@ -4,7 +4,8 @@
 import React, { useEffect, useState } from 'react';
 import { useT } from '../../utils/i18n';
 import { getAIConfig, getEndpoint, saveAIConfig } from '../../utils/aiConfig';
-import { getCondensedPlay, getCrossAppear, getRelistenOn, getShadowing, getSpeakOutput, getTodayBar, getVocabMarks, getVocabPct, getWeekStats, setPracticeFlag } from '../../utils/storage';
+import { getCondensedPlay, getCrossAppear, getPictureAutoZoom, getPracticeConfig, getRelistenOn, getShadowing, getSpeakOutput, getTodayBar, getVocabMarks, getVocabPct, getWeekStats, setPracticeFlag, subscribePracticeConfig } from '../../utils/storage';
+import { getMobileCaptureOn, setMobileCaptureOn } from '../picture/mobileCapturePref';
 import { autoAddOn, setAutoAdd } from '../autoAdd';
 import { haptic, hapticOn, setHapticOn } from '../haptic';
 import { AI_WAYS, isWayOn, MORE_WAY_DESC_KEY, setWayOn, subscribeWays, WAY_LABEL_KEY } from '../phoneWays';
@@ -25,7 +26,10 @@ export const PracticeSection: React.FC = () => {
   const [shadowOn, setShadowOn] = useState(getShadowing);
   const [speakOutputOn, setSpeakOutputOn] = useState(getSpeakOutput);
   const [condensedOn, setCondensedOn] = useState(getCondensedPlay);
+  const [pictureAutoZoomOn, setPictureAutoZoomOn] = useState(getPictureAutoZoom);
   const [hapticEnabled, setHapticEnabled] = useState(hapticOn);
+  const [mobileCapture, setMobileCapture] = useState(getMobileCaptureOn);
+  const [pictureMasterOn, setPictureMasterOn] = useState(() => getPracticeConfig().pictureWords !== false);
   const [, bumpWays] = useState(0);
   const [aiCfg, setAiCfg] = useState(getAIConfig);
   // Same AI config fields as the desktop's Settings → AI (keywordPrep.keywordsOn / phrasePrep.phrasesOn).
@@ -37,6 +41,17 @@ export const PracticeSection: React.FC = () => {
   const aiReady = !!getEndpoint();
 
   useEffect(() => subscribeWays(() => bumpWays(n => n + 1)), []);
+  useEffect(() => {
+    const syncPic = () => setPictureMasterOn(getPracticeConfig().pictureWords !== false);
+    const unsubCfg = subscribePracticeConfig(syncPic);
+    window.addEventListener('storage', syncPic);
+    window.addEventListener('focus', syncPic);
+    return () => {
+      unsubCfg();
+      window.removeEventListener('storage', syncPic);
+      window.removeEventListener('focus', syncPic);
+    };
+  }, []);
 
   const toggleAutoAdd = (on: boolean) => {
     setAutoAddState(on);
@@ -215,7 +230,21 @@ export const PracticeSection: React.FC = () => {
             onChange={e => { setCondensedOn(e.target.checked); setPracticeFlag('condensedPlay', e.target.checked); }}
           />
         </label>
-        <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
+        {pictureMasterOn && (
+          <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 border-b border-shade">
+            <span className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[15px]">{t('picture.autoZoom')}</span>
+              <span className="text-[13px] text-mute">{t('picture.autoZoomHint')}</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={pictureAutoZoomOn}
+              className="w-5 h-5 shrink-0 accent-accent"
+              onChange={e => { setPictureAutoZoomOn(e.target.checked); setPracticeFlag('pictureAutoZoom', e.target.checked); }}
+            />
+          </label>
+        )}
+        <label className={`px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3 ${pictureMasterOn ? 'border-b border-shade' : ''}`}>
           <span className="flex flex-col gap-0.5 min-w-0">
             <span className="text-[15px]">{t('m.practiceHapticTitle')}</span>
             <span className="text-[13px] text-mute">{t('m.practiceHapticHint')}</span>
@@ -227,6 +256,21 @@ export const PracticeSection: React.FC = () => {
             onChange={e => toggleHaptic(e.target.checked)}
           />
         </label>
+        {pictureMasterOn && (
+          <label className="px-4 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
+            <span className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[15px]">{t('m.practiceMobileCaptureTitle')}</span>
+              <span className="text-[13px] text-mute">{t('m.practiceMobileCaptureHint')}</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={mobileCapture}
+              data-testid="toggle-mobile-picture-capture"
+              className="w-5 h-5 shrink-0 accent-accent"
+              onChange={e => { setMobileCapture(e.target.checked); setMobileCaptureOn(e.target.checked); }}
+            />
+          </label>
+        )}
       </div>
 
       <p className="text-[13px] text-mute mt-1">{t('m.practiceMoreGroup')}</p>

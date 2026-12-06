@@ -1,17 +1,20 @@
-// 看图学词内置场景（12 套图 + 英日法德西 5 门词表）：列出场景、按「场景 + 语言」查已有记录、导入落盘建素材。
+// 看图学词内置场景（12 套图 + 英日法德西挪 6 门词表）：列出场景、按「场景 + 语言」查已有记录、导入落盘建素材。
 import type { PictureBox, PictureItem, VideoRecord } from '../../types';
 import { picturePackImport } from '../desktop';
 import type { DictLang } from '../dictionary';
 import { getLang, type Lang } from '../i18n';
 import { getAllVideoRecords } from '../videoStorage';
+import { cleanArticle, usesArticle } from './article';
 import rawPacks from './packsData.json';
-import { createPictureRecord } from './store';
+import { createPictureRecord, updatePictureData } from './store';
 
-export const PACK_LANGS = ['en', 'ja', 'fr', 'de', 'es'] as const;
+export const PACK_LANGS = ['en', 'ja', 'fr', 'de', 'es', 'no'] as const;
 export type PackLang = (typeof PACK_LANGS)[number];
 
 interface RawPackWord {
   w: string;
+  ar?: string;
+  pos?: string;
   p?: string;
   a?: string[];
   s?: string;
@@ -83,7 +86,7 @@ export function packTitle(packId: string, uiLang: Lang = getLang()): string {
   return uiLang === 'zh' ? p.titleZh : p.titleEn;
 }
 
-/** Build slot-indexed PictureItems for a built-in pack; English UI leaves Chinese meanings empty. */
+/** Build slot-indexed PictureItems for a built-in pack; English UI uses English word as meaning for non-English targets. */
 export function buildPackItems(
   packId: string,
   lang: PackLang,
@@ -95,12 +98,16 @@ export function buildPackItems(
   const zhUi = uiLang === 'zh';
   return pack.items.map((it, slot) => {
     const tr = it.l[lang];
+    const meaning = zhUi ? it.m : lang === 'en' ? '' : it.l.en.w;
+    const article = usesArticle(lang) ? cleanArticle(tr.ar, lang) : undefined;
+    const pos = tr.pos ?? it.pos;
     return {
       slot,
       word: tr.w,
-      meaning: zhUi ? it.m : '',
+      meaning,
+      ...(article ? { article } : {}),
       ...(tr.p ? { phonetic: tr.p } : {}),
-      ...(it.pos ? { pos: it.pos } : {}),
+      ...(pos ? { pos } : {}),
       ...(tr.a?.length ? { alts: [...tr.a] } : {}),
       box: [...it.b] as PictureBox,
       ...(tr.s ? { sentence: tr.s } : {}),
@@ -121,6 +128,56 @@ export function findPackRecord(
 }
 
 /**
+ * Backfill an existing built-in pack record from the bundled word list, without bumping `picture.rev`:
+ * blank meanings get the English lemma (non-Chinese UI, non-English target); items created before articles
+ * existed get `article` (+ gendered `pos`) for de / fr / es / no. Only items whose word still matches the list are touched;
+ * `article: ''` means the user cleared it in 改框 and is never refilled.
+ */
+export async function backfillPackItems(
+  record: VideoRecord,
+  uiLang: Lang = getLang(),
+): Promise<VideoRecord | null> {
+  if (record.mediaKind !== 'image' || !record.picture?.pack) return null;
+  if (!isPackLang(record.lang)) return null;
+  const pack = PACK_BY_ID.get(record.picture.pack);
+  if (!pack) return null;
+  const lang = record.lang;
+  const wantMeaning = uiLang !== 'zh' && lang !== 'en';
+  const wantArticle = usesArticle(lang);
+  const matches = (it: PictureItem) => {
+    const rawTr = pack.items[it.slot]?.l[lang];
+    return !!rawTr && it.word.trim().toLowerCase() === rawTr.w.trim().toLowerCase();
+  };
+  // Old records carry the generic pack `pos` (e.g. `n.`); upgrade it to the gendered one unless the user changed it.
+  const wantPos = (it: PictureItem) => {
+    const raw = pack.items[it.slot];
+    const pos = raw?.l[lang]?.pos;
+    return wantArticle && !!pos && pos !== raw.pos && (!it.pos || it.pos === raw.pos);
+  };
+  const needs = (it: PictureItem) => !it.gone && matches(it)
+    && ((wantMeaning && !it.meaning.trim()) || wantPos(it)
+      || (wantArticle && it.article === undefined && !!pack.items[it.slot]?.l[lang]?.ar));
+  if (!record.picture.items.some(needs)) return null;
+  return updatePictureData(record.id, cur => {
+    let changed = false;
+    const items = cur.items.map(it => {
+      if (!needs(it)) return it;
+      const raw = pack.items[it.slot];
+      const rawTr = raw.l[lang];
+      let next = it;
+      const enWord = raw.l.en.w;
+      if (wantMeaning && !it.meaning.trim() && enWord) next = { ...next, meaning: enWord };
+      const article = wantArticle && it.article === undefined ? cleanArticle(rawTr.ar, lang) : undefined;
+      if (article) next = { ...next, article };
+      if (wantPos(it) && rawTr.pos) next = { ...next, pos: rawTr.pos };
+      if (next !== it) changed = true;
+      return next;
+    });
+    return changed ? { ...cur, items } : null;
+  });
+}
+
+/**
  * Open an existing built-in pack record for `(packId, lang)`, or import its image and create one.
  * Re-creating the same `(packId, lang)` returns the existing record's id without duplicating.
  */
@@ -138,10 +195,14 @@ export async function openOrCreatePack(
 
   const work = (async (): Promise<OpenPackResult> => {
     try {
-      const existing = findPackRecord(await getAllVideoRecords(), packId, lang);
-      if (existing) return { id: existing.id, record: existing, created: false };
-
       const uiLang = options?.uiLang ?? getLang();
+      let existing = findPackRecord(await getAllVideoRecords(), packId, lang);
+      if (existing) {
+        const backfilled = await backfillPackItems(existing, uiLang);
+        if (backfilled) existing = backfilled;
+        return { id: existing.id, record: existing, created: false };
+      }
+
       const imported = await picturePackImport(packId);
       const items = buildPackItems(packId, lang, uiLang);
       const record = await createPictureRecord({

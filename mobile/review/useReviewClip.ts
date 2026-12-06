@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { VideoRecord } from '../../types';
 import type { ReviewCard } from '../../utils/review';
 import { getVideoFromDB } from '../../utils/fileSystemAccess';
+import { cardHasAudio } from '../../utils/mediaKind';
 import { isPictureId } from '../../utils/picture/ids';
 import { parseSRT } from '../../utils/srtParser';
 import { hashSrt } from '../../utils/aiDrills';
@@ -68,26 +69,28 @@ export type FoundCardMedia = {
 export async function findCardMedia(c: ReviewCard): Promise<FoundCardMedia> {
   if (isPictureId(c.videoId)) return { id: c.id, src: null, offset: 0, trans: null };
   const rec = await getVideoFromDB(c.videoId).catch(() => null);
-  const path = rec?.videoPath ?? c.videoPath;
   let src: string | null = null;
   let offset = 0;
-  if (path) {
-    try {
-      await prepareSrc(path);
-      src = videoSrcFromPath(path);
-    } catch {
-      src = null;
-    }
-  }
-  if (!src && c.clip?.file) {
-    try {
-      const clipSrc = await resolveCardClipSrc(c.clip.file);
-      if (clipSrc) {
-        src = clipSrc;
-        offset = c.clip.from;
+  if (c.start >= 0 && c.end > c.start && cardHasAudio(c, rec)) {
+    const path = rec?.videoPath ?? c.videoPath;
+    if (path) {
+      try {
+        await prepareSrc(path);
+        src = videoSrcFromPath(path);
+      } catch {
+        src = null;
       }
-    } catch {
-      src = null;
+    }
+    if (!src && c.clip?.file) {
+      try {
+        const clipSrc = await resolveCardClipSrc(c.clip.file);
+        if (clipSrc) {
+          src = clipSrc;
+          offset = c.clip.from;
+        }
+      } catch {
+        src = null;
+      }
     }
   }
   let trans: string | null = null;

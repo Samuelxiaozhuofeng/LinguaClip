@@ -10,7 +10,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -364,7 +364,8 @@ const mkLocal = (activeModel) => ({
   const winBuild = readFileSync('.github/workflows/whisper-vulkan.yml', 'utf8');
   assert.ok(winBuild.includes('-DWHISPER_BUILD_SERVER=ON') && winBuild.includes('whisper-server'), 'whisper-vulkan.yml builds whisper-server');
 
-  const mockSrc = readFileSync('dev/browserMock.ts', 'utf8');
+  const mockSrc = ['dev/browserMock.ts', ...readdirSync('dev/browserMock').filter(f => f.endsWith('.ts')).map(f => `dev/browserMock/${f}`)]
+    .map(f => readFileSync(f, 'utf8')).join('\n');
   for (const cmd of ['speak_base_model_status', 'install_speak_base_model', 'cancel_speak_base_model_install', 'shadow_cancel', 'shadow_transcribe']) {
     assert.ok(mockSrc.includes(`case '${cmd}':`), `dev/browserMock.ts handles ${cmd}`);
   }

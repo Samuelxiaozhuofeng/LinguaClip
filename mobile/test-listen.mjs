@@ -459,4 +459,129 @@ assert.deepEqual(ref, {
   assert.equal(formatTimelineTime(3665), '1:01:05');
 }
 
+// 12. A7-3: mobile/Listen.tsx honors manual record.lang via resolveDictLang instead of only detectLang
+{
+  const prevLS = globalThis.localStorage;
+  const ls = new Map();
+  globalThis.localStorage = {
+    getItem: k => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => { ls.set(k, String(v)); },
+    removeItem: k => { ls.delete(k); },
+  };
+  globalThis.__mlLookupLangs = [];
+
+  const listenLangOut = join(tmpdir(), `mobile-listen-lang-${process.pid}.mjs`);
+  await build({
+    stdin: {
+      contents: `export { Listen } from './mobile/Listen.tsx';`,
+      resolveDir: '.',
+      loader: 'tsx',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    outfile: listenLangOut,
+    logLevel: 'error',
+    plugins: [{
+      name: 'stub-mobile-listen-lang',
+      setup(b) {
+        b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'shim' }));
+        b.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({ path: 'jsx-runtime', namespace: 'shim' }));
+        b.onLoad({ filter: /^react$/, namespace: 'shim' }, () => ({
+          loader: 'js',
+          contents: `
+            export const createElement = (type, props, ...children) => ({ type, props: { ...(props || {}), children } });
+            export const Fragment = Symbol.for('react.fragment');
+            export const useCallback = f => f;
+            export const useEffect = () => {};
+            export const useMemo = f => f();
+            export const useRef = v => ({ current: v });
+            export const useState = v => [typeof v === 'function' ? v() : v, () => {}];
+            export const useSyncExternalStore = (_s, g) => g();
+            export default { createElement, Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore };
+          `,
+        }));
+        b.onLoad({ filter: /^jsx-runtime$/, namespace: 'shim' }, () => ({
+          loader: 'js',
+          contents: `import { createElement, Fragment } from 'react'; export { Fragment }; export const jsx = (t, p) => createElement(t, p, p?.children); export const jsxs = jsx; export const jsxDEV = jsx;`,
+        }));
+        b.onResolve({ filter: /\/useWordLookup$/ }, () => ({ path: 'wlookup', namespace: 'stub' }));
+        b.onLoad({ filter: /^wlookup$/, namespace: 'stub' }, () => ({
+          loader: 'js',
+          contents: `
+            export const useWordLookup = (lang) => {
+              globalThis.__mlLookupLangs.push(lang);
+              return { def: null, lookup: async () => {}, explain: undefined, close: () => {}, keep: async () => 'saved' };
+            };
+            export const cardWordForFirst = () => undefined;
+            export const firstFields = () => null;
+            export const saveWordCard = async () => 'saved';
+          `,
+        }));
+        b.onResolve({ filter: /\/useListen$/ }, () => ({ path: 'ulisten', namespace: 'stub' }));
+        b.onLoad({ filter: /^ulisten$/, namespace: 'stub' }, () => ({
+          loader: 'js',
+          contents: `
+            export const useListen = () => ({
+              lines: [
+                { id: 1, startTime: 0, endTime: 2, text: 'The quick brown fox is in the house and with a friend.' },
+                { id: 2, startTime: 2, endTime: 4, text: 'That was for you and we have to go to the park.' },
+              ],
+              sections: [{ id: 1, label: 'S1', startTime: 0, endTime: 4, subtitleIndices: [0, 1], subtitles: [] }],
+              section: { id: 1, label: 'S1', startTime: 0, endTime: 4, subtitleIndices: [0, 1], subtitles: [] },
+              cur: { id: 1, startTime: 0, endTime: 2, text: 'The quick brown fox is in the house and with a friend.' },
+              sec: 0, errorCode: '', leavePage: () => {}, pausedRef: { current: { paused: true } },
+              free: false, mode: 'hide', queue: null, shown: false, pass: 1, playing: false,
+              indexOf: new Map([[1, 0], [2, 1]]), holdFor: () => {}, release: () => {},
+              peek: null, inDrill: false, summary: null, duration: 4, marks: new Map(),
+              say: () => {}, setLineMarked: () => {}, drillNext: () => {}, next: () => {},
+              flipMark: () => {}, markPrevIndex: () => -1, time: 0, throughPref: false,
+              loopLine: false, autoPause: false, note: null, bindAudio: () => {},
+              playOn: () => {}, pauseNow: () => {}, prev: () => {}, goFree: () => {},
+              setMode: () => {}, toggleThrough: () => {}, toggleLoopLine: () => {},
+              toggleAutoPause: () => {}, goStep: () => {}, seek: () => {}, closePeek: () => {},
+              playLine: () => {}, openPeek: () => {}, ready: true, cycleSpeed: () => {},
+              speed: 1, toggle: () => {}, replay: () => {}, passCard: false, hard: false,
+              said: new Map(), answer: () => {}, easy: false, lastSec: true, startPass: () => {},
+              moveOn: () => {}, setPassCard: () => {}, summaryLineId: null, toggleSummaryLine: () => {},
+              goSection: () => {}, closeSummary: () => {},
+            });
+          `,
+        }));
+        b.onResolve({ filter: /pro\/useListenText$|hooks\/useSavedLines$|utils\/japanese$|utils\/jaSegments$|utils\/relisten$|mobile\/platform\/audioEngine$|mobile\/listenMissed$|mobile\/mediaSession$|mobile\/ListenParts$|mobile\/ListenProgressBar$|mobile\/SectionPicker$|mobile\/LineView$|mobile\/SpeakOutputSheet$|mobile\/WordSheet$|mobile\/ui$|\.\/*(platform\/audioEngine|listenMissed|mediaSession|ListenParts|ListenProgressBar|SectionPicker|LineView|SpeakOutputSheet|WordSheet|ui)$/ }, a => ({ path: a.path, namespace: 'stub-other' }));
+        b.onLoad({ filter: /.*/, namespace: 'stub-other' }, () => ({
+          loader: 'js',
+          contents: `
+            const N = () => null;
+            export const useListenText = () => ({ scroller: { current: null }, follow: true, setFollow: () => {}, leave: () => {}, hasTrans: false, trans: null, transBusy: false, openT: new Set(), onTrans: () => {} });
+            export const useSavedLines = () => ({ savedIds: new Set(), savedItems: [], toggleSave: () => {} });
+            export const downloadJa = async () => {}; export const loadJa = async () => false; export const useJaState = () => ({ ready: false, installed: false, running: false, failed: false, pct: 0 });
+            export const settleSplits = async () => {};
+            export const persistEpisodeListenDone = async () => null;
+            export const AUDIO_ENGINE_PLATFORM = 'web';
+            export const removeMissedFromReview = async () => null; export const restoreMissedToReview = async () => {};
+            export const useMediaSession = () => {};
+            export const Blind = N, DrillBar = N, HeardAsk = N, PassSheet = N, StepBar = N, Summary = N, ListenTimeline = N, SectionPicker = N, LineCard = N, Transcript = N, SpeakOutputSheet = N, WordSheet = N, Btn = N, Card = N;
+            export const btnPrimary = ''; export const errText = s => s;
+          `,
+        }));
+      },
+    }],
+  });
+
+  const { Listen } = await import(listenLangOut);
+  try {
+    const rec = {
+      id: 'ml-lang-1', displayName: 'Manual Listen', videoFileName: 'ep.mp3', subtitleFileName: 'ep.srt',
+      subtitleText: '', lang: 'no', currentSubtitleIndex: 0, currentSectionIndex: 0,
+      totalSubtitles: 2, completionRate: 0, dateAdded: 1, lastPracticed: 1, totalPracticeTime: 0,
+    };
+    Listen({ record: rec, onBack: () => {} });
+    assert.equal(globalThis.__mlLookupLangs.at(-1), 'no', 'A7-3 mobile Listen: manual record.lang ("no") wins over detectLang ("en")');
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+}
+
 console.log('mobile listen ok');

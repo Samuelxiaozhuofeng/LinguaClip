@@ -2,7 +2,8 @@
 // language deck pills, search/filter/sort, queue deletion, defer checks, AnkiDroid state & summary.
 import type { VideoRecord } from '../../types';
 import { DECK_LANGS, type DeckLang } from '../../utils/deckLang';
-import { cardHasAudio, type MediaRecordLike } from '../../utils/mediaKind';
+import { type MediaRecordLike } from '../../utils/mediaKind';
+import { isCardListPlayable } from '../../utils/picture/crossModule';
 import { inReview, isDue, type Deck, type ReviewCard } from '../../utils/review';
 import type { ExportResult } from '../../utils/ankiExport';
 import { blobId } from '../backup';
@@ -52,7 +53,7 @@ export function filterLibraryCards(cards: ReviewCard[], filter: LibraryFilter): 
   const q = filter.query.trim().toLowerCase();
   const audioOf = (c: ReviewCard) => (
     filter.recordById
-      ? cardHasAudio(c, filter.recordById.get(c.videoId) ?? null)
+      ? isCardListPlayable(c, filter.recordById.get(c.videoId) ?? null)
       : (!!c.clip || inReview(c) || !!c.mastered)
   );
   return cards
@@ -175,6 +176,7 @@ export type ScheduleLabel =
   | { kind: 'noAudio' }
   | { kind: 'mastered' }
   | { kind: 'dueNow' }
+  | { kind: 'laterToday' }
   | { kind: 'tomorrow' }
   | { kind: 'inDays'; days: number; dueMs: number };
 
@@ -182,8 +184,9 @@ export function cardScheduleLabel(c: ReviewCard, now = Date.now()): ScheduleLabe
   if (!inReview(c) && !c.mastered) return { kind: 'noAudio' };
   if (c.mastered) return { kind: 'mastered' };
   if (isDue(c, now)) return { kind: 'dueNow' };
-  const days = Math.max(1, Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY_MS));
-  if (days <= 1) return { kind: 'tomorrow' };
+  const days = Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY_MS);
+  if (days <= 0) return { kind: 'laterToday' };
+  if (days === 1) return { kind: 'tomorrow' };
   return { kind: 'inDays', days, dueMs: c.fsrs.due };
 }
 

@@ -3,7 +3,7 @@
 // and persistent "Undo last restore" powered by mobile/restore.ts's `pre` snapshot.
 import React, { useEffect, useRef, useState } from 'react';
 import { useLang, useT } from '../../utils/i18n';
-import type { MobileBackup } from '../backup';
+import { keepsLocalPictures, photosAfterRestore, type MobileBackup } from '../backup';
 import { pushBackClose } from '../backClose';
 import { formatBackupDate } from '../homeHelpers';
 import { isAndroidNative } from '../platform/androidBridge';
@@ -24,7 +24,7 @@ import { btnPlain, btnPrimary, sheet } from '../ui';
 
 interface PendingRestoreDialog {
   backup: MobileBackup;
-  now: { videos: number; cards: number };
+  now: { videos: number; cards: number; photos: number | null };
   zip?: string;
   cross?: boolean;
 }
@@ -102,7 +102,11 @@ export const BackupSection: React.FC = () => {
     setBusyState(true);
     setNote('');
     exportBackup(android ? { includeKeys } : undefined)
-      .then(n => { if (n) setNote(t('m.bkExported', n)); }, e => { console.error(e); setNote(t('m.bkExportFail', { why: describe(e) })); })
+      .then(n => {
+        if (!n) return;
+        const base = t('m.bkExported', n);
+        setNote(n.omittedPictures ? `${base}\n${t('pictureMobile.backupOmitted', { n: n.omittedPictures })}` : base);
+      }, e => { console.error(e); setNote(t('m.bkExportFail', { why: describe(e) })); })
       .finally(() => setBusyState(false));
   };
 
@@ -242,6 +246,26 @@ export const BackupSection: React.FC = () => {
                 {bkDate && <span className="text-[13px] text-mute">{t('m.w3BkDate', { date: bkDate })}</span>}
               </div>
             </div>
+            {(() => {
+              const before = pendingRestore.now.photos;
+              const { backup, cross } = pendingRestore;
+              // Photo library unreadable: still warn when the restore would replace this phone's photos.
+              if (before === null) {
+                if (keepsLocalPictures(backup, cross)) return null;
+                return (
+                  <p data-testid="restore-photos-line" className="text-[14px] tabular-nums text-accent font-semibold">
+                    {t('pictureMobile.restorePhotosUnknown', { after: photosAfterRestore(backup, cross, 0) })}
+                  </p>
+                );
+              }
+              const after = photosAfterRestore(backup, cross, before);
+              if (before === 0 && after === 0) return null;
+              return (
+                <p data-testid="restore-photos-line" className={`text-[14px] tabular-nums ${after < before ? 'text-accent font-semibold' : 'text-mute'}`}>
+                  {t('pictureMobile.restorePhotos', { before, after })}
+                </p>
+              );
+            })()}
             <p className="text-[14px] text-mute leading-relaxed">{t('m.w3BkWarn')}</p>
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button type="button" disabled={busy} className={btnPlain} onClick={cancelRestoreDialog}>

@@ -10,7 +10,15 @@ import {
   setSpeakDrill, setSpeakDrillBand, setUserLevel, type HomeLayout, type SpeakDrillBand,
 } from '../utils/storage';
 import { setYouTubeEntry, useYouTubeEntry } from '../utils/youtube';
+import { whisperDaemonStop } from '../utils/desktop';
 import { SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
+
+// Stop the background local whisper-server once both speaking features that use it are off (docs/speak-drill.md).
+export function stopWhisperDaemonIfUnused(shadowingOn: boolean, speakDrillOn: boolean): void {
+  if (!shadowingOn && !speakDrillOn) {
+    void whisperDaemonStop().catch(() => {});
+  }
+}
 
 // Always shown as "中文" / "English" in their own language, regardless of the current UI language.
 const LANG_OPTS: { value: Lang; label: string }[] = [
@@ -138,7 +146,7 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
             hint={t('settingsGeneral.shadowingHint')}
             checked={shadowing}
             highlighted={highlightId === 's-shadowing'}
-            onChange={v => { setShadowing(v); setPracticeFlag('shadowing', v); refreshShortcuts(); onSaved(); }}
+            onChange={v => { setShadowing(v); setPracticeFlag('shadowing', v); refreshShortcuts(); stopWhisperDaemonIfUnused(v, speakDrill); onSaved(); }}
           />
           <SettingSwitchRow
             id="s-speak-drill"
@@ -146,7 +154,7 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
             hint={t('speakDrill.settingHint')}
             checked={speakDrill}
             highlighted={highlightId === 's-speak-drill'}
-            onChange={v => { setSpeakDrillState(v); setSpeakDrill(v); onSaved(); }}
+            onChange={v => { setSpeakDrillState(v); setSpeakDrill(v); stopWhisperDaemonIfUnused(shadowing, v); onSaved(); }}
           />
           <SettingControlRow
             id="s-user-level"
@@ -163,7 +171,7 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
               options={[{ value: 'any', label: t('custom.anyLevel') }, ...LEVELS.map(l => ({ value: l, label: l }))]}
             />
           </SettingControlRow>
-          {(
+          {speakDrill && userLevel !== null && (
             <SettingControlRow
               id="s-speak-band"
               label={t('speakDrill.levelBandTitle')}

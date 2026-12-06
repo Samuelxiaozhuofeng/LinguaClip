@@ -75,6 +75,7 @@ export type ChatOptions = {
   signal?: AbortSignal;
   background?: boolean;
   retries?: number;
+  uiLang?: 'zh' | 'en';
 };
 
 export type ChatResult = {
@@ -97,6 +98,7 @@ export type AiErrorKind =
   | 'vision_no_config'
   | 'daily_cap'
   | 'http'
+  | 'stream_interrupted'
   | 'network'
   | 'timeout'
   | 'aborted'
@@ -175,8 +177,8 @@ function parseRetryAfter(value: string | null | undefined): number | null {
   return null;
 }
 
-const makeChatError = (kind: AiErrorKind, extra?: { status?: number; detail?: string }): AiError =>
-  makeVisionError(kind, 'zh', extra);
+const makeChatError = (kind: AiErrorKind, extra?: { status?: number; detail?: string }, lang?: 'zh' | 'en'): AiError =>
+  makeVisionError(kind, visionUiLang(lang), extra);
 
 function sleepWithSignal(
   ms: number,
@@ -350,10 +352,12 @@ async function runAiRequestLoop(params: {
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
-  if (opts.signal?.aborted) throw makeChatError('aborted');
+  const lang = visionUiLang(opts.uiLang);
+  const chatErr = (kind: AiErrorKind, extra?: { status?: number; detail?: string }) => makeChatError(kind, extra, lang);
+  if (opts.signal?.aborted) throw chatErr('aborted');
   const r = aiRouter(opts.feature);
-  if (!r) throw makeChatError('no_config');
-  if (opts.background && isOverDailyCap(getAIConfig())) throw makeChatError('daily_cap');
+  if (!r) throw chatErr('no_config');
+  if (opts.background && isOverDailyCap(getAIConfig())) throw chatErr('daily_cap');
 
   const payload: Record<string, unknown> = {
     model: r.model,
@@ -375,7 +379,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     timeoutMs: opts.timeoutMs,
     retries: opts.retries,
     signal: opts.signal,
-    makeError: makeChatError,
+    makeError: chatErr,
     buildRequest: () => ({
       url,
       headers,

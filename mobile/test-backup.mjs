@@ -5,6 +5,7 @@
  */
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,7 +16,8 @@ await build({
       "export * from './mobile/backup';",
       "export * from './mobile/restorePlan';",
       "export { collectRestoreKeptClips } from './mobile/restoreClips';",
-      "export { checkBackup, clipFiles } from './utils/backup';",
+      "export { checkBackup, clipFiles, isEmpty } from './utils/backup';",
+      "export { newMobilePictureId } from './utils/picture/ids';",
     ].join('\n'),
     resolveDir: '.',
     loader: 'ts',
@@ -24,8 +26,8 @@ await build({
 });
 const {
   makeBackup, checkMobile, parseBackup, fromDesktopBackup, buildAndroidZipPayload,
-  pickLocal, planLocal, blobId, blobIds, orphanAudio, readPending, BackupProblem, checkBackup, clipFiles,
-  stageRestorePlan, prepareUndoPlan, collectRestoreKeptClips,
+  pickLocal, planLocal, blobId, blobIds, orphanAudio, readPending, BackupProblem, checkBackup, clipFiles, isEmpty,
+  newMobilePictureId, stageRestorePlan, prepareUndoPlan, readPendingWithIntent, collectRestoreKeptClips,
 } = await import(out);
 
 const video = (id, extra = {}) => ({ id, displayName: id, subtitleText: '1\n00:00:00,000 --> 00:00:01,000\nhi\n', videoPath: `blob:${id}`, ...extra });
@@ -276,7 +278,9 @@ assert.deepEqual(readPending('{"use":"staged","tries":0,"zip":"/tmp/x.zip","cros
 
     // First undo: snapBPracticed -> pre, snapA -> staged
     assert.equal(await prepareUndoPlan(makeDeps()), 'ready');
-    assert.deepEqual(pending, { use: 'staged', tries: 0 });
+    assert.deepEqual(pending, { use: 'staged', tries: 0, intent: 'undo' });
+    assert.deepEqual(readPendingWithIntent(JSON.stringify(pending)), { use: 'staged', tries: 0, intent: 'undo' });
+    assert.deepEqual(readPendingWithIntent('{"use":"staged","tries":1}'), { use: 'staged', tries: 1 });
     assert.equal(intents.at(-1), 'undo');
     assert.deepEqual(copies.get('staged'), snapA);
     assert.deepEqual(copies.get('pre'), snapBPracticed);
@@ -290,7 +294,7 @@ assert.deepEqual(readPending('{"use":"staged","tries":0,"zip":"/tmp/x.zip","cros
 
     // Second undo (undo the undo!): snapA -> pre, snapBPracticed -> staged -> returns to practiced state!
     assert.equal(await prepareUndoPlan(makeDeps()), 'ready');
-    assert.deepEqual(pending, { use: 'staged', tries: 0 });
+    assert.deepEqual(pending, { use: 'staged', tries: 0, intent: 'undo' });
     assert.deepEqual(copies.get('staged'), snapBPracticed);
     assert.deepEqual(copies.get('pre'), snapA);
   }
@@ -407,42 +411,15 @@ assert.deepEqual(readPending('{"use":"staged","tries":0,"zip":"/tmp/x.zip","cros
   {
     const clipsOut = join(tmpdir(), `mobile-clips-keep-${process.pid}.mjs`);
     await build({
-      entryPoints: ['./utils/clips.ts'],
-      bundle: true,
-      format: 'esm',
-      platform: 'node',
-      outfile: clipsOut,
-      logLevel: 'error',
+      entryPoints: ['./utils/clips.ts'], bundle: true, format: 'esm', platform: 'node', outfile: clipsOut, logLevel: 'error',
       plugins: [{
         name: 'stub-clips-deps',
         setup(b) {
-          b.onResolve({ filter: /^\.\/(desktop|review|videoStorage|storage)$/ }, args => ({
-            path: args.path,
-            namespace: 'clipstub',
-          }));
-          b.onLoad({ filter: /^\.\/desktop$/, namespace: 'clipstub' }, () => ({
-            contents: `
-              export const backupKeptClips = async () => globalThis.__clipTest.backupKept;
-              export const sweepClips = async keep => { globalThis.__clipTest.swept.push([...keep]); return 0; };
-              export const clipPath = async f => f;
-              export const cutClip = async () => { throw new Error('no cut'); };
-              export const pathExists = async () => false;
-            `,
-          }));
-          b.onLoad({ filter: /^\.\/review$/, namespace: 'clipstub' }, () => ({
-            contents: `
-              export const getAllCards = async () => globalThis.__clipTest.cards;
-              export const hasAudio = c => !!c.videoPath || !!c.clip;
-              export const setClip = async () => {};
-              export const subscribeCards = () => () => {};
-            `,
-          }));
-          b.onLoad({ filter: /^\.\/videoStorage$/, namespace: 'clipstub' }, () => ({
-            contents: 'export const getVideoRecord = async () => null;',
-          }));
-          b.onLoad({ filter: /^\.\/storage$/, namespace: 'clipstub' }, () => ({
-            contents: 'export const getPracticeConfig = () => ({ saveClips: false, clipKind: "audio" });',
-          }));
+          b.onResolve({ filter: /^\.\/(desktop|review|videoStorage|storage)$/ }, a => ({ path: a.path, namespace: 'clipstub' }));
+          b.onLoad({ filter: /^\.\/desktop$/, namespace: 'clipstub' }, () => ({ contents: 'export const backupKeptClips=async()=>globalThis.__clipTest.backupKept;export const sweepClips=async k=>{globalThis.__clipTest.swept.push([...k]);return 0;};export const clipPath=async f=>f;export const cutClip=async()=>{throw new Error("no cut");};export const pathExists=async()=>false;' }));
+          b.onLoad({ filter: /^\.\/review$/, namespace: 'clipstub' }, () => ({ contents: 'export const getAllCards=async()=>globalThis.__clipTest.cards;export const hasAudio=c=>!!c.videoPath||!!c.clip;export const setClip=async()=>{};export const subscribeCards=()=>()=>{};' }));
+          b.onLoad({ filter: /^\.\/videoStorage$/, namespace: 'clipstub' }, () => ({ contents: 'export const getVideoRecord=async()=>null;' }));
+          b.onLoad({ filter: /^\.\/storage$/, namespace: 'clipstub' }, () => ({ contents: 'export const getPracticeConfig=()=>({saveClips:false,clipKind:"audio"});' }));
         },
       }],
     });
@@ -491,6 +468,56 @@ assert.deepEqual(readPending('{"use":"staged","tries":0,"zip":"/tmp/x.zip","cros
 
     unreg();
     delete globalThis.__clipTest;
+  }
+}
+
+// --- Stage B: MobileBackup.pictures & Android ZIP data.mobilePictures + DEVICE_ONLY capture toggle ---
+{
+  const raw = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]);
+  const imgName = `${createHash('sha256').update(raw).digest('hex').slice(0, 32)}.jpg`;
+  const mobilePictures = {
+    scenes: [{ id: newMobilePictureId('en'), name: 'Cafe', lang: 'en', level: 'daily', image: imgName, rev: 1, at: 1700000090000, items: [{ slot: 0, word: 'latte', meaning: '拿铁', box: [10, 10, 80, 80] }] }],
+    images: { [imgName]: Buffer.from(raw).toString('base64') },
+  };
+  const pwaBk = makeBackup({ videos: [], cards: [], meta: [], local: { linguaclip_phone_picture_capture: '1' }, cache: {}, pictures: mobilePictures }, 1700000090000);
+  assert.equal(checkMobile(pwaBk), null);
+  assert.equal(parseBackup(JSON.stringify(pwaBk)).pictures.scenes.length, 1);
+  assert.equal(pwaBk.local.linguaclip_phone_picture_capture, '1');
+  assert.equal('linguaclip_phone_picture_capture' in Object.fromEntries(planLocal({}, pwaBk.local, { crossPlatform: true, target: 'desktop' }).set), false);
+
+  const zipPayload = buildAndroidZipPayload({ videos: [], cards: [], meta: [], local: { linguaclip_phone_picture_capture: '1' }, appVersion: '0.10.0', ownDir: '/files', includeKeys: false, createdAt: 1700000090000, mobilePictures });
+  assert.equal(checkBackup(zipPayload.manifest, zipPayload.data, '0.10.0'), null);
+  assert.equal(isEmpty({ videos: [], cards: [], reviewMeta: [], mobilePictures }), false);
+  const converted = fromDesktopBackup(zipPayload.manifest, zipPayload.data, '0.10.0', { crossPlatform: false });
+  assert.deepEqual(converted.pictures, mobilePictures);
+
+  assert.notEqual(checkMobile({ ...pwaBk, pictures: { ...mobilePictures, images: { [imgName]: Buffer.from([9, 9]).toString('base64') } } }), null);
+  assert.notEqual(checkBackup(zipPayload.manifest, { ...zipPayload.data, mobilePictures: { ...mobilePictures, images: { [imgName]: Buffer.from([9, 9]).toString('base64') } } }, '0.10.0'), null);
+}
+
+// Key ownership on the phone's restore paths (docs/backup.md「localStorage 范围」).
+{
+  const DESKTOP_KEYS = [
+    'linguaclip_subtitle_mask', 'linguaclip_deck_lang', 'linguaclip_speak_drill_asr',
+    'linguaclip_drill_cloud_noticed', 'import_trash_original', 'linguaclip_anki_config',
+  ];
+  const desktopLocal = Object.fromEntries(DESKTOP_KEYS.map(k => [k, `desk:${k}`]));
+  // Desktop backup restored on Android: none of the desktop-only keys come along.
+  const d2a = planLocal({}, { ...desktopLocal, linguaclip_lang: 'zh' }, { crossPlatform: true, target: 'android' });
+  assert.deepEqual(d2a.set.filter(([k]) => DESKTOP_KEYS.includes(k)), [], 'desktop-only keys never land on the phone');
+  assert.equal(Object.fromEntries(d2a.set).linguaclip_lang, 'zh');
+  // ai_models is a cache: a phone backup never carries it and a restore never writes or removes it.
+  assert.equal('linguaclip_ai_models' in pickLocal({ linguaclip_ai_models: '["m"]', linguaclip_lang: 'zh' }), false, 'phone backups skip the model-list cache');
+  const am = planLocal({ linguaclip_ai_models: '["mine"]' }, { linguaclip_lang: 'zh', linguaclip_ai_models: '["theirs"]' });
+  assert.equal(am.set.some(([k]) => k === 'linguaclip_ai_models'), false);
+  assert.equal(am.remove.includes('linguaclip_ai_models'), false);
+  // saved_lines on every phone restore path (PWA json, same-platform Android zip, desktop zip): keep / fill / never remove.
+  const SL = 'linguaclip_saved_lines';
+  for (const opts of [undefined, { includeKeys: true }, { crossPlatform: true, target: 'android' }]) {
+    const tag = JSON.stringify(opts ?? 'pwa');
+    assert.equal(planLocal({ [SL]: '[mine]' }, { [SL]: '[theirs]' }, opts).set.some(([k]) => k === SL), false, `${tag}: kept when present`);
+    assert.equal(planLocal({ [SL]: '[mine]' }, { linguaclip_lang: 'zh' }, opts).remove.includes(SL), false, `${tag}: never removed`);
+    assert.equal(Object.fromEntries(planLocal({}, { [SL]: '[theirs]' }, opts).set)[SL], '[theirs]', `${tag}: filled in when missing`);
   }
 }
 

@@ -888,19 +888,24 @@ function runSyncOn(dev, opts = {}) {
   check('T11 peer B meta removed', (await M.getPicturePeerMeta(deskBId)) === null);
   check('T11 peer B image GCd', (await M.getPictureImageBlob(imgB.name)) === null);
 
-  // T10: >30 days pass without Desktop A syncing -> phone hides A's copy on background sync!
-  const T31 = T0 + 31 * DAY;
-  await runSyncOn(phone, { now: T31, manual: false });
+  // T10: >30d & >90d without Desktop A syncing keeps copy visible; explicit manifest removal still deletes it.
+  const T31 = T0 + 31 * DAY, T90 = T0 + 90 * DAY, phases31 = [];
+  const u31 = M.subscribeSyncStatus(() => phases31.push(M.getSyncRuntimeStatus().phase));
+  const bg31 = await runSyncOn(phone, { now: T31, manual: false });
+  u31(); useDev(phone);
+  check('T10 >30d inactive peer sync ok', bg31.status === 'ok' && bg31.uploaded === false && !phases31.includes('merging'));
+  check('T10 >30d inactive peer visible', (await M.listVisiblePictureScenes())[0]?.name === 'From A');
+  check('T10 hidden flag not set', (await M.getPicturePeerMeta(deskAId))?.hidden !== true);
+  await runSyncOn(phone, { now: T90, manual: true });
   useDev(phone);
-  check('T10 >30 days inactive peer hidden from shelf', (await M.listVisiblePictureScenes()).length === 0);
-  check('T10 hidden flag set in peer meta', (await M.getPicturePeerMeta(deskAId))?.hidden === true);
-
-  // Desktop A comes back and syncs -> phone unhides A's copy!
-  await runSyncOn(deskA, { now: T31 + 1000 });
-  await runSyncOn(phone, { now: T31 + 2000, manual: false });
+  check('T10 >90d manual sync keeps peer visible', (await M.listVisiblePictureScenes()).length === 1);
+  useDev(deskA);
+  await M.deleteVideoFromDB('img-en-shared');
+  await runSyncOn(deskA, { now: T90 + 2000 });
+  await runSyncOn(phone, { now: T90 + 3000, manual: false });
   useDev(phone);
-  const restored = await M.listVisiblePictureScenes();
-  check('T10 returning peer copies reappear', restored.length === 1 && restored[0].name === 'From A');
+  check('T10 manifest removal deletes copy & GC image',
+    (await M.listVisiblePictureScenes()).length === 0 && (await M.getPictureImageBlob(imgA.name)) === null);
 }
 
 // =========================================================================
@@ -1243,7 +1248,7 @@ function runSyncOn(dev, opts = {}) {
 }
 
 // =========================================================================
-// Test 20 (#5): Fresh phone with >30d stale desktop peer writes hidden meta & avoids full-sync loop
+// Test 20 (#5): Fresh phone with >30d desktop peer receives & shows scenes without hiding or full-sync loop
 // =========================================================================
 {
   dav = new MockWebDav();
@@ -1252,39 +1257,34 @@ function runSyncOn(dev, opts = {}) {
   enableSyncOn(staleDesk);
   enableSyncOn(phone);
 
-  const T0 = 1_700_000_000_000;
-  const DAY = 86_400_000;
-  const T40 = T0 + 40 * DAY;
-
+  const T0 = 1_700_000_000_000, DAY = 86_400_000, T40 = T0 + 40 * DAY;
   const img = makePictureBlob(2001, 120);
   staleDesk.images.set(img.name, img.bytes);
   useDev(staleDesk);
   const staleId = M.getSyncDeviceId();
   await M.saveVideoToDB(makeSceneRecord('img-en-stale', 'StaleScene', img.name));
   await runSyncOn(staleDesk, { now: T0 });
-
-  // Fresh phone connects 40 days later (staleDesk is already >30d old on first sight!)
+  // Fresh phone connects 40 days later -> receives scene unhidden, next bg sync skips merging & gz ops.
   await runSyncOn(phone, { now: T40, manual: true });
   useDev(phone);
   const staleMeta = await M.getPicturePeerMeta(staleId);
-  check('T20 fresh phone writes hidden meta for >30d stale peer even when prevMeta was null',
-    !!staleMeta && staleMeta.hidden === true && typeof staleMeta.peerSeenAt === 'number');
-  check('T20 stale peer scenes not visible', (await M.listVisiblePictureScenes()).length === 0);
-
-  // Next background sync must early-exit unchanged (NOT full-sync every round!)
+  check('T20 fresh phone keeps >30d peer unhidden', !!staleMeta && staleMeta.hidden !== true && typeof staleMeta.peerSeenAt === 'number');
+  check('T20 >30d peer scene visible', (await M.listVisiblePictureScenes()).length === 1);
   dav.resetOps();
+  const phases = [];
+  const unsub = M.subscribeSyncStatus(() => phases.push(M.getSyncRuntimeStatus().phase));
   const bg = await runSyncOn(phone, { now: T40 + 60_000, manual: false });
-  check('T20 background sync returns ok', bg.status === 'ok');
-  check('T20 background sync early-exits without downloading peer or uploading own snapshot',
-    bg.uploaded === false && !dav.ops.some(o => o.op === 'get_gz' || o.op === 'put_gz'));
-
-  // When staleDesk comes back online and publishes a fresh device snapshot, phone restores its scenes automatically
-  useDev(staleDesk);
-  M.notifySyncDirty();
-  await runSyncOn(staleDesk, { now: T40 + 120_000 });
-  await runSyncOn(phone, { now: T40 + 180_000, manual: false });
+  unsub();
+  check('T20 bg sync early-exits without merging or gz ops',
+    bg.status === 'ok' && bg.uploaded === false && !phases.includes('merging') && !dav.ops.some(o => o.op === 'get_gz' || o.op === 'put_gz'));
   useDev(phone);
-  check('T20 returning stale peer unhides and syncs its scene', (await M.listVisiblePictureScenes()).length === 1);
+  await M.removePeerCopies(staleId);
+  await M.putPicturePeerMeta({ from: staleId, appliedAt: 0, hidden: true, peerSeenAt: T0, source: 'webdav', webdavTarget: M.webDavTargetKey(M.getSyncConfig()) });
+  await runSyncOn(phone, { now: T40 + 120_000, manual: false });
+  useDev(phone);
+  const healed = await M.getPicturePeerMeta(staleId);
+  check('T20 legacy hidden peer without etag downloads manifest and unhides',
+    (await M.listVisiblePictureScenes()).length === 1 && !!healed && healed.appliedAt > 0 && healed.readFailed === false && healed.hidden === false && !!healed.etag);
 }
 
 // =========================================================================
@@ -1524,6 +1524,94 @@ function runSyncOn(dev, opts = {}) {
   } finally {
     M.registerOfflineAppliedHook(() => {});
   }
+}
+
+// =========================================================================
+// Test 25: PictureItem.article round-trips via manifest, hash, WebDAV sync & offline pack
+// =========================================================================
+{
+  dav = new MockWebDav();
+  const desk = makeDeviceEnv('deskArticle', 'mac', '/deskArticle');
+  const phone = makeDeviceEnv('phoneArticle', 'android', '/phoneArticle');
+  const phoneOffline = makeDeviceEnv('phoneOfflineArt', 'android', '/phoneOfflineArt');
+  enableSyncOn(desk);
+  enableSyncOn(phone);
+
+  const img = makePictureBlob(2501, 180);
+  desk.images.set(img.name, img.bytes);
+  useDev(desk);
+  const deId = 'img-de-art1';
+  const baseRec = makeSceneRecord(deId, 'Zimmer', img.name, {
+    lang: 'de',
+    items: [
+      { slot: 0, word: 'Tisch', article: 'der', meaning: '桌子', pos: 'n.m.', box: [100, 100, 300, 300], sentence: 'Der Tisch ist groß.' },
+    ],
+  });
+  await M.saveVideoToDB(baseRec);
+
+  const scenesA = M.buildPublishableScenes([baseRec]);
+  const scenesNoArt = M.buildPublishableScenes([
+    { ...baseRec, picture: { ...baseRec.picture, items: [{ ...baseRec.picture.items[0], article: undefined }] } },
+  ]);
+  check('T25 manifestScenesHash reflects article changes',
+    M.manifestScenesHash(scenesA) !== M.manifestScenesHash(scenesNoArt));
+
+  const parsedManifest = M.parsePictureManifest({
+    v: M.PICTURE_MANIFEST_VERSION,
+    at: 123,
+    scenes: [
+      ...scenesA,
+      {
+        id: 'img-ja-clean1',
+        name: 'RoomJa',
+        lang: 'ja',
+        level: 'daily',
+        image: img.name,
+        rev: 1,
+        items: [{ slot: 0, word: '机', article: 'la', meaning: '桌子', box: [100, 100, 300, 300] }],
+      },
+      {
+        id: 'img-fr-clean1',
+        name: 'RoomFr',
+        lang: 'fr',
+        level: 'daily',
+        image: img.name,
+        rev: 1,
+        items: [
+          { slot: 0, word: 'armoire', article: 'L’', meaning: '衣柜', box: [100, 100, 300, 300] },
+          { slot: 1, word: 'chaise', article: 'notanarticle', meaning: '椅子', box: [400, 400, 600, 600] },
+        ],
+      },
+    ],
+  });
+  check('T25 parsePictureManifest preserves valid article and sanitizes en/ja/invalid',
+    parsedManifest?.scenes[0]?.items[0]?.article === 'der'
+    && parsedManifest?.scenes[1]?.items[0]?.article === undefined
+    && parsedManifest?.scenes[2]?.items[0]?.article === "l'"
+    && parsedManifest?.scenes[2]?.items[1]?.article === undefined);
+
+  // WebDAV sync desktop -> phone preserves article
+  await runSyncOn(desk, { now: 2_490_000 });
+  await runSyncOn(phone, { now: 2_491_000 });
+  useDev(phone);
+  const davCopied = await M.findVisiblePictureScene(deId);
+  check('T25 WebDAV sync preserves article on phone',
+    davCopied?.items[0]?.article === 'der' && davCopied?.items[0]?.pos === 'n.m.');
+
+  // Offline JSON pack preserves article on a brand-new empty phone
+  useDev(desk);
+  const offlinePack = await M.exportOfflineSyncPack({
+    platform: 'mac', ownDir: '/deskArticle', format: 'json', dest: '/tmp/t25.json', now: 2_500_000,
+  });
+  useDev(phoneOffline);
+  check('T25 brand-new offline phone starts empty', (await M.findVisiblePictureScene(deId)) === null);
+  const prev = await M.previewOfflineSyncPack({ kind: 'json', text: offlinePack.json }, {
+    platform: 'android', ownDir: '/phoneOfflineArt', savePreSnapshot: async () => {}, now: () => 2_500_100,
+  });
+  await prev.apply();
+  const copied = await M.findVisiblePictureScene(deId);
+  check('T25 offline pack preserves article on brand-new offline phone',
+    copied?.items[0]?.article === 'der' && copied?.items[0]?.pos === 'n.m.');
 }
 
 console.log(`PASS: test-sync-pictures (${passed} assertions)`);

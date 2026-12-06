@@ -18,6 +18,7 @@ export default {
         inverse: 'rgb(var(--c-inverse) / <alpha-value>)', // text on a bg-ink fill (white in light, dark in dark)
         accent: 'rgb(var(--c-accent) / <alpha-value>)', // the one colour: caret, current word, wrong word, primary action
         'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
+        'accent-ink': 'rgb(var(--c-accent-ink) / <alpha-value>)', // readable text on bg-accent-soft
       },
       fontFamily: {
         sans: ['"Instrument Sans"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],

@@ -3,14 +3,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PictureItem } from '../../types';
 import { getLang, useT } from '../../utils/i18n';
 import { getAllCards, subscribeCards, type ReviewCard } from '../../utils/review';
+import { getPictureAutoZoom } from '../../utils/storage';
 import { addPictureCard, cardForSlot } from '../../utils/picture/cards';
-import { hitItem, hitTarget, isCorrect } from '../../utils/picture/judge';
+import { formatPictureWord } from '../../utils/picture/article';
+import { langFromPictureId } from '../../utils/picture/ids';
+import { hitItem, hitTarget, judgePictureAnswer, type PictureJudgeResult } from '../../utils/picture/judge';
 import {
   findVisiblePictureScene,
   subscribePictureCopies,
   type LocalPictureScene,
 } from '../../utils/picture/localCopies';
 import { phoneLangName } from '../homeHelpers';
+import { usePracticeClock } from '../../utils/today';
 import { btnPlain } from '../ui';
 import { ExplorePanel, RoundSummaryPanel, TapQuizPanel, TypeQuizPanel } from './PicturePanels';
 import { usePictureImageUrl } from './PictureShelf';
@@ -18,6 +22,11 @@ import { PictureStage, type BoxHighlight } from './PictureStage';
 import { speakPictureText, stopPictureVoice, usePictureVoiceAvailable } from './voice';
 
 type Mode = 'explore' | 'tap' | 'type';
+
+const PictureClock: React.FC<{ lang: string | null }> = ({ lang }) => {
+  usePracticeClock('review', lang);
+  return null;
+};
 
 function shuffleItems(items: readonly PictureItem[]): PictureItem[] {
   const arr = [...items];
@@ -52,6 +61,7 @@ export const PicturePractice: React.FC<{
   const [flash, setFlash] = useState<BoxHighlight | null>(null);
   const [typed, setTyped] = useState('');
   const [shake, setShake] = useState(false);
+  const [nearResult, setNearResult] = useState<PictureJudgeResult | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
@@ -130,6 +140,7 @@ export const PicturePractice: React.FC<{
     setFeedback('');
     setTyped('');
     setShake(false);
+    setNearResult(null);
     setHadWrong(false);
     setFirstTryCount(0);
     setMissedSlots([]);
@@ -154,6 +165,7 @@ export const PicturePractice: React.FC<{
     setFeedback('');
     setTyped('');
     setShake(false);
+    setNearResult(null);
     setHadWrong(false);
     setPhase('ask');
     const next = qIdx + 1;
@@ -189,8 +201,9 @@ export const PicturePractice: React.FC<{
     if (mode !== 'tap' || roundDone || phase !== 'ask' || !currentTarget || !voiceAvail) return;
 
     if (hitTarget(currentTarget, x1000, y1000)) {
+      const label = formatPictureWord(currentTarget, activeScene.lang);
       window.clearTimeout(flashTimer.current);
-      setFlash({ box: currentTarget.box, tone: 'accent', label: currentTarget.word });
+      setFlash({ box: currentTarget.box, tone: 'accent', label });
       setFeedback('');
       setPhase('right');
       void speakPictureText(currentTarget.word, activeScene.lang);
@@ -205,8 +218,9 @@ export const PicturePractice: React.FC<{
     recordMissed(currentTarget.slot);
     const other = hitItem(activeItems, x1000, y1000);
     if (other) {
-      setFlash({ box: other.box, tone: 'wrong', label: t('pictureSync.thatIs', { word: other.word }) });
-      setFeedback(t('pictureSync.thatIs', { word: other.word }));
+      const otherLabel = formatPictureWord(other, activeScene.lang);
+      setFlash({ box: other.box, tone: 'wrong', label: t('pictureSync.thatIs', { word: otherLabel }) });
+      setFeedback(t('pictureSync.thatIs', { word: otherLabel }));
     } else {
       setFlash(null);
       setFeedback(t('pictureSync.tryAgain'));
@@ -219,18 +233,23 @@ export const PicturePractice: React.FC<{
   const handleReveal = () => {
     if (!activeScene || !currentTarget || phase !== 'ask') return;
     clearTimers();
+    setNearResult(null);
     setHadWrong(true);
     recordMissed(currentTarget.slot);
     setPhase('revealed');
     setFeedback('');
-    if (mode === 'tap') setFlash({ box: currentTarget.box, tone: 'accent', label: currentTarget.word });
+    if (mode === 'tap') {
+      setFlash({ box: currentTarget.box, tone: 'accent', label: formatPictureWord(currentTarget, activeScene.lang) });
+    }
     if (voiceAvail) void speakPictureText(currentTarget.word, activeScene.lang);
   };
 
   const handleTypeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeScene || !currentTarget || phase !== 'ask' || composingRef.current || !typed.trim()) return;
-    if (isCorrect(typed, currentTarget, activeScene.lang)) {
+    const res = judgePictureAnswer(typed, currentTarget, activeScene.lang);
+    if (res.verdict === 'right') {
+      setNearResult(null);
       setPhase('right');
       setFeedback('');
       if (voiceAvail) void speakPictureText(currentTarget.word, activeScene.lang);
@@ -240,6 +259,16 @@ export const PicturePractice: React.FC<{
       }
       return;
     }
+    if (res.verdict === 'near') {
+      setNearResult(res);
+      setHadWrong(true);
+      recordMissed(currentTarget.slot);
+      setPhase('right');
+      setFeedback('');
+      if (voiceAvail) void speakPictureText(res.isAlt ? res.targetWord : currentTarget.word, activeScene.lang);
+      return;
+    }
+    setNearResult(null);
     setHadWrong(true);
     recordMissed(currentTarget.slot);
     setFeedback(t('pictureSync.tryAgain'));
@@ -280,6 +309,7 @@ export const PicturePractice: React.FC<{
       data-testid="picture-practice"
       className="fixed inset-0 bg-paper flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
     >
+      <PictureClock lang={activeScene.lang || langFromPictureId(sceneId) || null} />
       <header className="pt-2.5 pl-3 pr-4 pb-2 flex items-center gap-2 shrink-0">
         <button
           type="button"
@@ -340,6 +370,8 @@ export const PicturePractice: React.FC<{
           activeSlot={mode === 'explore' ? selectedSlot : null}
           showAllOutlines={mode === 'explore'}
           spotlightBox={mode === 'type' && !roundDone && currentTarget ? currentTarget.box : null}
+          autoCloseup={mode === 'type' && !roundDone && getPictureAutoZoom()}
+          freeZoom={mode === 'explore'}
           flash={mode === 'tap' ? flash : null}
           onTapCoords={mode === 'explore' || mode === 'tap' ? handleTapCoords : undefined}
         />
@@ -347,6 +379,7 @@ export const PicturePractice: React.FC<{
         {mode === 'explore' && (
           <ExplorePanel
             item={selectedItem}
+            lang={activeScene.lang}
             voiceAvail={voiceAvail}
             added={selectedItem ? isInReview(selectedItem.slot) : false}
             adding={selectedItem ? addingSlot === selectedItem.slot : false}
@@ -358,6 +391,7 @@ export const PicturePractice: React.FC<{
 
         {mode !== 'explore' && roundDone && (
           <RoundSummaryPanel
+            lang={activeScene.lang}
             firstTryCount={firstTryCount}
             totalCount={queue.length}
             missedItems={missedItems}
@@ -376,6 +410,7 @@ export const PicturePractice: React.FC<{
             index={qIdx}
             total={queue.length}
             target={currentTarget}
+            lang={activeScene.lang}
             phase={phase}
             hadWrong={hadWrong}
             feedback={feedback}
@@ -393,8 +428,10 @@ export const PicturePractice: React.FC<{
             index={qIdx}
             total={queue.length}
             target={currentTarget}
+            lang={activeScene.lang}
             phase={phase}
             hadWrong={hadWrong}
+            nearResult={nearResult}
             typed={typed}
             feedback={feedback}
             shake={shake}

@@ -15,10 +15,13 @@ import { useT, type DictKey } from '../utils/i18n';
 import { checkDictation, type Checked, type Piece } from './dictation';
 import { filterPairedNearExtras } from './gradedPieces';
 import { btnPrimary } from './ui';
+import { barePictureWord } from '../utils/picture/article';
 import CrossAppearRow from '../components/CrossAppearRow';
 
+const HTML_IMG = '[&_img]:inline [&_img]:h-[1em] [&_img]:align-[-0.12em] [&_img]:mix-blend-multiply dark:[&_img]:invert dark:[&_img]:hue-rotate-180 dark:[&_img]:mix-blend-screen';
+
 export const Html: React.FC<{ html?: string; className?: string }> = ({ html, className }) =>
-  html ? <div className={className} dangerouslySetInnerHTML={{ __html: clean(html) }} /> : null;
+  html ? <div className={`${HTML_IMG}${className ? ` ${className}` : ''}`} dangerouslySetInnerHTML={{ __html: clean(html) }} /> : null;
 
 const PieceView: React.FC<{ piece: Piece; fallbackMarks?: boolean[] | null }> = ({ piece, fallbackMarks }) => {
   if (piece.kind === 'extra') {
@@ -120,7 +123,7 @@ export const Dictation: React.FC<{ card: ReviewCard; trans: string | null; lang?
         ))}
       </p>
       {trans && <><div className="h-px bg-shade" /><p className="text-sm text-mute">{trans}</p></>}
-      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">AI：{card.ai}</p>}
+      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">{t('ai.notePrefix')}{card.ai}</p>}
     </div>
   );
 };
@@ -154,7 +157,7 @@ export const SilentLineFace: React.FC<{
       <p className="text-[13px] text-mute">{t('m.reviewNoAudio')}</p>
       <p className="font-serif text-[20px] leading-relaxed">{card.text}</p>
       {trans && <><div className="h-px bg-shade" /><p className="text-sm text-mute">{trans}</p></>}
-      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">AI：{card.ai}</p>}
+      {card.ai && <p data-card-ai className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">{t('ai.notePrefix')}{card.ai}</p>}
     </div>
   );
 };
@@ -177,6 +180,7 @@ export const WordFace: React.FC<{
 }> = ({ card, front, turned, onTurn, onReplay, onSpeakWord, speaking }) => {
   const t = useT();
   const word = card.word ?? '';
+  const bareWord = useMemo(() => barePictureWord(word, card.videoId), [word, card.videoId]);
   const speakerBtn = onSpeakWord ? (
     <button
       type="button"
@@ -195,7 +199,7 @@ export const WordFace: React.FC<{
       <p className="text-[13px] text-mute">{t(front === 'word' ? 'review.frontWord' : 'review.frontSentence')}</p>
       <div className="flex items-center justify-center gap-2.5 max-w-full">
         {front === 'word' ? <p className="font-serif text-[44px] font-semibold leading-tight break-all">{word}</p>
-          : <Marked text={card.text} word={word} className="font-serif text-[24px] leading-relaxed" />}
+          : <Marked text={card.text} word={bareWord} className="font-serif text-[24px] leading-relaxed" />}
         {speakerBtn}
       </div>
       <button type="button" className={`${btnPrimary} w-full mt-3`} onClick={onTurn}>{t('review.show')}</button>
@@ -208,13 +212,13 @@ export const WordFace: React.FC<{
         {speakerBtn}
       </div>
       <Html html={card.definition} className="text-[16px] leading-relaxed" />
-      {card.ai && <p className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">AI：{card.ai}</p>}
+      {card.ai && <p className="text-sm leading-relaxed whitespace-pre-line rounded-xl bg-accent-soft px-3.5 py-2.5">{t('ai.notePrefix')}{card.ai}</p>}
       <div className="px-4 py-3 rounded-2xl bg-shade flex items-center gap-3">
-        <Marked text={card.text} word={word} className="flex-1 font-serif text-[18px] leading-relaxed" />
+        <Marked text={card.text} word={bareWord} className="flex-1 font-serif text-[18px] leading-relaxed" />
         {onReplay && <button type="button" onClick={onReplay} className="shrink-0 min-h-[44px] px-3.5 rounded-full bg-page text-[13px] shadow-card">{t('review.replay')}</button>}
       </div>
       <Html html={card.example} className="text-sm leading-relaxed text-mute" />
-      {word && getCrossAppear() && <CrossAppearRow word={word} excludeVideoId={card.videoId} fallbackText={card.text} compact />}
+      {bareWord && getCrossAppear() && <CrossAppearRow word={bareWord} excludeVideoId={card.videoId} fallbackText={card.text} compact />}
     </div>
   );
 };

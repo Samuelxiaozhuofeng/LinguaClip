@@ -150,12 +150,20 @@ function findMatchingSubtitleSpan(
   phrase: string,
   lines?: readonly Subtitle[],
   subtitleText?: string,
+  phraseLine?: number,
 ): { start: number; end: number } {
   const needle = phrase.trim().toLowerCase();
-  const pool = lines && lines.length > 0 ? lines : (subtitleText ? parseSRT(subtitleText) : []);
-  if (needle && pool.length > 0) {
-    const exact = pool.find(l => l.endTime > l.startTime && l.text.toLowerCase().includes(needle));
-    if (exact) return { start: exact.startTime, end: exact.endTime };
+  const full = subtitleText ? parseSRT(subtitleText) : [];
+  // The phrase's own line first (a favourite line can merely contain the same words), then text matches.
+  if (phraseLine !== undefined && Number.isInteger(phraseLine) && phraseLine >= 0 && phraseLine < full.length) {
+    const byLine = full[phraseLine];
+    if (byLine.endTime > byLine.startTime) return { start: byLine.startTime, end: byLine.endTime };
+  }
+  if (needle) {
+    for (const pool of [lines ?? [], full]) {
+      const exact = pool.find(l => l.endTime > l.startTime && l.text.toLowerCase().includes(needle));
+      if (exact) return { start: exact.startTime, end: exact.endTime };
+    }
   }
   // Unmatched phrase saves as a silent text card (cardHasAudio treats end <= start as silent).
   return { start: 0, end: 0 };
@@ -165,14 +173,16 @@ function findMatchingSubtitleSpan(
 export async function saveSpeakCard(opts: {
   record: Pick<VideoRecord, 'id' | 'videoFileName' | 'generated'> & { subtitleText?: string };
   phrase: string;
+  phraseLine?: number;
   userSentence: string;
   feedback: SpeakFeedback;
   lang?: DictLang | null;
   lines?: readonly Subtitle[];
 }): Promise<WordSaveOutcome> {
-  const word = (opts.phrase.trim() || opts.feedback.natural.split(/\s+/).slice(0, 4).join(' ')).trim();
+  const trimmedPhrase = opts.phrase.trim();
+  const word = (trimmedPhrase || opts.feedback.natural.split(/\s+/).slice(0, 4).join(' ')).trim();
   const definition = `<b>${escHtml(word)}</b><br/>${escHtml(opts.feedback.natural)}`;
-  const span = findMatchingSubtitleSpan(word, opts.lines, opts.record.subtitleText);
+  const span = findMatchingSubtitleSpan(word, opts.lines, opts.record.subtitleText, trimmedPhrase ? opts.phraseLine : undefined);
   const existingId = Review.wordCardId(opts.record.id, span.start, word);
   if (await Review.getCard(existingId)) return 'already_exists';
   return saveWordGuarded({

@@ -159,7 +159,7 @@ export const Starter: React.FC<{ records: VideoRecord[]; onOpen: (id: string) =>
                   : <button className={btnSmall} disabled={!!busy} onClick={() => { void start(it); }}>{t('m.start')}</button>}
               </div>
               {errMsg && (
-                <div role="alert" className="flex items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-[13px] text-[#8A2E1B] dark:text-accent">
+                <div role="alert" className="flex items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-[13px] text-accent-ink">
                   <span className="flex-1">{errMsg}</span>
                   <button
                     type="button"

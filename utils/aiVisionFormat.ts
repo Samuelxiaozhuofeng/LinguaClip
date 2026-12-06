@@ -1,15 +1,13 @@
 // 多模态识图协议请求组装与响应解析辅助（Gemini 原生与 Anthropic 原生；OpenAI 兼容分支保留在 aiClient.ts）。
 import { normalizeBaseUrl } from './aiConfig';
+import { getLang } from './i18n';
 import type { AiErrorCode, AiErrorKind, ChatContent, ChatMessage, VisionEndpoint } from './aiClient';
 
+// Explicit language first, else the UI language as the switch left it in memory (utils/i18n.ts),
+// which is right even when saving the choice to localStorage failed.
 export function visionUiLang(explicit?: 'zh' | 'en'): 'zh' | 'en' {
   if (explicit === 'zh' || explicit === 'en') return explicit;
-  try {
-    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('linguaclip_lang') : null;
-    if (stored === 'zh' || stored === 'en') return stored;
-  } catch { /* ignore */ }
-  const nav = typeof navigator !== 'undefined' ? navigator.language : '';
-  return nav?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return getLang();
 }
 
 export function visionErrorMeta(
@@ -62,10 +60,24 @@ export function visionErrorMeta(
           ? withDetail(zh ? '网络请求失败' : 'Network request failed')
           : (zh ? '网络请求失败，请检查网络或代理设置' : 'Network request failed — check your connection or proxy'),
       };
+    case 'stream_interrupted':
+      return {
+        code: 'http',
+        message: zh
+          ? '流式响应中断，已保留已接收内容'
+          : 'Stream interrupted — received text was kept',
+      };
     case 'http': {
       if (status === undefined) {
-        return { code: 'http', message: zh ? 'AI 请求失败，请稍后重试' : 'AI request failed — please try again' };
+        return {
+          code: 'http',
+          detail,
+          message: detail
+            ? withDetail(zh ? 'AI 请求失败' : 'AI request failed')
+            : (zh ? 'AI 请求失败，请稍后重试' : 'AI request failed — please try again'),
+        };
       }
+      const effectiveDetail = detail && detail !== `HTTP ${status}` ? detail : undefined;
       let base: string;
       if (status === 401 || status === 403) {
         base = zh ? `AI 认证失败（HTTP ${status}），请检查 API Key 或权限` : `AI authentication failed (HTTP ${status}) — check your API key or permissions`;
@@ -78,7 +90,12 @@ export function visionErrorMeta(
       } else {
         base = zh ? `AI 请求失败（HTTP ${status}）` : `AI request failed (HTTP ${status})`;
       }
-      return { code: 'http', status, detail, message: withDetail(base) };
+      return {
+        code: 'http',
+        status,
+        detail: effectiveDetail,
+        message: effectiveDetail ? `${base}${zh ? '：' : ': '}${effectiveDetail}` : base,
+      };
     }
   }
 }

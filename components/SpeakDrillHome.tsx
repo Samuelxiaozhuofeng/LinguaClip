@@ -220,6 +220,12 @@ export const SpeakDrillHome: React.FC<{
           ) : (
             <p className="mt-5 text-xs text-mute">{t('speakDrill.emptyImportHint')}</p>
           )}
+          {wordsCtrl.words.length > 0 && (
+            <div className="mt-8 pt-6 border-t border-line w-full text-left">
+              <p className="text-sm font-semibold mb-3">{t('speakDrill.wordsTab')}</p>
+              <SpeakDrillWordsPick ctrl={wordsCtrl} />
+            </div>
+          )}
         </Card>
       </DrillShell>
     );

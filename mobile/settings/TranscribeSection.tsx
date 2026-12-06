@@ -78,7 +78,7 @@ export const TranscribeSection: React.FC<{ needKey: boolean; onBack?: () => void
       )}
       {(!android || provider === 'cloud') && (
         <div className={`${sheet} px-4 py-3.5 flex flex-col gap-2.5`}>
-          <label htmlFor="groq" className="text-[15px] font-medium">Groq key</label>
+          <label htmlFor="groq" className="text-[15px] font-medium">{t('m.groqKeyLabel')}</label>
           <input id="groq" type="text" autoComplete="off" className={keyField} placeholder={CLOUD.cloud.placeholder} value={trCfg.groqKey}
             autoCapitalize="off" autoCorrect="off" spellCheck={false}
             onChange={e => patchTr({ groqKey: e.target.value })} />

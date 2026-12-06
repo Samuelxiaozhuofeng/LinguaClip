@@ -24,6 +24,9 @@ import {
 import { HomeFilter, HomeFilterEmpty } from './HomeFilter';
 import { HomeRecordRow, type PendingRepickTrack } from './HomeRecordRow';
 import { PictureShelf, usePictureScenes } from './picture/PictureShelf';
+import { PictureCaptureSheet } from './picture/PictureCaptureSheet';
+import { isMobileCaptureEnabled, useMobileCaptureEnabled } from './picture/mobileCapturePref';
+import { setInitialSettingsTab } from './Settings';
 import { ImportSheet, TrackPickSheet, type ImportSheetConfirm } from './ImportSheet';
 import { clearPendingImport, getPendingImport, savePendingAndroidImport, setPendingImportStore } from './pendingImportStore';
 import {
@@ -153,9 +156,13 @@ export const Home: React.FC<{
   const [searchQuery, setSearchQuery] = useState('');
   const [langFilter, setLangFilter] = useState<HomeLangFilter>('all');
   const [scope, setScope] = useState<'all' | 'picture'>('all');
+  const [captureOpen, setCaptureOpen] = useState(false);
   const { enabled: picEnabled, scenes: picScenes } = usePictureScenes();
   const picCount = picEnabled && onOpenPicture ? picScenes.length : 0;
-  useEffect(() => { if (picCount === 0 && scope === 'picture') setScope('all'); }, [picCount, scope]);
+  const canCapturePic = useMobileCaptureEnabled() && !!onOpenPicture;
+  useEffect(() => { if (picCount === 0 && !canCapturePic && scope === 'picture') setScope('all'); }, [picCount, canCapturePic, scope]);
+  useEffect(() => { if (!canCapturePic && captureOpen) setCaptureOpen(false); }, [canCapturePic, captureOpen]);
+  const openCapture = () => { if (isMobileCaptureEnabled()) setCaptureOpen(true); };
   const [, bumpWays] = useState(0);
   const { hiddenIds } = useSyncExternalStore(subscribePendingDelete, getPendingDeleteSnapshot);
   const visibleRecords = useMemo(
@@ -385,13 +392,13 @@ export const Home: React.FC<{
 
         {visibleRecords.length === 0 ? (
           <>
-            {picCount > 0 && onOpenPicture && (
+            {(picCount > 0 || canCapturePic) && onOpenPicture && (
               <section className="flex flex-col gap-2" data-testid="home-empty-picture-section">
                 <div className="flex items-center justify-between">
                   <p className="text-[13px] text-mute">{t('pictureSync.shelfTitle')}</p>
                   <span className="text-[12px] text-mute tabular-nums">{picCount}</span>
                 </div>
-                <PictureShelf scenes={picScenes} onOpen={onOpenPicture} />
+                <PictureShelf scenes={picScenes} onOpen={onOpenPicture} onCapture={canCapturePic ? openCapture : undefined} />
               </section>
             )}
             {starter}
@@ -423,11 +430,12 @@ export const Home: React.FC<{
               lang={activeLang}
               onLangChange={setLangFilter}
               pictureCount={picCount}
+              canCapturePicture={canCapturePic}
               scope={scope}
               onScopeChange={setScope}
             />
-            {scope === 'picture' && picCount > 0 && onOpenPicture ? (
-              <PictureShelf scenes={picScenes} onOpen={onOpenPicture} />
+            {scope === 'picture' && (picCount > 0 || canCapturePic) && onOpenPicture ? (
+              <PictureShelf scenes={picScenes} onOpen={onOpenPicture} onCapture={canCapturePic ? openCapture : undefined} />
             ) : filteredRecords.length === 0 ? (
               <HomeFilterEmpty onClear={() => { setSearchQuery(''); setLangFilter('all'); }} />
             ) : (
@@ -475,6 +483,13 @@ export const Home: React.FC<{
         />
       )}
       {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
+      {captureOpen && canCapturePic && (
+        <PictureCaptureSheet
+          onClose={() => setCaptureOpen(false)}
+          onOpenSettings={() => { setCaptureOpen(false); setInitialSettingsTab('ai'); onOpenSettings(); }}
+          onCreated={id => { setCaptureOpen(false); onOpenPicture?.(id); }}
+        />
+      )}
     </>
   );
 };

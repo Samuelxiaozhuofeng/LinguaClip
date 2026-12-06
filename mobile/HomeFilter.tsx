@@ -14,6 +14,7 @@ interface HomeFilterProps {
   lang: HomeLangFilter;
   onLangChange: (next: HomeLangFilter) => void;
   pictureCount?: number;
+  canCapturePicture?: boolean;
   scope?: 'all' | 'picture';
   onScopeChange?: (next: 'all' | 'picture') => void;
 }
@@ -26,12 +27,13 @@ export const HomeFilter: React.FC<HomeFilterProps> = ({
   lang,
   onLangChange,
   pictureCount = 0,
+  canCapturePicture = false,
   scope = 'all',
   onScopeChange,
 }) => {
   const t = useT();
   const ui = getLang();
-  const showPictures = pictureCount > 0 && !!onScopeChange;
+  const showPictures = (pictureCount > 0 || canCapturePicture) && !!onScopeChange;
 
   if (!showSearch && pills.length === 0 && !showPictures) return null;
 

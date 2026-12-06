@@ -1,12 +1,17 @@
 // 看图学词改框编辑器的纯逻辑草稿控制器：本地草稿防吞字与跳光标、输入法拼字中不提交、300ms 停顿或失焦/切框/卸载时一次落库（零 React 依赖）。
 import type { PictureItem } from '../../types';
 
-export type EditableItemField = 'word' | 'meaning' | 'phonetic' | 'sentence' | 'sentenceMeaning';
+export type EditableItemField = 'article' | 'word' | 'meaning' | 'phonetic' | 'sentence' | 'sentenceMeaning';
 export type ItemDraftValues = Record<EditableItemField, string>;
 export type ItemDraftPatch = Partial<ItemDraftValues>;
 
-const FIELDS: readonly EditableItemField[] = ['word', 'meaning', 'phonetic', 'sentence', 'sentenceMeaning'];
+const FIELDS: readonly EditableItemField[] = ['article', 'word', 'meaning', 'phonetic', 'sentence', 'sentenceMeaning'];
 export const DEFAULT_DRAFT_DEBOUNCE_MS = 300;
+
+/** Normalize editable field consistently across draft commits and persistence (`article` is trimmed on save). */
+export function normalizeDraftField(field: EditableItemField, value: string): string {
+  return field === 'article' ? value.trim() : value;
+}
 
 function propValue(item: PictureItem | null, field: EditableItemField): string {
   if (!item) return '';
@@ -15,6 +20,7 @@ function propValue(item: PictureItem | null, field: EditableItemField): string {
 
 function toValues(item: PictureItem | null): ItemDraftValues {
   return {
+    article: propValue(item, 'article'),
     word: propValue(item, 'word'),
     meaning: propValue(item, 'meaning'),
     phonetic: propValue(item, 'phonetic'),
@@ -67,8 +73,9 @@ export function createItemDraftController(opts: ItemDraftControllerOpts): ItemDr
     const patch: ItemDraftPatch = {};
     let hasChange = false;
     for (const f of dirty) {
-      if (draft[f] !== baseline[f]) {
-        patch[f] = draft[f];
+      const val = normalizeDraftField(f, draft[f]);
+      if (val !== baseline[f]) {
+        patch[f] = val;
         hasChange = true;
       }
     }
@@ -107,7 +114,7 @@ export function createItemDraftController(opts: ItemDraftControllerOpts): ItemDr
   const setField = (field: EditableItemField, value: string): ItemDraftValues => {
     if (slot === null) return { ...draft };
     draft = { ...draft, [field]: value };
-    if (value === baseline[field]) dirty.delete(field);
+    if (normalizeDraftField(field, value) === baseline[field]) dirty.delete(field);
     else dirty.add(field);
     if (!composing) {
       if (dirty.size > 0) schedule();
@@ -140,7 +147,7 @@ export function createItemDraftController(opts: ItemDraftControllerOpts): ItemDr
       const vals = toValues(item);
       draft = { ...vals };
       lastProp = { ...vals };
-      baseline = { ...vals };
+      baseline = { ...vals, article: normalizeDraftField('article', vals.article) };
       dirty.clear();
       pendingCommit = {};
       return { ...draft };
@@ -150,15 +157,19 @@ export function createItemDraftController(opts: ItemDraftControllerOpts): ItemDr
       const nextProp = propValue(item, f);
       if (nextProp === lastProp[f]) continue;
       lastProp[f] = nextProp;
+      const normNext = normalizeDraftField(f, nextProp);
       if (pendingCommit[f] !== undefined) {
-        if (nextProp === pendingCommit[f]) {
+        if (normNext === pendingCommit[f]) {
           delete pendingCommit[f];
-          if (!dirty.has(f)) baseline[f] = nextProp;
+          if (!dirty.has(f)) {
+            baseline[f] = normNext;
+            if (draft[f] !== nextProp) draft = { ...draft, [f]: nextProp };
+          }
         }
         // Ignore stale earlier commit echoes while a newer commit is still in flight.
       } else if (!dirty.has(f)) {
         draft = { ...draft, [f]: nextProp };
-        baseline[f] = nextProp;
+        baseline[f] = normNext;
       }
     }
     return { ...draft };
@@ -171,14 +182,18 @@ export function createItemDraftController(opts: ItemDraftControllerOpts): ItemDr
 
   const getDraft = (): ItemDraftValues => ({ ...draft });
 
-  const getMergedItem = (item: PictureItem): PictureItem => ({
-    ...item,
-    word: draft.word,
-    meaning: draft.meaning,
-    ...(draft.phonetic ? { phonetic: draft.phonetic } : { phonetic: undefined }),
-    ...(draft.sentence ? { sentence: draft.sentence } : { sentence: undefined }),
-    ...(draft.sentenceMeaning ? { sentenceMeaning: draft.sentenceMeaning } : { sentenceMeaning: undefined }),
-  });
+  const getMergedItem = (item: PictureItem): PictureItem => {
+    const article = normalizeDraftField('article', draft.article);
+    return {
+      ...item,
+      ...(article ? { article } : { article: undefined }),
+      word: draft.word,
+      meaning: draft.meaning,
+      ...(draft.phonetic ? { phonetic: draft.phonetic } : { phonetic: undefined }),
+      ...(draft.sentence ? { sentence: draft.sentence } : { sentence: undefined }),
+      ...(draft.sentenceMeaning ? { sentenceMeaning: draft.sentenceMeaning } : { sentenceMeaning: undefined }),
+    };
+  };
 
   return {
     syncItem,

@@ -1,6 +1,6 @@
-// Pro features. This folder is only in the private repo (linguaclip-pro); the public
-// repo is the same code without it, and `@pro` then resolves to utils/proStub.ts
-// (vite.config.ts / tsconfig.json). Keep the exports in step with the stub.
+// Reader, podcasts, starter episodes and supporter activation. All code is open source (AGPL):
+// this folder ships with the public repo too. If it is ever left out, `@pro` falls back to
+// utils/proStub.ts (vite.config.ts / tsconfig.json). Keep the exports in step with the stub (test-pro-stub.mjs).
 import ReaderPage from './ReaderPage';
 import ListenPage from './ListenPage';
 import PodcastPickerView from './PodcastPicker';

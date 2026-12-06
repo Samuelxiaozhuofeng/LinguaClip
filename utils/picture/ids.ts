@@ -3,6 +3,7 @@ import type { DictLang } from '../dictionary';
 
 const KNOWN_LANGS = new Set<DictLang>(['en', 'es', 'fr', 'de', 'ja', 'no']);
 const PIC_ID_RE = /^img-([a-z]{2,})-(.+)$/;
+const MOBILE_PIC_ID_RE = /^img-([a-z]{2,})-m-([0-9a-f-]{8,})$/;
 
 function randomUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -22,6 +23,14 @@ function randomUuid(): string {
 
 export function newPictureId(lang: DictLang): string {
   return `img-${lang}-${randomUuid()}`;
+}
+
+export function newMobilePictureId(lang: DictLang): string {
+  return `img-${lang}-m-${randomUuid()}`;
+}
+
+export function isMobilePictureId(id: string): boolean {
+  return typeof id === 'string' && MOBILE_PIC_ID_RE.test(id);
 }
 
 export function isPictureId(id: string): boolean {

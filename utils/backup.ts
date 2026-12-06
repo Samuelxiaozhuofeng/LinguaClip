@@ -8,6 +8,7 @@ import type { ReviewCard } from './review';
 import { REMAP_PENDING_KEY } from './reviewRemap';
 import { DAYS_DEV_KEY, getSyncConfig, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY, type WebDavConfig } from './syncConfig';
 import { isPictureId } from './picture/ids';
+import { checkMobilePictureBackup, type MobilePictureBackup } from './picture/mobileBackup';
 
 export const FORMAT = 1;
 export const STAGED = 'restore-staged.zip';
@@ -20,9 +21,11 @@ export const SECRET_KEYS = [
 ];
 // This computer's own state: never in a backup, never overwritten or removed by a restore.
 const LOCAL_ONLY = [
-  LICENSE_KEY, 'linguaclip_anki_tpl', 'linguaclip_today', 'linguaclip_days', PENDING_KEY,
+  LICENSE_KEY, 'linguaclip_anki_tpl', 'linguaclip_anki_temp_images', 'linguaclip_today', 'linguaclip_days', PENDING_KEY,
   SYNC_DEVICE_KEY, SYNC_STATE_KEY, DAYS_DEV_KEY, 'linguaclip_auto_add_default',
   'linguaclip_ai_usage', REMAP_PENDING_KEY, 'linguaclip_picture_sync',
+  'linguaclip_picture_superseded', // phone cache of superseded desktops (utils/picture/supersededPeers.ts)
+  'linguaclip_ai_models', // fetched model list: a cache tied to this machine's AI address ("拉取模型" refills it)
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
@@ -48,8 +51,20 @@ export const DEVICE_ONLY = [
   'linguaclip_library_filter',
   'linguaclip_speak_pick_tab',
   'linguaclip_picture_ai',
+  'linguaclip_picture_upload_prefs', // desktop picture paste/upload last lang & level
   'linguaclip_tts_config',
+  'linguaclip_phone_picture_capture', // mobile-only photo capture toggle
+  // Desktop-only: an Android backup must neither carry nor wipe them (Android never reads these).
+  'linguaclip_subtitle_mask',
+  'linguaclip_deck_lang',
+  'linguaclip_speak_drill_asr',
+  'linguaclip_drill_cloud_noticed',
+  'import_trash_original',
+  'linguaclip_anki_config', // desktop AnkiConnect settings; AnkiDroid export has its own fixed deck
 ];
+// In backups, but a restore only fills them in when missing: never overwritten, never removed.
+// `linguaclip_saved_lines` is the read-only original the old-bookmark move reads (utils/reviewLegacy.ts).
+const KEEP_IF_PRESENT = ['linguaclip_saved_lines'];
 const EXTRA = ['import_lang', 'import_trash_original'];
 
 export const inBackup = (key: string) => (key.startsWith('linguaclip_') || EXTRA.includes(key)) && !LOCAL_ONLY.includes(key);
@@ -76,6 +91,7 @@ export interface Data {
   cards: ReviewCard[];
   reviewMeta: Record<string, unknown>[];
   localStorage: Record<string, string>;
+  mobilePictures?: MobilePictureBackup;
 }
 
 export interface Pending {
@@ -120,8 +136,8 @@ const isUserAssetMetaId = (id: unknown): boolean =>
 export const hasUserAssetMeta = (reviewMeta?: Record<string, unknown>[]): boolean =>
   Array.isArray(reviewMeta) && reviewMeta.some(row => isObj(row) && isUserAssetMetaId(row.id));
 
-export const isEmpty = (d: Pick<Data, 'videos' | 'cards'> & { reviewMeta?: Data['reviewMeta'] }) =>
-  d.videos.length === 0 && d.cards.length === 0 && !hasUserAssetMeta(d.reviewMeta);
+export const isEmpty = (d: Pick<Data, 'videos' | 'cards' | 'mobilePictures'> & { reviewMeta?: Data['reviewMeta'] }) =>
+  d.videos.length === 0 && d.cards.length === 0 && !hasUserAssetMeta(d.reviewMeta) && !(d.mobilePictures?.scenes?.length);
 
 // 1.2.10 > 1.2.9; anything after "-" is ignored.
 export const compareVersions = (a: string, b: string) => {
@@ -175,7 +191,10 @@ const VIDEO: Record<string, Rule> = {
     stage: str, percent: opt(num), error: opt(str), source: str, lang: opt(str), quality: opt(num),
     convert: opt(bool), subs: opt(v => v === 'own' || num(v)), trashOriginal: opt(bool), converted: opt(str),
   })),
-  picture: opt(shape({ image: opt(plainName) })),
+  picture: opt(shape({
+    image: opt(plainName),
+    source: opt(shape({ videoId: id, sec: v => num(v) && (v as number) >= 0, line: opt(str) })),
+  })),
 };
 const CARD: Record<string, Rule> = {
   id: v => str(v) && v !== '', deck: oneOf('line', 'word'), videoId: opt(v => v === '' || plainName(v)), videoName: opt(str), videoPath: opt(str),
@@ -218,26 +237,31 @@ export const checkBackup = (
   if (typeof manifest.files !== 'boolean' || typeof manifest.hadLicense !== 'boolean') return bad('manifest');
   if (!Array.isArray(manifest.clips) || !manifest.clips.every(plainName)) return bad('manifest.clips');
   if (!isObj(data)) return bad('data');
-  const { videos, cards, reviewMeta, localStorage: ls } = data;
+  const { videos, cards, reviewMeta, localStorage: ls, mobilePictures } = data;
   if (!Array.isArray(videos) || !Array.isArray(cards) || !Array.isArray(reviewMeta)) return bad('data');
   if (videos.length !== manifest.videos || cards.length !== manifest.cards) return bad('counts');
   const listBad = listProblem(videos, 'videos', VIDEO) ?? listProblem(cards, 'cards', CARD) ?? listProblem(reviewMeta, 'reviewMeta', { id: str });
   if (listBad) return bad(listBad);
   if (!isObj(ls) || !Object.values(ls).every(str)) return bad('localStorage');
+  if (mobilePictures !== undefined) {
+    const picBad = checkMobilePictureBackup(mobilePictures);
+    if (picBad) return bad(`mobilePictures:${picBad}`);
+  }
   return null;
 };
 
 // --- Restoring settings ---
 
 // Backup's settings first, then the ones in range it doesn't have go. The AI / transcription
-// settings already on this computer are never touched: only a computer without them takes the backup's.
+// settings (and old bookmarks, KEEP_IF_PRESENT) already on this computer are never touched: only a computer without them takes the backup's.
 export const planLocalStorage = (
   current: Record<string, string>,
   backup: Record<string, string>,
   opts?: { crossPlatform?: boolean; target?: 'android' | 'desktop'; disablePictureToPhone?: boolean },
 ) => {
   const skip = (k: string) => !!opts?.crossPlatform && DEVICE_ONLY.includes(k);
-  const rawSet = Object.entries(backup).filter(([k]) => inBackup(k) && !skip(k) && !(SECRET_KEYS.includes(k) && k in current));
+  const keepMine = (k: string) => SECRET_KEYS.includes(k) || KEEP_IF_PRESENT.includes(k);
+  const rawSet = Object.entries(backup).filter(([k]) => inBackup(k) && !skip(k) && !(keepMine(k) && k in current));
   const adapted = opts?.target === 'android'
     ? adaptSettingsForAndroid(rawSet)
     : opts?.target === 'desktop'
@@ -263,7 +287,7 @@ export const planLocalStorage = (
   }
   return {
     set,
-    remove: Object.keys(current).filter(k => inBackup(k) && !skip(k) && !(k in backup) && !SECRET_KEYS.includes(k)),
+    remove: Object.keys(current).filter(k => inBackup(k) && !skip(k) && !(k in backup) && !keepMine(k)),
   };
 };
 

@@ -2,5 +2,6 @@
     <!-- Base application theme. -->
     <style name="Theme.linguaclip" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <!-- Customize your theme here. -->
+        <item name="android:windowBackground">#FAFAFA</item>
     </style>
 </resources>

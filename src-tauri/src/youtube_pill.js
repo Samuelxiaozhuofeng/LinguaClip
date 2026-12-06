@@ -70,6 +70,18 @@
     button.ghost { background: transparent; color: #78716C; }
     .bar { height: 4px; border-radius: 4px; background: #F4F4F3; overflow: hidden; }
     .bar > i { display: block; height: 100%; background: #E8492B; }
+    @media (prefers-color-scheme: dark) {
+      :host { color-scheme: dark; }
+      .pill { background: #2F2C2A; color: #EDEBE9; border-color: #3E3B38; box-shadow: 0 16px 40px rgba(0,0,0,.55); }
+      .body { color: #A39D98; }
+      select, button { background: #252321; color: #EDEBE9; }
+      select option { background: #2F2C2A; color: #EDEBE9; }
+      button:hover { background: #3E3B38; }
+      button.primary { background: #E8492B; color: #fff; }
+      button.primary:hover { background: #d63f22; }
+      button.ghost { background: transparent; color: #A39D98; }
+      .bar { background: #252321; }
+    }
   `;
 
   const render = () => {

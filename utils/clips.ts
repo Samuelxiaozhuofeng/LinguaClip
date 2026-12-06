@@ -18,17 +18,16 @@ import { getVideoRecord } from './videoStorage';
 import { backupKeptClips, clipPath, cutClip, pathExists, sweepClips } from './desktop';
 import { getPracticeConfig } from './storage';
 import { isPictureId } from './picture/ids';
+import { CLIP_MARGIN, clipCoversSpan, clipCutName, clipKey, clipSpan } from './clipSpan';
+
+export { CLIP_MARGIN, clipCutName, clipKey, clipSpan };
 
 const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
   [...new Set(cards.flatMap(c => c.clip ? [c.clip.file, ...(c.clip.image ? [c.clip.image] : [])] : []))];
 
-// Room around the line, so the lead-in / tail padding (up to 1s) still fits.
-const MARGIN = 1.5;
 // A cut that failed for its own line (ffmpeg: / clip: / missing:) rather than the cutting tool.
 // Android's cutClip rejects with an Error ("Error: clip:…" as a string), the desktop's with the bare message.
 export const lineFault = (e: unknown) => /^(ffmpeg|clip|missing):/.test(e instanceof Error ? e.message : String(e));
-export const clipKey = (c: Pick<ReviewCard, 'videoId' | 'start'>) => `${c.videoId}_${c.start.toFixed(2)}`;
-export const clipSpan = (c: Pick<ReviewCard, 'start' | 'end'>): [number, number] => [Math.max(0, c.start - MARGIN), c.end + MARGIN];
 
 // The video's current path (the record's wins over the card's snapshot), or null if the file is gone.
 export const findVideo = async (c: ReviewCard): Promise<string | null> => {
@@ -77,23 +76,26 @@ let again = false;
 // the cutting tool itself can't be had (offline, download failed): no point trying line after line.
 const settleLine = async (key: string, line: ReviewCard[], kind: 'video' | 'audio', verify = false): Promise<'noVideo' | 'stop' | void> => {
   if (line.length === 0 || isPictureId(line[0].videoId)) return;
-  let lent = line.find(c => c.clip)?.clip;
+  const lender = line.find(c => c.clip);
+  let lent = lender?.clip;
   if (lent && verify && !await pathExists(await clipPath(lent.file)).catch(() => false)) lent = undefined;
+  if (lent && lender && line.some(c => !c.clip && !clipCoversSpan(lent, lender, c.start, c.end))) lent = undefined;
   const group = lent ? line.filter(c => !c.clip) : line.filter(c => !c.clip || verify);
   if (group.length === 0) return;
   if (lent) { await setClip(group.map(c => c.id), lent).catch(console.error); return; }
-  if (!getPracticeConfig().saveClips || failed.has(key)) return; // off (maybe turned off meanwhile), or failed this session
+  const [from, to] = clipSpan(group[0]);
+  const name = clipCutName(key, from, to);
+  if (!getPracticeConfig().saveClips || failed.has(name)) return; // off (maybe turned off meanwhile), or failed this session
   const src = await findVideo(group[0]).catch(() => null);
   if (!src) return 'noVideo';
-  const [from, to] = clipSpan(group[0]);
   try {
-    const r = await cutClip(src, from, to, key, kind);
+    const r = await cutClip(src, from, to, name, kind);
     await setClip(group.map(c => c.id), { kind, file: r.file, image: r.image ?? undefined, from }, verify);
     set({ error: null });
   } catch (e) {
     set({ error: String(e) });
     if (!lineFault(e)) return 'stop'; // not this line's fault
-    failed.add(key);
+    failed.add(name);
   }
 };
 

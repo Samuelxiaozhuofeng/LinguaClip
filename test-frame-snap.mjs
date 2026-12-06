@@ -10,12 +10,25 @@ import { readFileSync } from 'node:fs';
 
 const out = join(tmpdir(), `frame-snap-${process.pid}.mjs`);
 await build({ entryPoints: ['utils/picture/frameSnap.ts'], bundle: true, format: 'esm', outfile: out, logLevel: 'error' });
-const { createFrameSnapper, snapTitle, SNAP_GAP_MS } = await import(out);
+const { createFrameSnapper, formatSnapTime, snapLineAt, snapTitle, SNAP_GAP_MS } = await import(out);
 
-// --- name ---
+// --- name & time ---
+assert.equal(formatSnapTime(754.9), '12:34');
+assert.equal(formatSnapTime(3723), '1:02:03');
 assert.equal(snapTitle('Friends S01E02', 754.9), 'Friends S01E02 · 12:34');
 assert.equal(snapTitle('Show', 3723), 'Show · 1:02:03');
 assert.equal(snapTitle('  ', NaN), 'Video · 00:00');
+
+// --- snapLineAt ---
+const subLines = [
+  { startTime: 5, endTime: 9, text: 'Pass me the\nblue kettle.' },
+  { startTime: 20, endTime: 24, text: 'Put the cup on the table.' },
+];
+assert.equal(snapLineAt(subLines, 2), null, 'before first subtitle -> null');
+assert.equal(snapLineAt(subLines, 6.5), 'Pass me the blue kettle.', 'inside line -> cleaned text');
+assert.equal(snapLineAt(subLines, 11.5), 'Pass me the blue kettle.', 'within 3s grace after end -> still captured');
+assert.equal(snapLineAt(subLines, 12.5), null, 'past 3s grace gap -> null');
+assert.equal(snapLineAt(subLines, 20), 'Put the cup on the table.', 'at next line start -> next line');
 
 // --- flow ---
 function rig(over = {}) {
@@ -113,6 +126,39 @@ function rig(over = {}) {
   const { snap, log } = rig({ source: async () => ({ lastPracticed: 1, name: 'Friends' }) });
   await snap('friends.s01e01.mkv');
   assert.equal(log.created[0].displayName, 'Friends · 01:05');
+}
+
+{ // captures videoId, sec, and current line synchronously before async importBytes settles
+  let liveSec = 65.437;
+  let liveLine = 'Hand me the kettle.';
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const { snap, log } = rig({
+    at: () => liveSec,
+    videoId: () => 'vid-friends-1',
+    line: () => liveLine,
+    importBytes: async () => { await gate; return { name: 'snap.jpg' }; },
+  });
+  const pending = snap('Friends');
+  liveSec = 98.1;
+  liveLine = 'A completely later line.';
+  release();
+  assert.equal((await pending).status, 'saved');
+  assert.deepEqual(log.created[0].source, {
+    videoId: 'vid-friends-1',
+    sec: 65.44,
+    line: 'Hand me the kettle.',
+  });
+}
+
+{ // videoId present in silent gap without subtitle -> source omits `line`
+  const { snap, log } = rig({
+    at: () => 18.2,
+    videoId: () => 'vid-gap-1',
+    line: () => '   ',
+  });
+  await snap('Friends');
+  assert.deepEqual(log.created[0].source, { videoId: 'vid-gap-1', sec: 18.2 });
 }
 
 // --- shortcut defaults: watch X, dictation ⌘⇧X, both gone when picture words is off ---

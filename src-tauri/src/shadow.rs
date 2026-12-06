@@ -106,6 +106,38 @@ pub(crate) fn resolve_custom_asr_url(raw: &str) -> Result<String, String> {
   }
 }
 
+// Han, kana and CJK / full-width punctuation: written without spaces between
+// words. Hangul is left out on purpose: Korean puts spaces between words, and
+// read_words already merges a Korean word's sub-word tokens into one Word.
+fn is_cjk_char(c: char) -> bool {
+  matches!(
+    c,
+    '\u{3001}'..='\u{30FF}'
+      | '\u{31F0}'..='\u{31FF}'
+      | '\u{3400}'..='\u{4DBF}'
+      | '\u{4E00}'..='\u{9FFF}'
+      | '\u{F900}'..='\u{FAFF}'
+      | '\u{FF01}'..='\u{FF9F}'
+  )
+}
+
+pub(crate) fn join_transcript_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+  let mut out = String::new();
+  for raw in parts {
+    let part = raw.trim();
+    if part.is_empty() {
+      continue;
+    }
+    if let (Some(prev), Some(next)) = (out.chars().last(), part.chars().next()) {
+      if !is_cjk_char(prev) && !is_cjk_char(next) {
+        out.push(' ');
+      }
+    }
+    out.push_str(part);
+  }
+  out
+}
+
 pub(crate) fn transcript_from_cloud_resp(resp: &Resp) -> ShadowTranscript {
   let words: Vec<ShadowWord> = resp
     .words
@@ -125,18 +157,12 @@ pub(crate) fn transcript_from_cloud_resp(resp: &Resp) -> ShadowTranscript {
     })
     .collect();
 
-  let seg_text = resp
-    .segments
-    .iter()
-    .map(|s| s.text.trim())
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ");
+  let seg_text = join_transcript_parts(resp.segments.iter().map(|s| s.text.as_str()));
 
   let text = if !seg_text.is_empty() {
     seg_text
   } else {
-    words.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ")
+    join_transcript_parts(words.iter().map(|w| w.word.as_str()))
   };
   ShadowTranscript { text, words }
 }
@@ -159,7 +185,7 @@ pub(crate) fn transcript_from_local_words(words: &[Word]) -> ShadowTranscript {
       })
     })
     .collect();
-  let text = mapped.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ");
+  let text = join_transcript_parts(mapped.iter().map(|w| w.word.as_str()));
   ShadowTranscript { text, words: mapped }
 }
 
@@ -385,3 +411,80 @@ pub async fn shadow_transcribe(
 #[cfg(test)]
 #[path = "shadow_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cjk_join_tests {
+  use super::*;
+  use crate::cloud_asr::{RawWord, Seg};
+
+  #[cfg(not(target_os = "android"))]
+  fn mk_words(items: &[&str]) -> Vec<Word> {
+    items.iter().enumerate().map(|(i, w)| Word { w: (*w).into(), from: (i as u32) * 200, to: (i as u32) * 200 + 180 }).collect()
+  }
+
+  fn mk_raw_words(items: &[&str]) -> Vec<RawWord> {
+    items.iter().enumerate().map(|(i, w)| RawWord { word: (*w).into(), start: (i as f64) * 0.3, end: (i as f64) * 0.3 + 0.25 }).collect()
+  }
+
+  #[cfg(not(target_os = "android"))]
+  #[test]
+  fn local_words_join_chinese_without_spaces() {
+    assert_eq!(transcript_from_local_words(&mk_words(&["我", "今", "天", "很", "开", "心"])).text, "我今天很开心");
+    assert_eq!(transcript_from_local_words(&mk_words(&["今天", "，", "天气", "真好", "。"])).text, "今天，天气真好。");
+  }
+
+  #[cfg(not(target_os = "android"))]
+  #[test]
+  fn local_words_join_japanese_without_spaces() {
+    assert_eq!(transcript_from_local_words(&mk_words(&["今日", "は", "いい", "天気", "です", "。"])).text, "今日はいい天気です。");
+    assert_eq!(transcript_from_local_words(&mk_words(&["コーヒー", "を", "飲み", "ます"])).text, "コーヒーを飲みます");
+  }
+
+  // Korean is written with spaces between words: read_words already merges a
+  // word's sub-word tokens, so separate words (local or cloud) keep their space.
+  #[test]
+  fn korean_words_and_segments_keep_spaces() {
+    let seg_resp = Resp {
+      segments: vec![
+        Seg { start: 0.0, end: 1.0, text: "저는 학교에".into() },
+        Seg { start: 1.0, end: 2.0, text: "갑니다".into() },
+      ],
+      words: vec![],
+    };
+    assert_eq!(transcript_from_cloud_resp(&seg_resp).text, "저는 학교에 갑니다");
+    let word_only_ko = Resp { segments: vec![], words: mk_raw_words(&["저는", "학생입니다"]) };
+    assert_eq!(transcript_from_cloud_resp(&word_only_ko).text, "저는 학생입니다");
+  }
+
+  #[cfg(not(target_os = "android"))]
+  #[test]
+  fn local_words_korean_keep_spaces() {
+    assert_eq!(transcript_from_local_words(&mk_words(&["저는", "학생입니다"])).text, "저는 학생입니다");
+  }
+
+  #[cfg(not(target_os = "android"))]
+  #[test]
+  fn local_words_join_english_and_mixed_cjk_latin() {
+    assert_eq!(transcript_from_local_words(&mk_words(&["Hello", "world.", "Nice", "to", "meet", "you."])).text, "Hello world. Nice to meet you.");
+    assert_eq!(transcript_from_local_words(&mk_words(&["我", "用", "iPhone", "看", "YouTube", "video", "。"])).text, "我用iPhone看YouTube video。");
+    assert_eq!(transcript_from_local_words(&mk_words(&["我喜欢", "Rust", "和", "TypeScript", "语言"])).text, "我喜欢Rust和TypeScript语言");
+  }
+
+  #[test]
+  fn cloud_resp_joins_cjk_segments_and_words_without_spaces() {
+    let seg_resp = Resp {
+      segments: vec![
+        Seg { start: 0.0, end: 1.0, text: "今天天气".into() },
+        Seg { start: 1.0, end: 2.0, text: "真好".into() },
+      ],
+      words: vec![],
+    };
+    assert_eq!(transcript_from_cloud_resp(&seg_resp).text, "今天天气真好");
+
+    let word_only_ja = Resp { segments: vec![], words: mk_raw_words(&["今日", "は", "晴れ"]) };
+    assert_eq!(transcript_from_cloud_resp(&word_only_ja).text, "今日は晴れ");
+
+    let word_only_mixed = Resp { segments: vec![], words: mk_raw_words(&["学", "English", "now"]) };
+    assert_eq!(transcript_from_cloud_resp(&word_only_mixed).text, "学English now");
+  }
+}

@@ -2,6 +2,7 @@
 import { aiRouter } from './aiConfig';
 import { AiError, type ChatMessage, type ChatResult } from './aiClient';
 import { streamChat } from './aiStream';
+import { visionErrorMeta, visionUiLang } from './aiVisionFormat';
 import { estimateTokens } from './aiUsage';
 import type { DictLang } from './dictionary';
 import { formatVocabStatus, getVocabEntry } from './vocabBrain';
@@ -210,15 +211,21 @@ export async function askTutorStream(opts: {
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
 }): Promise<ChatResult> {
-  if (opts.signal?.aborted) throw new AiError('aborted', 'AI 请求已取消');
+  const lang = visionUiLang(opts.context.uiLang);
+  const makeAborted = () => {
+    const meta = visionErrorMeta('aborted', lang);
+    return new AiError(meta.code, meta.message, meta.status, 'aborted', meta.detail);
+  };
+  if (opts.signal?.aborted) throw makeAborted();
   const systemContext = await buildTutorContext(opts.context);
-  if (opts.signal?.aborted) throw new AiError('aborted', 'AI 请求已取消');
+  if (opts.signal?.aborted) throw makeAborted();
   const messages = buildTutorMessages(systemContext, opts.history, opts.question);
   return streamChat({
     feature: 'tutor',
     messages,
     signal: opts.signal,
     onDelta: opts.onDelta,
+    uiLang: lang,
   });
 }
 

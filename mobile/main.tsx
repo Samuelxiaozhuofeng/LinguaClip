@@ -21,8 +21,10 @@ import { resumePendingRemap } from '../utils/reviewRemap';
 import { t } from '../utils/i18n';
 import { isAndroidNative } from './platform/androidBridge';
 import { initAndroidNative } from './platform/androidInit';
-import { initTheme } from '../utils/theme';
+import { initTheme, setThemeApplyListener } from '../utils/theme';
+import { syncAndroidTheme } from './platform/themeBridge';
 
+setThemeApplyListener(syncAndroidTheme);
 initTheme();
 
 // Another window started or ended a restore: this one stops writing and starts over.

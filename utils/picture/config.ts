@@ -140,7 +140,7 @@ export function autoBoxFormat(model: string, protocol: VisionProtocol): BoxForma
   const m = model.trim().toLowerCase();
   if (protocol === 'gemini' || /gemini/i.test(m)) return 'yxyx-1000';
   if (/qwen[-_]?2\.5[-_]?vl/i.test(m)) return 'xyxy-px';
-  if (/qwen[-_]?3[-_]?vl|glm[-_]?4\.?\d*v|glm[-_]?v/i.test(m)) return 'xyxy-1000';
+  if (/qwen[-_]?3[-_]?vl|glm[-_]?4\.?\d*v|glm[-_]?v|doubao[-_].*vision|doubao[-_]seed(?=[-_0-9]|$)/i.test(m)) return 'xyxy-1000';
   return 'yxyx-1000';
 }
 

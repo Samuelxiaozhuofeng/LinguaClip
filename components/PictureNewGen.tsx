@@ -12,6 +12,10 @@ import { Btn, Seg, inputCls } from './ui';
 
 interface PictureNewGenProps {
   langs: DictLang[];
+  lang: DictLang;
+  onLangChange: (lang: DictLang) => void;
+  level: 'daily' | 'advanced';
+  onLevelChange: (level: 'daily' | 'advanced') => void;
   busy: boolean;
   onBusyChange: (busy: boolean, canCloseInBg: boolean) => void;
   onCreated: (record: VideoRecord) => void;
@@ -30,6 +34,10 @@ const SCENE_CHIPS: DictKey[] = [
 
 const PictureNewGen: React.FC<PictureNewGenProps> = ({
   langs,
+  lang: targetLang,
+  onLangChange,
+  level,
+  onLevelChange,
   busy,
   onBusyChange,
   onCreated,
@@ -39,8 +47,6 @@ const PictureNewGen: React.FC<PictureNewGenProps> = ({
   const t = useT();
   const uiLang = useLang();
   const [topic, setTopic] = useState('');
-  const [targetLang, setTargetLang] = useState<DictLang>('en');
-  const [level, setLevel] = useState<'daily' | 'advanced'>('daily');
   const [step, setStep] = useState<{ pct: number; text: string; stage: 'generating' | 'detecting' | 'done'; record?: VideoRecord } | null>(null);
   const [error, setError] = useState('');
   const [savedOnShelf, setSavedOnShelf] = useState(false);
@@ -197,7 +203,7 @@ const PictureNewGen: React.FC<PictureNewGenProps> = ({
             size="sm"
             className="flex-wrap"
             value={targetLang}
-            onChange={(v) => { if (!step) setTargetLang(v); }}
+            onChange={(v) => { if (!step) onLangChange(v); }}
             options={langs.map(l => ({ value: l, label: langName(l, uiLang, l) }))}
           />
         </div>
@@ -206,7 +212,7 @@ const PictureNewGen: React.FC<PictureNewGenProps> = ({
           <Seg<'daily' | 'advanced'>
             size="sm"
             value={level}
-            onChange={(v) => { if (!step) setLevel(v); }}
+            onChange={(v) => { if (!step) onLevelChange(v); }}
             options={[
               { value: 'daily', label: t('picture.levelDaily') },
               { value: 'advanced', label: t('picture.levelAdvanced') },

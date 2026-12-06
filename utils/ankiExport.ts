@@ -7,6 +7,8 @@ import { getAllVideosFromDB } from './fileSystemAccess';
 import { clipKey, findSource, lineFault } from './clips';
 import { cutClip } from './desktop';
 import { cardHasAudio } from './mediaKind';
+import { barePictureWord } from './picture/article';
+import { desktopPictureAnkiBase64 } from './picture/ankiImage';
 import { isPictureId } from './picture/ids';
 import { formatTimeCode, getAudioPaddingConfig, getWordVoice } from './storage';
 import { wordVoiceB64 } from './wordVoice';
@@ -125,10 +127,10 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
   const media = async (c: ReviewCard): Promise<Media> => {
     if (!wantAudio && !wantShot) return { silent: false };
     if (isPictureId(c.videoId)) {
-      // Picture cards have no video/sentence clip or screenshot; always try dict -> TTS regardless of getWordVoice().
-      if (!wantAudio) return { silent: false };
-      const said = c.deck === 'word' && c.word ? await wordVoiceB64(c.word, c.videoId) : undefined;
-      return { word: said?.b64, wordExt: said?.ext, silent: !said?.b64 };
+      // Picture cards: word voice (dict -> TTS regardless of getWordVoice()) + composited scene highlight shot if available.
+      const said = wantAudio && c.deck === 'word' && c.word ? await wordVoiceB64(c.word, c.videoId) : undefined;
+      const image = wantShot ? await desktopPictureAnkiBase64(recById.get(c.videoId), c) : undefined;
+      return { image, word: said?.b64, wordExt: said?.ext, silent: wantAudio && !said?.b64 };
     }
     const src = cardHasAudio(c, recById.get(c.videoId)) ? await findSource(c).catch(() => null) : null;
     if (!src) return { silent: wantAudio };
@@ -152,7 +154,9 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
   };
 
   const send = async (c: ReviewCard, m: Media) => {
+    const lang = langs.get(c.id);
     const word = c.deck === 'word' ? c.word : undefined;
+    const matchWord = word ? barePictureWord(word, c.videoId, lang && lang !== 'other' ? lang : undefined) : undefined;
     await addNote(config.url, deckFor(c), {
       sentence: c.text,
       videoName: c.videoName || 'Unknown',
@@ -163,12 +167,12 @@ export const exportToAnki = async (cards: ReviewCard[], onProgress?: (done: numb
       wordAudioBase64: m.word,
       wordAudioExt: m.wordExt,
       word,
+      matchWord,
       definition: word ? withAiBlock(clean(c.definition ?? ''), c.ai ?? '') : undefined,
       example: word && c.example ? clean(c.example) : undefined,
     });
-    if (word) {
-      const lang = langs.get(c.id);
-      if (lang && lang !== 'other') void recordVocabKnown(lang, word).catch(console.error);
+    if (matchWord && lang && lang !== 'other') {
+      void recordVocabKnown(lang, matchWord).catch(console.error);
     }
   };
 

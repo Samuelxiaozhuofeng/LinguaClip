@@ -84,6 +84,7 @@ export interface PracticeConfig {
   storyStudio?: boolean; // AI Story Studio entries (+ Add menu & Review hub); default on
   condensedPlay?: boolean; // skip >2s silent gaps between subtitles during playback; default off
   pictureWords?: boolean; // picture-word scenes entry, filter and shelf cards (docs/picture.md); undefined = true
+  pictureAutoZoom?: boolean; // auto close-up on small items during Look & Type / picture review front (docs/picture.md); undefined = true
   custom?: import('./utils/customPick').CustomConfig; // the start-of-practice panel's last choice
 }
 
@@ -171,6 +172,7 @@ export type PictureBox = [number, number, number, number]; // [ymin,xmin,ymax,xm
 export interface PictureItem {
   slot: number;
   word: string;
+  article?: string; // 仅 de/fr/es/no 存冠词（der/die/das, le/la/l'/les, el/la/los/las, en/ei/et）
   meaning: string;
   phonetic?: string;
   pos?: string;
@@ -189,9 +191,15 @@ export interface PictureGen {
   pollUrl?: string;
   error?: string;
 }
+export interface PictureSource {
+  videoId: string;
+  sec: number;
+  line?: string;
+}
 export interface PictureData {
   image?: string;
   items: PictureItem[];
+  doneSlots?: number[]; // 在看图打词 / 听音点图里答对过的 slot（可选、去重升序，仅本机+备份）
   nextSlot: number;
   rev: number;
   level: 'daily' | 'advanced';
@@ -199,6 +207,7 @@ export interface PictureData {
   pack?: string;
   gen?: PictureGen;
   detect?: { error?: string }; // 「正在识别」只放内存
+  source?: PictureSource; // 看剧 / 听写截帧来源（仅桌面及桌面备份保留，不进手机）
 }
 
 // Lightweight EPUB chapter grouping metadata (strictly no base64 covers or local paths;

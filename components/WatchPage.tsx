@@ -7,6 +7,7 @@ import { type Looked } from './WatchSummary';
 import { aiNoteOf } from './DefinitionPanel';
 import SubtitleMask, { useMaskMenu } from './SubtitleMask';
 import { useFrameSnap } from './FrameSnap';
+import { snapLineAt } from '../utils/picture/frameSnap';
 import WayBar from './WayBar';
 import { useWatchFullscreen, WatchControls, WatchOverlays } from './WatchOverlays';
 import type { TutorTarget } from './AiTutorDrawer';
@@ -126,7 +127,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     clearLoopGap: () => { loop.clearGap(); clearOneShotRef.current(true); }, navRef: shadowNav,
   });
   usePracticeClock('watch', dictLang, shadow.phase === 'recording');
-  const snap = useFrameSnap({ media: videoRef, sourceId: record.id, name: record.displayName, lang: () => dictLang }); // docs/picture.md「看剧时截一帧」
+  const snap = useFrameSnap({ media: videoRef, sourceId: record.id, name: record.displayName, lang: () => dictLang, line: () => snapLineAt(lines, videoRef.current?.currentTime ?? 0) }); // docs/picture.md「看剧时截一帧」
   const relistenRecorded = useRef(false);
   const relistenBase = useRef({ mine: 0, looked: 0 });
   useEffect(() => { relistenRecorded.current = false; relistenBase.current = { mine: 0, looked: 0 }; }, [record.id]);

@@ -52,6 +52,7 @@ const Transport: React.FC<{ menuItems: MenuItem[]; menuPanel?: React.ReactNode; 
   const snap = useFrameSnap({
     media: video.videoRef, sourceId: practice.videoId, name: practice.videoName, listenKey: 'dict.snap',
     lang: () => resolveDictLang(practice.videoLang, practice.fullSubtitles.map(s => s.text)),
+    line: () => practice.subtitles[practice.currentSubtitleIndex]?.text ?? null,
     keysOn: !practice.showSectionComplete && !practice.showComplete && !recording && !saved.showSavedList,
     hasPicture: !practice.practiceRecord || !isAudioRecord(practice.practiceRecord),
   });

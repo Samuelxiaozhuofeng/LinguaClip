@@ -237,8 +237,9 @@ export function removeSpeakAiGroup(group: string): Promise<StoredAiDrillItem[]> 
     await txDone(tx);
     return removed;
   }).catch(err => {
+    // Let the caller know: the page keeps the group and its retry button instead of saying "cleared".
     console.error('[speakDrill] removeSpeakAiGroup failed:', err);
-    return [];
+    throw err;
   });
 }
 

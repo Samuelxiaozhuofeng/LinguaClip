@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle } from '../types';
 import { AiError } from '../utils/aiClient';
+import { visionErrorMeta } from '../utils/aiVisionFormat';
 import {
   askTutorStream,
   canAskTutor,
@@ -143,7 +144,10 @@ export const AiTutorSheet: React.FC<{
         setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
       } else {
         setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof AiError && err.kind
+          ? visionErrorMeta(err.kind, langKey, { status: err.status, detail: err.detail }).message
+          : (err instanceof Error ? err.message : String(err));
+        setError(msg);
       }
     } finally {
       if (abortRef.current === ac) {

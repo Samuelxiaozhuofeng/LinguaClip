@@ -1,8 +1,7 @@
 // 开口练「从一集里练」数据与 AI 编排：单集列表、单集页初始信息、话题分析与缓存写入、本集自己说、按话题/片段出题。
 import { mergeTransLines, type TransTo } from '../../pro/transPrep';
 import { AiError, chat } from '../aiClient';
-import { aiRouter, getAIConfig } from '../aiConfig';
-import { isOverDailyCap } from '../aiUsage';
+import { aiRouter } from '../aiConfig';
 import { readCacheText, writeCacheText } from '../desktop';
 import { getLang } from '../i18n';
 import { getAllCards } from '../review';
@@ -334,8 +333,7 @@ export async function analyzeEpisodeTopicsData(
   if (signal?.aborted) throw new AiError('aborted', 'Request aborted');
   const ready = deps.hasAi ? deps.hasAi() : !!aiRouter('speak');
   if (!ready) throw new AiError('no_config', 'AI provider not configured');
-  const capped = deps.overCap ? deps.overCap() : isOverDailyCap(getAIConfig());
-  if (capped) throw new AiError('daily_cap', 'Daily AI token cap reached');
+  // 用户点了才发：主动操作，不受每日用量上限拦（docs/ai-providers.md）。
 
   const runChat = deps.runChat ?? chat;
   const prompt = buildTopicsPrompt(ep.lines, eligible, uiLang);
@@ -399,13 +397,12 @@ export async function searchEpisodeCustomData(
   const record = await (deps.getVideo ?? getVideoRecord)(videoId);
   if (!record || !isEligibleRecord(record, uiLang)) return [];
   const lang = resolveDrillLang(record);
-  const aiReady = (deps.hasAi ? deps.hasAi() : !!aiRouter('speak'))
-    && !(deps.overCap ? deps.overCap() : isOverDailyCap(getAIConfig()));
+  const aiReady = deps.hasAi ? deps.hasAi() : !!aiRouter('speak');
 
   if (aiReady) {
     try {
       const expanded = await expandSceneWithAi(clean, lang, signal, deps);
-      const literal = extractQueryTerms(clean);
+      const literal = extractQueryTerms(clean, uiLang);
       const merged = {
         target: [...new Set([...expanded.target, ...literal.target])],
         zh: [...new Set([...expanded.zh, ...literal.zh])],
@@ -427,7 +424,7 @@ export async function searchEpisodeCustomData(
 
   const local = await scanSceneCandidates(
     lang,
-    extractQueryTerms(clean),
+    extractQueryTerms(clean, uiLang),
     { label: clean, limit: 10, videoId },
     deps,
   );

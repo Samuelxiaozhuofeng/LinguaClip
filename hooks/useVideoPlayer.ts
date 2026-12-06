@@ -7,6 +7,7 @@ import { getSlowReplay } from '../utils/storage';
 import { replayRate, replaySpan, tallyReplay, NO_REPLAYS } from '../utils/studyWays';
 import { getVolume, saveVolume } from '../utils/volumePref';
 import { setRecordingVolume } from './useAnkiIntegration';
+import { subscribeShadowLoopClear } from './useShadowLoopHold';
 
 export interface UseVideoPlayerParams {
   videoRef: React.RefObject<HTMLVideoElement>;
@@ -139,7 +140,10 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     }, LOOP_GAP_MS);
   };
   useEffect(() => { playsRef.current = 0; clearLoop(); }, [currentSubtitleIndex, subtitles]);
-  useEffect(() => clearLoop, []);
+  useEffect(() => {
+    const unsub = subscribeShadowLoopClear(clearLoop);
+    return () => { unsub(); clearLoop(); };
+  }, []);
 
   // A new line list (next section, next custom set) counts as a new line even
   // when the index stays 0, or a one-line set would never advance.

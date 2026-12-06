@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle } from '../../types';
 import { useSavedLines } from '../../hooks/useSavedLines';
-import { detectLang } from '../../utils/dictionary';
+import { resolveDictLang } from '../../utils/resolveDictLang';
 import { useT } from '../../utils/i18n';
 import { loadJa, useJaVersion } from '../../utils/japanese';
 import { settleSplits } from '../../utils/jaSegments';
@@ -57,7 +57,7 @@ export const DictationWay: React.FC<WayProps> = ({ record, startSec, onPos, onLi
     [lines, record.podcast?.feed], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const ranges = useMemo(() => sectionRangesOf(lines, sections), [lines, sections]);
-  const lang = useMemo(() => detectLang(lines.map(l => l.text)), [lines]);
+  const lang = useMemo(() => resolveDictLang(record.lang, lines.map(l => l.text)), [record.lang, lines]);
   const ja = lang === 'ja';
   const jaVersion = useJaVersion();
   useEffect(() => {

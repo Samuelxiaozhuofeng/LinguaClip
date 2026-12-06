@@ -16,6 +16,8 @@ import { useT, useLang, type DictKey } from '../utils/i18n';
 import AddVideo from './AddVideo';
 import AddArticle from './AddArticle';
 import { isPictureGenPending, pictureMenuItems, pictureShelfWhere, useHomePictures } from './HomePictureParts';
+import { calcPictureProgress } from '../utils/picture/progress';
+import { usePicturePaste } from '../hooks/usePicturePaste';
 import { removePictureRecord } from '../utils/picture/remove';
 import { canCloze } from '../utils/aiDrills';
 import { cancelPrep, getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } from '../utils/breakdownPrep';
@@ -136,6 +138,11 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   const { tocBook, openToc, closeToc, openChapter, handleImportEpub, handleDeleteBook } = useHomeBooks({
     allRecords, entries: bookEntries, filter, setFilter, loadVideos, setVideos, setDeletingId, onResume, epubAsked, onEpubHandled,
   });
+  usePicturePaste({
+    enabled: pictureWordsOn && !adding && !addingArticle && !pickingPodcast && !archiveOpen && !tocBook && !homePic.isModalOpen,
+    ignoreWhenDialogOpen: true,
+    onPasteImages: files => { void homePic.handlePasteOnHome(files, allRecords, t); },
+  });
   useEffect(() => {
     loadVideos();
     const offImport = subscribeImportJobs(loadVideos), offSync = subscribeSyncApplied(loadVideos);
@@ -151,8 +158,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       onLeave: () => setDragOver(false),
       onDrop: (paths) => {
         setDragOver(false);
-        const pic = pictureWordsOn ? paths.find(isPictureFile) : undefined;
-        if (pic) { setPickingPodcast(false); setAdding(null); setAddingArticle(false); homePic.openAddPicture(pic); return; }
+        const pics = pictureWordsOn ? paths.filter(isPictureFile) : [];
+        if (pics.length > 0) { setPickingPodcast(false); setAdding(null); setAddingArticle(false); homePic.openAddPicture(pics); return; }
         const epub = epubSupported() ? paths.find(p => /\.epub$/i.test(fileNameFromPath(p))) : undefined;
         if (epub) { handleImportEpub(epub).catch(console.error); return; }
         const video = paths.find(isVideoFile);
@@ -284,8 +291,9 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   const lastMode = (v: VideoRecord) => v.learningMode ?? LearningMode.DICTATION;
   const cardMode = (v: VideoRecord) => t(cardModeKey(v, getLastWay(v.id), !!Listen));
   const otherMode = (v: VideoRecord) => (lastMode(v) === LearningMode.BLUR ? LearningMode.DICTATION : LearningMode.BLUR);
-  const where = (v: VideoRecord) => (isImage(v) ? pictureShelfWhere(v, homePic.picCards.get(v.id) ?? 0, t) : cardWhere(v, shelfPosition.get(v.id), t));
-  const finished = (v: VideoRecord) => (isImage(v) ? false : cardFinished(where(v).pct, shelfPosition.get(v.id)));
+  const picSlots = (v: VideoRecord) => homePic.picCardSlots.get(v.id);
+  const where = (v: VideoRecord) => (isImage(v) ? pictureShelfWhere(v, picSlots(v), t) : cardWhere(v, shelfPosition.get(v.id), t));
+  const finished = (v: VideoRecord) => (isImage(v) ? calcPictureProgress(v, picSlots(v)).finished : cardFinished(where(v).pct, shelfPosition.get(v.id)));
 
   const prepItem = (job: { done: number; total: number } | undefined, info: PrepInfo | undefined, kind: 'Breakdown' | 'Cloze', start: () => Promise<unknown>): MenuItem | null => {
     if (job) return { label: t(`home.prep${kind}Running`, { done: job.done, total: job.total || '…' }), onClick: () => {}, disabled: true };
@@ -385,7 +393,10 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     );
   };
 
-  const { leadEntry, restEntries: shelfEntries } = useMemo(() => splitShelfLead(entries), [entries]);
+  const { leadEntry, restEntries: shelfEntries } = useMemo(
+    () => splitShelfLead(entries, e => e.kind === 'single' && isImage(e.record) && finished(e.record)),
+    [entries, homePic.picCardSlots],
+  );
   const shelfHeading = shelfHeadingKey(activeFilter, !!leadEntry);
   const onlyOneKey = onlyOneKeyFor(activeFilter);
   const filterTabs: [LibraryFilter, DictKey, number][] = [

@@ -42,7 +42,7 @@ const WordRow: React.FC<{
   onToggle: (id: string) => void;
 }> = ({ entry, selected, onToggle }) => {
   const t = useT();
-  const disabled = Boolean(entry.videoMissing || entry.lineMissing);
+  const disabled = Boolean(entry.videoMissing || entry.lineMissing || entry.pictureNoSentence);
   return (
     <button
       type="button"
@@ -80,7 +80,7 @@ const WordRow: React.FC<{
                 <span className="text-[11px] text-mute truncate">{entry.sourceTitle}</span>
               )}
               <Stamp tone="shade" className="shrink-0">
-                {t(entry.videoMissing ? 'speakDrill.wordsVideoDeleted' : 'speakDrill.wordsLineMissing')}
+                {t(entry.pictureNoSentence ? 'speakDrill.wordsPictureNoSentence' : entry.videoMissing ? 'speakDrill.wordsVideoDeleted' : 'speakDrill.wordsLineMissing')}
               </Stamp>
             </div>
           ) : entry.sourceTitle ? (

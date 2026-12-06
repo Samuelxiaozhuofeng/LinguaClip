@@ -3,6 +3,7 @@
 import { getVideoRecord } from './videoStorage';
 import { videoLang } from './deckLang';
 import { dictVoice, type Got } from './dictVoice';
+import { barePictureWord } from './picture/article';
 import { langFromPictureId } from './picture/ids';
 import { bytesToBase64, isTextWithinLimit } from './tts/common';
 import { onTtsSettingsChanged, ttsConfigSignature } from './tts/config';
@@ -187,7 +188,7 @@ const forVideo = async (word: string, videoId: string, waitMs: number) => {
   const r = await getVideoRecord(videoId).catch(() => null);
   const lang = r ? videoLang(r) : langFromPictureId(videoId);
   if (!lang) return null;
-  return { lang, data: await voiceFor(word, lang, waitMs) };
+  return { lang, data: await voiceFor(barePictureWord(word, videoId, lang), lang, waitMs) };
 };
 
 // Blob URLs are kept, never revoked — one small audio clip per recording played this session.
@@ -222,7 +223,7 @@ export const prewarmWordVoice = async (word: string, videoId: string): Promise<b
   const r = await getVideoRecord(videoId).catch(() => null);
   const lang = r ? videoLang(r) : langFromPictureId(videoId);
   if (!lang) return false;
-  return voiceFor.prewarm(word.trim(), lang).catch(() => false);
+  return voiceFor.prewarm(barePictureWord(word.trim(), videoId, lang), lang).catch(() => false);
 };
 
 // For Anki: base64 audio + file extension; undefined on failure, >300 chars, or after 5 s.

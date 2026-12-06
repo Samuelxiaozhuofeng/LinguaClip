@@ -446,7 +446,7 @@ function makeRec(id, lines, over = {}) {
   const synthIds = [];
   let synthIdx = 0;
   const genApi = M.createSpeakDrillApi({
-    now: () => NOW, hasAi: () => true, overCap: () => false,
+    now: () => NOW, uiLang: 'zh', hasAi: () => true, overCap: () => false,
     runChat: async opts => {
       if (opts.messages[0].content.includes('用户刚才说')) {
         return { content: '{"verdict":"natural","note":"很地道！","phrase":"running late","phraseZh":"要迟到了"}', usage: { input: 60, output: 40, est: false } };

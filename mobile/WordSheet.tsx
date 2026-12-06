@@ -51,7 +51,7 @@ export const SegText: React.FC<{ line: Seg[] }> = ({ line }) => (
   <>{line.map((p, k) => typeof p === 'string'
     ? <React.Fragment key={k}>{p}</React.Fragment>
     : 'ruby' in p ? <ruby key={k}>{p.ruby}<rt>{p.rt}</rt></ruby>
-    : isSafeImgUrl(p.img) ? <img key={k} src={new URL(p.img).href} alt="" className="inline h-[1em] align-[-0.12em] mix-blend-multiply" />
+    : isSafeImgUrl(p.img) ? <img key={k} src={new URL(p.img).href} alt="" className="inline h-[1em] align-[-0.12em] mix-blend-multiply dark:invert dark:hue-rotate-180 dark:mix-blend-screen" />
     : null)}</>
 );
 
@@ -231,7 +231,7 @@ export const WordSheet: React.FC<{
         {def.loading && <p className="text-sm text-mute">{t('definition.asking')}</p>}
         {def.dict && def.picked == null && (def.pickNote || def.pickCulture) && (
           <div className="rounded-xl bg-accent-soft px-3.5 py-2.5 flex flex-col gap-1">
-            {def.pickNote && <span className="text-[13px] text-accent font-medium leading-snug">AI：{def.pickNote}</span>}
+            {def.pickNote && <span className="text-[13px] text-accent font-medium leading-snug">{t('ai.notePrefix')}{def.pickNote}</span>}
             {def.pickCulture && <span className="text-[13px] text-ink/85 leading-snug whitespace-pre-line">{def.pickCulture}</span>}
           </div>
         )}
@@ -263,7 +263,7 @@ export const WordSheet: React.FC<{
                     <div className="flex-1 min-w-0 flex flex-col gap-1">
                       <span className="text-[15px] leading-snug">{s.pos && <i className="text-mute mr-1">{s.pos}</i>}{s.phrase && <b className="mr-1">{s.phrase}</b>}<SegText line={s.text} /></span>
                       {s.examples[0] && <span className="font-serif text-sm text-mute"><SegText line={s.examples[0]} /></span>}
-                      {isPicked && def.pickNote && <span className="text-[13px] text-accent leading-snug">AI：{def.pickNote}</span>}
+                      {isPicked && def.pickNote && <span className="text-[13px] text-accent leading-snug">{t('ai.notePrefix')}{def.pickNote}</span>}
                       {isPicked && def.pickCulture && <span className="text-[13px] text-ink/80 leading-snug whitespace-pre-line">{def.pickCulture}</span>}
                       {failed.has(id) && <span role="status" data-testid="keep-word-error" className="text-xs text-accent">{t('m.keepFailed')}</span>}
                     </div>

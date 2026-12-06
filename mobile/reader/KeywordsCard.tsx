@@ -3,7 +3,6 @@
 // Speaker buttons use speakWordAux (dict recording -> Edge TTS -> falls back to playing the keyword's line).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Subtitle, VideoRecord } from '../../types';
-import { getAIConfig } from '../../utils/aiConfig';
 import { canCloze } from '../../utils/aiDrills';
 import type { DictLang } from '../../utils/dictionary';
 import { useT } from '../../utils/i18n';
@@ -57,11 +56,11 @@ export const KeywordsCard: React.FC<{
     let live = true;
     setData(null);
     setPicked(null);
-    if (getAIConfig().autoKeywords === false) return () => { live = false; };
+    if (!keywordsOn()) return () => { live = false; };
     readKeywords(record.id, record.subtitleText).then(saved => {
       if (!live) return;
       if (saved) { setData(saved); return; }
-      if (!keywordsOn() || !canCloze()) return;
+      if (!canCloze()) return;
       setData('wait');
       prepareKeywords(record.id, record.subtitleText, true)
         .then(k => { if (live) setData(k); }, () => { if (live) setData(null); });

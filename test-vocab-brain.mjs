@@ -286,6 +286,20 @@ const M = await import(out);
   const spots = await M.getListenBlindspots('en');
   assert.ok(spots.some(s => s.lemma === 'galaxy'), 'galaxy appears in listen blindspots');
 
+  // A8-7: a lockscreen "missed" event is applied at its own time and only over older listen state:
+  // replaying it (ack failed) changes nothing, and never undoes a later "known".
+  await M.recordVocabListenMissed('en', ['nebula'], 6500, true);
+  let nebBg = await M.getVocabEntry('en', 'nebula');
+  assert.equal(nebBg?.[3], 1, 'bg event sets l=1');
+  assert.equal(nebBg?.[4], 6500, 'bg event is stamped with its own time');
+  await M.recordVocabListenMissed('en', ['nebula'], 6500, true);
+  nebBg = await M.getVocabEntry('en', 'nebula');
+  assert.equal(nebBg?.[4], 6500, 'A8-7: replaying the same bg event does not move the listen clock');
+  await M.recordVocabListenKnown('en', ['nebula'], 6600);
+  await M.recordVocabListenMissed('en', ['nebula'], 6500, true);
+  nebBg = await M.getVocabEntry('en', 'nebula');
+  assert.equal(nebBg?.[3], 2, 'A8-7: a replayed older bg miss must not downgrade a later "known"');
+
   // B2: Real review.recordOutcome with numeric Grade (ReviewSession / mobile Review path!)
   const reviewVid = {
     id: 'vid-rev-1', displayName: 'Review Ep', videoFileName: 'rev.mp4', subtitleFileName: 'rev.srt',

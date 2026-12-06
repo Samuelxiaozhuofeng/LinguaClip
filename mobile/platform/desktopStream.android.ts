@@ -195,15 +195,48 @@ export async function fetchArticleHtml(url: string): Promise<FetchArticleResult>
 export const dictFreqBatch = (lang: string, keys: string[]): Promise<Record<string, DictMetaItem[]>> =>
   invoke<Record<string, DictMetaItem[]>>('dict_freq_batch', { lang, keys }).catch(() => ({}));
 
+let shadowJobSeq = 0;
+const nextShadowJobId = () => `shadow-${Date.now()}-${++shadowJobSeq}`;
+const makeAbortError = () => Object.assign(new Error('Aborted'), { name: 'AbortError' });
+
+export const shadowCancel = (jobId: string): Promise<void> =>
+  invoke<void>('shadow_cancel', { jobId });
+
 export async function shadowTranscribe(args: ShadowTranscribeArgs): Promise<ShadowTranscript> {
-  return invoke<ShadowTranscript>('shadow_transcribe', {
+  const { signal } = args;
+  if (signal?.aborted) throw makeAbortError();
+  const jobId = args.jobId || nextShadowJobId();
+  const raw = invoke<ShadowTranscript>('shadow_transcribe', {
     wavBytes: Array.from(args.wavBytes),
     lang: args.lang,
     engine: args.engine,
     apiKey: args.apiKey ?? null,
     apiUrl: args.apiUrl ?? null,
     model: args.model ?? null,
+    gpu: args.gpu ?? false,
+    gpuName: args.gpuName ?? null,
+    jobId,
   });
+  if (!signal) return raw;
+
+  let onAbort: (() => void) | null = null;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      void shadowCancel(jobId).catch(() => {});
+      reject(makeAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  // Suppress unhandled rejection if Rust returns Err("cancelled") after abort promise already rejected.
+  raw.catch(() => {});
+  try {
+    return await Promise.race([raw, aborted]);
+  } catch (err) {
+    if (signal.aborted) throw makeAbortError();
+    throw err;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export const epubSupported = (): boolean => isAndroidNative();
@@ -234,6 +267,7 @@ export const pictureImportBytes = (_b64: string): Promise<ImportedPicture> => de
 export const pictureFile = async (_name: string): Promise<string | null> => null;
 export const pictureB64 = (_name: string, _maxSide?: number): Promise<string> => desktopOnlyPicture();
 export const picturePackImport = (_packId: string): Promise<ImportedPicture> => desktopOnlyPicture();
+export const pickPicturePaths = async (): Promise<string[]> => [];
 
 // Custom TTS is desktop-only (docs/tts-providers.md): Android keeps its own Edge/dict pipeline.
 export const ttsCustomSupported = (): boolean => false;

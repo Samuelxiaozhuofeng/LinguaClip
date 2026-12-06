@@ -1,10 +1,11 @@
 /**
- * Pure per-card merge logic: bounded 8-entry FSRS revlog replay via real `schedule()`,
+ * Pure per-card merge logic: bounded 8-entry FSRS revlog replay via real FSRS (`replaySchedule()`),
  * signed-timestamp saved/missed flags, mastered vs unmasteredAt/Again/Hard resolution,
  * max ankiAt, and LWW note fields preserving AI explanations (docs/sync.md).
  */
 import type { Grade } from 'ts-fsrs';
-import { schedule, type Reason, type ReviewCard } from './review';
+import type { Reason, ReviewCard } from './review';
+import { replaySchedule } from './reviewSchedule';
 import { compareStamp } from './syncClock';
 import { MAX_REVLOGS, type CardRevLogEntry, type CardSyncMeta, type RevGrade } from './syncTypes';
 
@@ -12,31 +13,6 @@ type FsrsState = ReviewCard['fsrs'];
 
 const REASON_ORDER: Reason[] = ['wrong', 'peek', 'breakdown', 'blur', 'saved', 'lookup', 'missed'];
 const EXTRA_REASONS = new Set<Reason>(['wrong', 'peek', 'breakdown', 'blur', 'lookup']);
-
-const DUMMY_CARD: ReviewCard = {
-  id: '',
-  deck: 'line',
-  videoId: '',
-  videoName: '',
-  text: '',
-  start: 0,
-  end: 0,
-  reasons: [],
-  saved: false,
-  createdAt: 0,
-  fsrs: {
-    due: 0,
-    stability: 0,
-    difficulty: 0,
-    elapsed_days: 0,
-    scheduled_days: 0,
-    learning_steps: 0,
-    reps: 0,
-    lapses: 0,
-    state: 0,
-    last_review: undefined,
-  },
-};
 
 export function sameFsrs(a?: FsrsState, b?: FsrsState): boolean {
   if (!a || !b) return false;
@@ -59,7 +35,7 @@ function cloneFsrs(f: FsrsState): FsrsState {
 }
 
 function replayOne(state: FsrsState, grade: RevGrade, at: number): FsrsState {
-  return schedule({ ...DUMMY_CARD, fsrs: state }, grade as Grade, at).fsrs;
+  return replaySchedule(state, grade as Grade, at);
 }
 
 function cmpLog(a: CardRevLogEntry, b: CardRevLogEntry): number {

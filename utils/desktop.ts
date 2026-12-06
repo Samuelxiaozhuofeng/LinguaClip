@@ -415,6 +415,12 @@ export {
   type ShadowWord, type ShadowTranscript, type ShadowTranscribeArgs, type WhisperDaemonStatus,
 } from './desktopMedia';
 
+export {
+  startImportCommand, cancelImportCommand, openYouTubeLoginCommand,
+  importToolsCommand, probeImportSizesCommand, onImportProgress,
+  type ImportTools, type StartImportArgs,
+} from './desktopImport';
+
 // EPUB import & on-demand local book covers (src-tauri/src/epub.rs).
 export type EpubChapter = { title: string; paragraphs: string[] };
 export type EpubBook = { title: string; author?: string | null; lang?: string | null; coverPath?: string | null; chapters: EpubChapter[] };
@@ -460,4 +466,9 @@ export const isPictureFile = (path: string): boolean => ALL_PICTURE_EXTS.include
 export async function pickPicturePath(): Promise<string | null> {
   const selected = await open({ multiple: false, filters: [{ name: 'Image', extensions: PICTURE_EXTS }] });
   return typeof selected === 'string' ? selected : null;
+}
+export async function pickPicturePaths(): Promise<string[]> {
+  const selected = await open({ multiple: true, filters: [{ name: 'Image', extensions: PICTURE_EXTS }] });
+  if (Array.isArray(selected)) return selected.filter((p): p is string => typeof p === 'string' && p.length > 0);
+  return typeof selected === 'string' && selected ? [selected] : [];
 }

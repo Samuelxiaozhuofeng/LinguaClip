@@ -20,7 +20,7 @@ const MAX_IMPORT_SIDE: u32 = 1600;
 const DEFAULT_B64_MAX_SIDE: u32 = 1024;
 const JPEG_QUALITY: u8 = 85;
 const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
-const HEIC_UNSUPPORTED_ERR: &str = "当前平台暂不支持 HEIC 图片，请先转为 JPG 后再导入";
+const HEIC_UNSUPPORTED_ERR: &str = "picture:heic_unsupported";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportedPicture {
@@ -389,3 +389,33 @@ pub async fn picture_pack_import(
 #[cfg(test)]
 #[path = "picture_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fix_tests {
+  use super::*;
+
+  #[test]
+  fn a9_6_non_macos_heic_returns_stable_error_code_without_chinese() {
+    let dir = std::env::temp_dir().join(format!("lc-pic-a96-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
+
+    // File with .jpg extension whose contents are actually HEIC (detected by bytes)
+    let fake_jpg = dir.join("renamed.jpg");
+    fs::write(&fake_jpg, heic_bytes).unwrap();
+    let err_path = import_path_to_dir(&dir, &fake_jpg, false).unwrap_err();
+    assert_eq!(err_path, "picture:heic_unsupported");
+
+    // File with .heic extension
+    let heic_file = dir.join("photo.heic");
+    fs::write(&heic_file, heic_bytes).unwrap();
+    let err_heic_ext = import_path_to_dir(&dir, &heic_file, false).unwrap_err();
+    assert_eq!(err_heic_ext, "picture:heic_unsupported");
+
+    // Raw bytes path (e.g. clipboard paste)
+    let err_bytes = import_bytes_to_dir(&dir, heic_bytes, false).unwrap_err();
+    assert_eq!(err_bytes, "picture:heic_unsupported");
+
+    let _ = fs::remove_dir_all(&dir);
+  }
+}

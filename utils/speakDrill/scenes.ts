@@ -97,16 +97,17 @@ export const SCENE_LEXICONS: Record<SceneChip, SceneLexicon> = {
 export const isBuiltinScene = (query: string): query is SceneChip =>
   (SCENE_CHIPS as readonly string[]).includes(query.trim());
 
-/** 取内置场景某语种的词表；未单列语种（如 no / it / pt）退回 en 词表，并保留中文译文词表。 */
-export function sceneTermsFor(chip: SceneChip, lang: string): { target: string[]; zh: string[] } {
+/** 取内置场景某语种的词表；未单列语种（如 no / it / pt）退回 en 词表。
+ *  zh 字段 = 译文检索词，跟界面语言：中文界面用中文词表，英文界面用英文词表（译文缓存是英文）。 */
+export function sceneTermsFor(chip: SceneChip, lang: string, uiLang: 'zh' | 'en' = 'zh'): { target: string[]; zh: string[] } {
   const lex = SCENE_LEXICONS[chip];
   const key = lang.toLowerCase().split(/[-_]/)[0] as keyof SceneLexicon;
   const target = (key !== 'zh' && key in lex) ? lex[key] : lex.en;
-  return { target, zh: lex.zh };
+  return { target, zh: uiLang === 'en' ? lex.en : lex.zh };
 }
 
-/** 自由输入词拆分（没配 AI 时的本地关键词兜底）。 */
-export function extractQueryTerms(query: string): { target: string[]; zh: string[] } {
+/** 自由输入词拆分（没配 AI 时的本地关键词兜底）。英文界面下拉丁词（≥3 个字母）也拿去匹配英文译文。 */
+export function extractQueryTerms(query: string, uiLang: 'zh' | 'en' = 'zh'): { target: string[]; zh: string[] } {
   const clean = query.trim();
   if (!clean) return { target: [], zh: [] };
   const rawParts = clean
@@ -124,6 +125,7 @@ export function extractQueryTerms(query: string): { target: string[]; zh: string
       }
     } else {
       target.push(p);
+      if (uiLang === 'en' && /^[a-z][a-z'-]{2,}$/i.test(p)) zh.push(p);
     }
   }
   if (!target.length && !zh.length) {
@@ -182,7 +184,12 @@ function matchZhLine(zhText: string | null, zhTerms: string[]): number {
   const hay = zhText.toLowerCase();
   let hits = 0;
   for (const t of zhTerms) {
-    if (t && hay.includes(t.toLowerCase())) hits++;
+    if (!t) continue;
+    const term = t.toLowerCase();
+    // 拉丁字母词（英文界面的译文检索词）按整词匹配，免得 ice 命中 price；中文照旧子串。
+    if (/^[a-z][a-z\s'-]*$/.test(term)) {
+      if (new RegExp(`\\b${term}\\b`).test(hay)) hits++;
+    } else if (hay.includes(term)) hits++;
   }
   return hits;
 }

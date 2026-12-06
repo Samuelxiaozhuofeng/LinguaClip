@@ -55,9 +55,27 @@ export const getPracticeConfig = (): PracticeConfig => {
   }
 };
 
+// Same-tab listeners live in this set; other tabs hear the native `storage` event (see subscribePracticeConfig).
+const practiceListeners = new Set<() => void>();
+const notifyPracticeConfig = () => {
+  practiceListeners.forEach(fn => { try { fn(); } catch { /* isolate */ } });
+};
+
 export const savePracticeConfig = (config: PracticeConfig) => {
   localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify(config));
   touchSyncSetting(STORAGE_KEY_PRACTICE);
+  notifyPracticeConfig();
+};
+
+export const subscribePracticeConfig = (fn: () => void): (() => void) => {
+  practiceListeners.add(fn);
+  const canListen = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  const onStorage = (e: StorageEvent) => { if (!e.key || e.key === STORAGE_KEY_PRACTICE) fn(); };
+  if (canListen) window.addEventListener('storage', onStorage);
+  return () => {
+    practiceListeners.delete(fn);
+    if (canListen) window.removeEventListener('storage', onStorage);
+  };
 };
 
 // Local-only auto-enable of `saveClips` when enabling sync: writes raw JSON without filling
@@ -70,6 +88,7 @@ export const enableLocalSaveClipsIfUnset = (): boolean => {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
     if ((parsed as PracticeConfig).saveClips !== undefined) return false;
     localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify({ ...parsed, saveClips: true }));
+    notifyPracticeConfig();
     return true;
   } catch {
     return false;
@@ -92,6 +111,7 @@ const patchLocalPracticeField = (field: string, value: unknown) => {
     let raw: Record<string, unknown> = {};
     try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_PRACTICE) || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed; } catch { /* corrupt: start fresh */ }
     localStorage.setItem(STORAGE_KEY_PRACTICE, JSON.stringify({ ...raw, [field]: value }));
+    notifyPracticeConfig();
   } catch { /* stays for this session only */ }
 };
 export const setHomeLayout = (layout: HomeLayout) => patchLocalPracticeField('homeLayout', layout);
@@ -107,6 +127,7 @@ export const getSpeakOutput = () => getPracticeConfig().speakOutput === true;
 export const getStoryStudio = () => getPracticeConfig().storyStudio !== false;
 export const getCondensedPlay = () => getPracticeConfig().condensedPlay === true;
 export const getPictureWords = () => getPracticeConfig().pictureWords !== false;
+export const getPictureAutoZoom = () => getPracticeConfig().pictureAutoZoom !== false;
 // Local-only (docs/picture.md「找出物品后提前准备发音」): default off; may spend paid TTS ahead of time.
 export const getPicturePrewarmVoice = () =>
   (getPracticeConfig() as PracticeConfig & { picturePrewarmVoice?: boolean }).picturePrewarmVoice === true;
@@ -130,7 +151,7 @@ export const setSpeakDrillBand = (band: SpeakDrillBand) =>
 export const getUserLevel = (): Level | null => getCustomConfig().level;
 export const setUserLevel = (level: Level | null) => saveCustomConfig({ ...getCustomConfig(), level });
 export const setPracticeFlag = (
-  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping' | 'pictureWords',
+  key: 'masteredBtn' | 'weekStats' | 'todayBar' | 'looseJudge' | 'subtitleMask' | 'slowReplay' | 'vocabPct' | 'vocabMarks' | 'crossAppear' | 'shadowing' | 'relistenOn' | 'speakOutput' | 'storyStudio' | 'condensedPlay' | 'speakDrill' | 'speakDrillTyping' | 'pictureWords' | 'pictureAutoZoom',
   on: boolean,
 ) => savePracticeConfig({ ...getPracticeConfig(), [key]: on } as PracticeConfig);
 

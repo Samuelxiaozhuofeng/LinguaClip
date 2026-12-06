@@ -183,7 +183,7 @@ assert.deepEqual(cleanedSegs[2], { ruby: '食べる', rt: 'たべる' });
 
 // SegText SSR output checks: safe https img, ruby/rt, text escaping, unsafe imgs dropped
 const rendered = renderSegText(mixedSegs);
-assert.ok(rendered.includes('<img src="https://www.esdict.cn/tmp/wordimg/g1.png" alt="" class="inline h-[1em] align-[-0.12em] mix-blend-multiply"/>'));
+assert.ok(rendered.includes('<img src="https://www.esdict.cn/tmp/wordimg/g1.png" alt="" class="inline h-[1em] align-[-0.12em] mix-blend-multiply dark:invert dark:hue-rotate-180 dark:mix-blend-screen"/>'));
 assert.ok(rendered.includes('<ruby>食べる<rt>たべる</rt></ruby>'));
 assert.ok(rendered.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
 assert.ok(!rendered.includes('javascript:'), 'javascript: img must never render');

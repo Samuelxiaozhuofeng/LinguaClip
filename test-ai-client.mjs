@@ -48,7 +48,7 @@ assert.deepEqual(
 );
 
 // --- 2. Bundle real utils/aiClient.ts + utils/aiUsage.ts + utils/aiConfig.ts ---
-const store = {};
+const store = { linguaclip_lang: 'zh' }; // Chinese UI at load: utils/i18n.ts reads it once
 globalThis.localStorage = {
   getItem: k => store[k] ?? null,
   setItem: (k, v) => { store[k] = String(v); },

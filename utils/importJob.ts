@@ -1,8 +1,11 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { VideoRecord } from '../types';
 import { dialog } from '../components/Dialog';
-import { fileNameFromPath, isAudioPath, needsConvert, onYouTubePick, onYouTubeRetry, pathExists, trashFile, youtubePickDone, youtubePickError } from './desktop';
+import {
+  cancelImportCommand, fileNameFromPath, importToolsCommand, isAudioPath, needsConvert, onImportProgress,
+  onYouTubePick, onYouTubeRetry, openYouTubeLoginCommand, pathExists, probeImportSizesCommand,
+  startImportCommand, trashFile, youtubePickDone, youtubePickError, type ImportTools,
+} from './desktop';
+import { canYouTubeLogin, formatImportError, isCookieError } from './importError';
 import { IS_WINDOWS } from './platform';
 import { loadImportLang, saveImportLang } from './importLangs';
 import { getYouTubeQuality } from './youtube';
@@ -98,62 +101,10 @@ export function youtubeVideoIdFromUrl(input: string): string | null {
   }
 }
 
-// YouTube's bot gate has several wordings; they all mean "cookies missing or stale".
-export function isCookieError(raw: string): boolean {
-  return /Sign in to confirm|needs to be reloaded|confirm you.re not a bot|not a bot/i.test(raw);
-}
-
-// Only the Mac can sign in (its own Chrome profile); Windows has no way yet (docs/youtube.md「登录」).
-export const canYouTubeLogin = (raw: string) => isCookieError(raw) && !IS_WINDOWS;
+export { canYouTubeLogin, formatImportError, isCookieError, type ImportTools };
 
 export async function openYouTubeLogin(): Promise<void> {
-  await invoke('open_youtube_login');
-}
-
-// Records store the RAW error and translate here at render time, so switching
-// language re-translates it. Pre-existing records already hold a translated
-// sentence; it matches nothing below and falls through unchanged.
-export function formatImportError(raw: string): string {
-  if (isCookieError(raw)) return t(IS_WINDOWS ? 'import.needCookiesWindows' : 'import.needCookies');
-  if (raw.startsWith('missing-model:')) {
-    return t('import.missingModel', { name: raw.slice('missing-model:'.length) });
-  }
-  if (raw.startsWith('missing:')) {
-    return t('import.missingTool', { name: raw.slice('missing:'.length) });
-  }
-  if (raw.startsWith('ytSetup:')) {
-    return t('import.failedYtSetup', { detail: raw.slice('ytSetup:'.length) });
-  }
-  if (raw.startsWith('convertSetup:')) {
-    return t('import.failedConvertSetup', { detail: raw.slice('convertSetup:'.length) });
-  }
-  if (raw.startsWith('setup:')) {
-    return t('import.failedSetup', { detail: raw.slice('setup:'.length) });
-  }
-  if (raw === 'podcast:format') return t('import.podcastFormat');
-  if (raw === 'bad-lang') return t('import.badLang');
-  if (raw.startsWith('download:')) {
-    return t('import.failedDownload', { detail: raw.slice('download:'.length) });
-  }
-  // Codecs our Windows decoder lacks (Opus, AC-3…): the raw text is jargon.
-  if (/^extract:.*unsupported codec/.test(raw)) return t('import.extractCodec');
-  if (raw === 'extract:no audio track') return t('import.extractNoAudio');
-  if (raw === 'convert:nosubs') return t('import.convertNoSubs');
-  if (raw.startsWith('convert:')) return t('import.failedConvert', { detail: raw.slice('convert:'.length) });
-  if (raw.startsWith('extract:')) {
-    return t('import.failedExtract', { detail: raw.slice('extract:'.length) });
-  }
-  if (raw === 'cloud:key') return t('import.cloudKey');
-  if (raw === 'cloud:toolarge') return t('import.cloudTooLarge');
-  if (raw === 'cloud:empty') return t('import.cloudEmpty');
-  if (raw.startsWith('cloud:quota:')) return t('import.cloudQuota', { detail: raw.slice('cloud:quota:'.length) });
-  if (raw.startsWith('cloud:network:')) return t('import.cloudNetwork', { detail: raw.slice('cloud:network:'.length) });
-  if (raw.startsWith('cloud:denied:')) return t('import.cloudDenied', { detail: raw.slice('cloud:denied:'.length) });
-  if (raw.startsWith('cloud:')) return t('import.cloudFailed', { detail: raw.slice('cloud:'.length) });
-  if (raw.startsWith('transcribe:')) {
-    return t('import.failedTranscribe', { detail: raw.slice('transcribe:'.length) });
-  }
-  return raw;
+  await openYouTubeLoginCommand();
 }
 
 // A local import's extras (all optional; none = convert only what will not play, transcribe).
@@ -230,12 +181,12 @@ async function startImport(
   await VideoStorage.updateVideoRecord(record);
   notify();
   try {
-    await invoke('start_import', { id, source, lang, quality, ...engineArgs(), ...jobArgs(record.importJob!), name: episode?.podcast.name ?? null });
+    await startImportCommand({ id, source, lang, quality, ...engineArgs(), ...jobArgs(record.importJob!), name: episode?.podcast.name ?? null });
     return true;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     await VideoStorage.updateVideoWith(id, rec => rec.importJob
-      ? { ...rec, importJob: { ...rec.importJob, error: formatImportError(detail) } }
+      ? { ...rec, importJob: { ...rec.importJob, error: detail } }
       : null);
     notify();
     notifyYouTubeError(source, detail);
@@ -246,7 +197,7 @@ async function startImport(
 // Stops a queued or running import (the record is being deleted). Nothing to
 // stop is fine: the job may have just finished.
 export function cancelImport(id: string): Promise<void> {
-  return invoke('cancel_import', { id });
+  return cancelImportCommand(id);
 }
 
 export function startUrlImport(url: string, lang: string, quality: ImportQuality = 1080): Promise<boolean> {
@@ -307,7 +258,7 @@ export function retryImport(id: string, convert = false): Promise<boolean> {
     try {
       // Uses the engine picked in Settings now, not the one this card started
       // with: switching to the cloud after a failed download is a way out.
-      await invoke('start_import', { id, source, lang, quality, ...engineArgs(), ...args, name: rec.podcast?.name ?? null });
+      await startImportCommand({ id, source, lang, quality, ...engineArgs(), ...args, name: rec.podcast?.name ?? null });
       return true;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -321,18 +272,16 @@ export function retryImport(id: string, convert = false): Promise<boolean> {
   return run;
 }
 
-export type ImportTools = { whisper: boolean; youtube: boolean };
-
 // whisper: the transcription parts for the model picked in Settings are on this
 // machine (else the first local import downloads them). youtube: yt-dlp is
 // installed by hand, so the link box is worth showing.
 export async function importTools(): Promise<ImportTools> {
   const { model, gpu } = engineArgs();
-  return invoke('import_tools', { model: model ?? getTranscribeConfig().localModel, gpu });
+  return importToolsCommand(model ?? getTranscribeConfig().localModel, gpu);
 }
 
 export async function probeImportSizes(url: string): Promise<QualitySizes> {
-  return invoke('probe_import_sizes', { url: url.trim() });
+  return probeImportSizesCommand<QualitySizes>(url.trim());
 }
 
 function srtNameFromVideo(videoPath: string): string {
@@ -367,6 +316,10 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
     const finished = await VideoStorage.updateVideoWith(rec.id, r => {
       if (!r.importJob) return null;
       const subtitleText = own ? r.subtitleText : recut ?? track ?? '';
+      const totalSubtitles = parseSRT(subtitleText).length;
+      if (totalSubtitles === 0) {
+        return { ...r, importJob: { ...r.importJob, error: 'transcribe:empty' } };
+      }
       const rest = { ...r };
       delete rest.importJob;
       return {
@@ -376,11 +329,15 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
         videoPath,
         subtitleText,
         subtitleFileName: own ? r.subtitleFileName : srtNameFromVideo(videoPath),
-        totalSubtitles: parseSRT(subtitleText).length,
+        totalSubtitles,
         lastPracticed: Date.now(),
       };
     });
     if (!finished) return;
+    if (finished.importJob) {
+      if (finished.importJob.error) notifyYouTubeError(rec.importJob.source, finished.importJob.error);
+      return;
+    }
     const { subtitleText } = finished;
     if (rec.importJob.trashOriginal) await trashOriginal(rec.id, rec.importJob.source, videoPath);
     // Opted-in AI prep starts in the background; the shelf shows its progress.
@@ -448,8 +405,8 @@ function enqueueProgress(payload: ImportProgressPayload): void {
 
 // Also takes the YouTube window's picks: only this (main) window writes records.
 export async function startImportListener(): Promise<() => void> {
-  const offProgress = await listen<ImportProgressPayload>('import-progress', event => {
-    enqueueProgress(event.payload);
+  const offProgress = await onImportProgress<ImportProgressPayload>(payload => {
+    enqueueProgress(payload);
   });
   // Reuse an in-flight or failed YouTube import for the same video id so retries from
   // either window (or re-clicking the pill) never create a duplicate card.
@@ -490,7 +447,7 @@ export async function markInterruptedJobs(): Promise<void> {
   for (const rec of records) {
     if (!rec.importJob || rec.importJob.error) continue;
     await VideoStorage.updateVideoWith(rec.id, r => r.importJob && !r.importJob.error
-      ? { ...r, importJob: { ...r.importJob, error: t('import.errorInterrupted') } }
+      ? { ...r, importJob: { ...r.importJob, error: 'interrupted' } }
       : null);
     changed = true;
   }

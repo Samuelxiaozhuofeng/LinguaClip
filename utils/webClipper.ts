@@ -76,54 +76,126 @@ function visibleTextLen(raw: string): number {
   return decoded.replace(/[ \t\u00a0\r\n]+/g, ' ').trim().length;
 }
 
-// Linear-time HTML comment stripper (safe even with many unclosed `<!--`).
-function stripHtmlComments(html: string): string {
-  let start = html.indexOf('<!--');
-  if (start < 0) return html;
+// End of the tag whose name ends at `from`: the first `>` outside a quoted attribute value
+// (a quote only opens right after `=`), or -1 when a value quote never closes.
+function findTagEnd(html: string, from: number, lastQuote: { '"': number; "'": number }): number {
+  let afterEq = false;
+  for (let i = from; i < html.length; i++) {
+    const c = html[i];
+    if (c === '>') return i;
+    if (c === '=') { afterEq = true; continue; }
+    if (afterEq && (c === '"' || c === "'")) {
+      if (i >= lastQuote[c]) return -1;
+      i = html.indexOf(c, i + 1);
+      afterEq = false;
+      continue;
+    }
+    if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r' && c !== '\f') afterEq = false;
+  }
+  return -1;
+}
+
+function escapeQuotedAngles(tag: string): string {
+  return tag.replace(/(=\s*)("[^"]*"|'[^']*')/g, (_, eq: string, v: string) =>
+    eq + v.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+}
+
+// Single-pass linear-time raw-text (<script>/<style>) and HTML comment stripper.
+// Matches HTML5 DATA-state precedence: every start tag is skipped as a whole (so `<script>` or `<!--`
+// written inside a quoted attribute value is just text), `<script>`/`<style>` consume raw text up to
+// their literal closing tag (ignoring `<!--`, `<iframe`, or `'<script></scr'+'ipt>'` inside JS/CSS),
+// while `<!--` outside raw-text elements consumes up to `-->` (ignoring commented-out `<script>`).
+function stripRawTextAndComments(html: string): string {
+  const tokenRe = /<!--|<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/g;
+  const scriptCloseRe = /<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
+  const styleCloseRe = /<\/style(?:[\t\n\f\r /][^>]*)?>/gi;
+  const lastQuote = { '"': html.lastIndexOf('"'), "'": html.lastIndexOf("'") };
   const out: string[] = [];
   let cursor = 0;
-  while (start >= 0) {
-    out.push(html.slice(cursor, start));
-    const end = html.indexOf('-->', start + 4);
-    if (end < 0) {
+  let m: RegExpExecArray | null;
+
+  while ((m = tokenRe.exec(html)) !== null) {
+    if (m[0] === '<!--') {
+      out.push(html.slice(cursor, m.index));
+      const end = html.indexOf('-->', m.index + 4);
+      if (end < 0) {
+        cursor = html.length;
+        break;
+      }
+      out.push(' ');
+      cursor = end + 3;
+      tokenRe.lastIndex = cursor;
+      continue;
+    }
+
+    const attrsStart = m.index + m[0].length;
+    let openEnd = findTagEnd(html, attrsStart, lastQuote);
+    if (openEnd < 0) openEnd = html.indexOf('>', attrsStart);
+    if (openEnd < 0) break;
+    tokenRe.lastIndex = openEnd + 1;
+    const tag = m[1].toLowerCase();
+    if (m[0][1] === '/' || (tag !== 'script' && tag !== 'style')) {
+      // Later stages end a tag at its first `>`: hand them the tag with `<` / `>` inside
+      // quoted values escaped, so `title="a > <nav>"` can't cut it short or open a fake tag.
+      const full = html.slice(m.index, openEnd + 1);
+      if (full.indexOf('<', 1) >= 0 || full.indexOf('>') < full.length - 1) {
+        out.push(html.slice(cursor, m.index), escapeQuotedAngles(full));
+        cursor = openEnd + 1;
+      }
+      continue;
+    }
+
+    out.push(html.slice(cursor, m.index));
+    const rawAttrs = html.slice(attrsStart, openEnd);
+    if (/(?:^|[\s"'])\/$/.test(rawAttrs.trimEnd())) {
+      out.push(' ');
+      cursor = openEnd + 1;
+      continue;
+    }
+
+    const closeRe = tag === 'script' ? scriptCloseRe : styleCloseRe;
+    closeRe.lastIndex = openEnd + 1;
+    const cm = closeRe.exec(html);
+    if (!cm) {
       cursor = html.length;
       break;
     }
     out.push(' ');
-    cursor = end + 3;
-    start = html.indexOf('<!--', cursor);
+    cursor = cm.index + cm[0].length;
+    tokenRe.lastIndex = cursor;
   }
+
   if (cursor < html.length) out.push(html.slice(cursor));
   return out.join('');
 }
 
-// Remove paired boilerplate tags (script/style/nav/header/footer/aside/...) handling nesting properly.
+// Remove paired boilerplate tags (nav/header/footer/aside/iframe/...) after raw script/style and comments are stripped.
 function removeIgnoredElements(html: string): string {
-  const noComments = stripHtmlComments(html);
   const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s[^>]*)?)>/g;
   const out: string[] = [];
   const skipStack: string[] = [];
   let cursor = 0;
   let m: RegExpExecArray | null;
 
-  while ((m = tagRe.exec(noComments)) !== null) {
+  while ((m = tagRe.exec(html)) !== null) {
     const [full, slash, rawName, rawAttrs = ''] = m;
     const selfClose = rawAttrs.trimEnd().endsWith('/');
     const name = rawName.toLowerCase();
     if (skipStack.length === 0) {
-      out.push(noComments.slice(cursor, m.index));
+      out.push(html.slice(cursor, m.index));
     }
     cursor = m.index + full.length;
 
     if (!slash && !selfClose && STRIP_TAGS.has(name)) {
       skipStack.push(name);
-    } else if (slash && skipStack.length > 0 && skipStack[skipStack.length - 1] === name) {
-      skipStack.pop();
+    } else if (slash && skipStack.length > 0) {
+      const idx = skipStack.lastIndexOf(name);
+      if (idx >= 0) skipStack.length = idx;
     } else if (skipStack.length === 0) {
       out.push(full);
     }
   }
-  if (skipStack.length === 0) out.push(noComments.slice(cursor));
+  if (skipStack.length === 0) out.push(html.slice(cursor));
   return out.join('');
 }
 
@@ -396,8 +468,9 @@ function extractTitle(rawHtml: string, sourceUrl?: string): string {
 /** Extract clean title and main-body paragraphs from raw HTML (Readability-style). */
 export function extractArticleFromHtml(html: string, sourceUrl?: string): ExtractedArticle {
   if (!html || !html.trim()) return { title: '', paragraphs: [], text: '' };
-  const title = extractTitle(html, sourceUrl);
-  const cleaned = removeIgnoredElements(html);
+  const noRaw = stripRawTextAndComments(html);
+  const title = extractTitle(noRaw, sourceUrl);
+  const cleaned = removeIgnoredElements(noRaw);
   const best = findBestContainer(cleaned);
 
   let paragraphs = best

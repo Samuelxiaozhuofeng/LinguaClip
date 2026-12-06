@@ -2,10 +2,11 @@
 // 实现分在：utils/speakDrill/*（选句、排期、场景、AI）、pro/transPrep.ts（只补挑中的译文）、
 // utils/speakAsr.ts（识别）、components/SpeakDrill*.tsx（界面）。改签名要同时改所有调用方。
 
+import type { PictureBox } from '../../types';
 import type { Level } from '../customPick';
 
 /** 句子来自哪类素材：决定画面区放什么、原声怎么取。 */
-export type DrillSourceKind = 'video' | 'podcast' | 'article' | 'starter' | 'ai';
+export type DrillSourceKind = 'video' | 'podcast' | 'article' | 'starter' | 'picture' | 'ai';
 
 /** 这句为什么被挑进本轮（首屏汇总和卡片角标用）。 */
 export type DrillReason = 'due' | 'saved' | 'word' | 'phrase' | 'recent' | 'fallback' | 'scene' | 'ai';
@@ -37,6 +38,9 @@ export interface DrillItem {
   sourceTitle: string;
   /** 播客 / 文章封面（可选）。 */
   coverUrl?: string;
+  /** 图片生词卡：场景图文件名与物品框（可选）。 */
+  pictureImage?: string;
+  pictureBox?: PictureBox;
   /** AI 句：所属场景组、合成语音文件绝对路径（没有就用系统朗读）。 */
   aiGroup?: string;
   audioPath?: string;
@@ -139,7 +143,9 @@ export interface DrillWordEntry {
   videoMissing: boolean;
   /** 原视频仍在，但原句在改过的字幕里找不到时为 true：列表灰掉写「原句在字幕里找不到了」，开练跳过。 */
   lineMissing: boolean;
-  /** 同一句去重键：`${videoId}|${start.toFixed(2)}`。 */
+  /** 图片词卡没有例句（或缺少中文句意）时为 true：列表灰掉写「图片词，没有例句」，不标原视频已删。 */
+  pictureNoSentence?: boolean;
+  /** 同一句去重键：`${videoId}|${start.toFixed(2)}`（无 slot 时退回卡键）。 */
   sentenceKey: string;
 }
 
@@ -213,9 +219,10 @@ export interface SpeakAsrApi {
 }
 
 // ---- 由 pro/transPrep.ts 实现（只补挑中的译文）----
-/** 只翻 indices 这几行（带前 1–2 行只读语境），按行合并写回 <id>.trans.json，返回 行号 → 中文。 */
+/** 只翻 indices 这几行（带前 1–2 行只读语境），按行合并写回 <id>.trans.json，返回 行号 → 提示（`to` 语言）。
+ *  background 默认 true（受每日用量上限）；开口练开练补译是用户点的，传 false。 */
 export type TranslateSelectedLines = (
   recordId: string,
   indices: number[],
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; background?: boolean; to?: 'zh' | 'en' },
 ) => Promise<Record<number, string>>;

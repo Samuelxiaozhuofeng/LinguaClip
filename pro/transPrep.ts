@@ -53,7 +53,7 @@ export type TransPatch = Record<number, string | null | undefined> | readonly (s
 
 export interface TranslateSelectedOpts {
   signal?: AbortSignal;
-  /** Default true so speak-drill fills respect dailyTokenCap; pass false to bypass cap. */
+  /** Default true = respects dailyTokenCap; speak-drill passes false (the user opened the drill, a user-triggered call). */
   background?: boolean;
   to?: TransTo;
   /** Optional raw SRT override (for tests or callers that already loaded it). */
