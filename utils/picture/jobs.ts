@@ -8,7 +8,7 @@ import type { BoxFormat } from './boxes';
 import { defaultDetectQueue, type DetectQueueItemInput, type DetectQueueOptions, type DetectQueueSnapshot } from './detectQueue';
 import { encodePictureError } from './errors';
 import { applyDetectedPicture, getPictureRecord, getPictureRecordStrict, updatePictureData } from './store';
-import { prewarmPictureVoices } from './prewarmVoice';
+import { cancelPrewarm, prewarmPictureVoices } from './prewarmVoice';
 import { detectPictureImage, detectSingleBox, fillItemMeanings } from './vision';
 import { filterIgnoredItems, ignoredWordsForPrompt } from './ignore';
 
@@ -223,6 +223,8 @@ function runDetectJobDirect(
       const sourceLine = startRec.picture.source?.line;
 
       notices.delete(id);
+      // A new detection starts: the old items' voice queue, progress and "N not fetched" note go now.
+      cancelPrewarm(id);
       // Clear previous detect error without bumping rev.
       if (startRec.picture.detect?.error) {
         await updatePictureData(id, cur => {

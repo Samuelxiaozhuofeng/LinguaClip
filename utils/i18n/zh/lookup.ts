@@ -109,7 +109,7 @@ export const zhLookup: Record<keyof typeof enLookup, string> = {
   'localDict.kindFreq': '词频表',
   'localDict.kindPitch': '音调库',
   'tts.modeLabel': '朗读用',
-  'tts.modeHint': '用于全 App 的单词与短句朗读；整篇有声课文仍用 Edge。',
+  'tts.modeHint': '用于全 App 的单词与短句朗读。选了付费服务就只用它：不再先放词典录音，网络不稳会自动重试，实在取不到就不出声、不换别的声音。整篇有声课文仍用 Edge。',
   'tts.modeEdge': 'Edge（免费，默认）',
   'tts.modeCustom': '自带 Key 的服务',
   'tts.foldTitle': '发音服务配置',

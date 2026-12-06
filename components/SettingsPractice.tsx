@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Seg } from './ui';
 import { useT } from '../utils/i18n';
+import { stopAllPrewarm } from '../utils/picture/prewarmVoice';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
   getCondensedPlay, getLooseJudge, getPictureAutoZoom, getPicturePrewarmVoice, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
@@ -113,7 +114,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
               hint={t('picture.prewarmVoiceHint')}
               checked={prewarmVoice}
               highlighted={highlightId === 's-picture-prewarm'}
-              onChange={v => { setPrewarmVoice(v); setPicturePrewarmVoice(v); onSaved?.(); }}
+              onChange={v => { setPrewarmVoice(v); setPicturePrewarmVoice(v); if (!v) stopAllPrewarm(); onSaved?.(); }}
             />
           )}
           {pictureWords && <SettingsPictureIgnore highlighted={highlightId === 's-picture-ignore'} />}

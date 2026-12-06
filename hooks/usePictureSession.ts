@@ -6,6 +6,7 @@ import { hitItem, hitTarget, judgePictureAnswer, type PictureJudgeResult } from 
 import { confirmTapSlot, stepPictureNavSlot, stepPictureNavSlotTab } from '../utils/picture/nav';
 import { buildQuizOrder, createDelayedTask, speakPictureWordOnce, type DelayedTask } from '../utils/picture/sessionHelpers';
 import { loadClip, playClip, releaseClip, stopClip, type Clip } from '../utils/speech';
+import { isCustomTtsActive } from '../utils/tts/route';
 import { wordVoiceUrl } from '../utils/wordVoice';
 import type { PicturePracticeMode } from '../components/PictureStage';
 
@@ -99,8 +100,8 @@ export function usePictureSession(params: UsePictureSessionParams) {
     stopAudio();
   }, [clearAdvance, stopAudio]);
 
-  // Pronunciation: always dictionary -> routed TTS (wordVoiceUrl); on empty/failure fall back
-  // directly to system speech without re-entering loadClip / synthesizeTts.
+  // Pronunciation: wordVoiceUrl (free: dictionary -> Edge; paid: chosen service only); on empty/failure free mode
+  // falls back to system speech, paid mode stays silent — never re-entering loadClip / synthesizeTts.
   const sayWord = useCallback((word: string) => {
     const clean = word.trim();
     if (!clean) return;
@@ -119,6 +120,7 @@ export function usePictureSession(params: UsePictureSessionParams) {
         playClip(clip);
       },
       isCurrent: () => seq === speakSeq.current,
+      noSystemFallback: () => isCustomTtsActive(),
     });
   }, [recordId, lang, stopAudio]);
 

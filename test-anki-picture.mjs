@@ -315,11 +315,13 @@ const desktopStub = (ankiGlobal, cutImpl) => `
   assert.deepEqual(findSourceCalls, ['vid-reg']);
   assert.equal(cutCalls.length, 1);
   assert.deepEqual(wordClipCalls, ['coffee']);
-  // 301-char word must be dropped before hitting dictVoice/synthesizeSpeech; video card must not hit wordVoice when wordVoice='clip'
+  // Paid TTS: Anki word audio = the chosen service only (no dictionary). 301-char word dropped before any request;
+  // video card must not hit wordVoice when wordVoice='clip'; 404 is not retried (one call for 'ghost').
+  assert.deepEqual(voiceCalls.filter(v => v.word), [], 'paid mode never asks the dictionary for Anki word audio');
   assert.deepEqual(
-    voiceCalls.filter(v => v.word).map(v => `${v.lang}:${v.word}`),
-    ['en:kettle', 'en:ghost'],
-    'bypassed wordVoice=clip for picture cards, dropped >300 chars, skipped video card',
+    voiceCalls.filter(v => v.synth).map(v => v.synth),
+    ['kettle', 'ghost'],
+    'bypassed wordVoice=clip for picture cards, dropped >300 chars, skipped video card, 404 not retried',
   );
 
   // Regression: normal video card behavior unchanged

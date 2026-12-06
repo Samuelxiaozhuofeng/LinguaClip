@@ -11,7 +11,8 @@ import { getLang } from '../utils/i18n';
 // It never touches progress: the line index only moves when the user finishes
 // the last step and Studio calls onContinue. A line prepared from the shelf
 // (utils/breakdownPrep.ts) skips the AI wait; only its clips are made here.
-// In paid TTS mode, each step is synthesized on demand when reached (never prefetched).
+// In paid TTS mode, each step is synthesized on demand when reached (never prefetched); a failed (silent) clip is
+// never kept, so the next play asks again.
 
 export type BreakdownState =
   | { status: 'idle' }
@@ -26,6 +27,8 @@ export function useBreakdown(currentSub: Subtitle | undefined, recordId: string 
   const stepLoading = useRef(new Map<number, Promise<Clip>>());
   const activeStep = useRef(0);
   const clipLang = useRef('');
+  // Paid step 1 just failed (all retries) at start: skip the auto-play that follows, a click still retries.
+  const firstFailed = useRef(false);
 
   const reset = () => {
     seq.current++;
@@ -35,6 +38,7 @@ export function useBreakdown(currentSub: Subtitle | undefined, recordId: string 
     stepLoading.current.clear();
     activeStep.current = 0;
     clipLang.current = '';
+    firstFailed.current = false;
     setState({ status: 'idle' });
   };
 
@@ -53,7 +57,7 @@ export function useBreakdown(currentSub: Subtitle | undefined, recordId: string 
       stepLoading.current.set(stepIdx, pending);
       pending.then(clip => {
         if (stepLoading.current.get(stepIdx) === pending) stepLoading.current.delete(stepIdx);
-        if (mine !== seq.current) { releaseClip(clip); return; }
+        if (mine !== seq.current || clip.silent) { releaseClip(clip); return; }
         clips.current[stepIdx] = clip;
         setState(s => (s.status === 'active' ? { ...s, clips: [...clips.current] } : s));
       }, () => {
@@ -83,7 +87,8 @@ export function useBreakdown(currentSub: Subtitle | undefined, recordId: string 
       if (clipCount > 0) {
         const first = await loadClip(steps[0].text, result.lang);
         if (mine !== seq.current) { releaseClip(first); return; }
-        loaded[0] = first;
+        loaded[0] = first.silent ? null : first;
+        firstFailed.current = !!first.silent;
       }
     } else {
       const all = await Promise.all(steps.slice(0, -1).map(s => loadClip(s.text, result.lang)));
@@ -102,10 +107,13 @@ export function useBreakdown(currentSub: Subtitle | undefined, recordId: string 
 
   // Plays the current step's clip; false on the last step (the whole line),
   // which the caller plays from the video instead.
-  const play = (): boolean => {
+  // `auto` = the play that fires on its own when a step shows (not a click).
+  const play = (auto = false): boolean => {
     if (state.status !== 'active') return false;
     if (state.step >= state.steps.length - 1) return false;
     const stepIdx = state.step;
+    if (auto && stepIdx === 0 && firstFailed.current) { firstFailed.current = false; return true; }
+    if (!auto) firstFailed.current = false;
     activeStep.current = stepIdx;
     const ready = clips.current[stepIdx] ?? state.clips[stepIdx];
     if (ready) {

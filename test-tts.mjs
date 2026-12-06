@@ -17,6 +17,7 @@ await build({
       export * from './utils/tts/config';
       export * from './utils/tts/registry';
       export * from './utils/tts/route';
+      export * from './utils/tts/retry';
       export { createRoutedVoices } from './utils/wordVoice';
       export { loadClip } from './utils/speech';
       export { SECRET_KEYS, DEVICE_ONLY, planLocalStorage } from './utils/backup';
@@ -398,24 +399,11 @@ const baseCfg = (over = {}) => ({
 }
 
 // =========================================================================
-// 4. Dictionary-first serial routing, 1s head-start, 3x dedup, voice switch
+// 4. Paid mode: concurrent clicks dedup to 1 request; switching voice requests again
+// (dictionary skipping / retries / no fallback: test-tts-paid.mjs)
 // =========================================================================
 {
-  let paidCalls = 0;
-  const pick = M.createRoutedVoices(
-    async () => bytesOf(1, 1),
-    async () => { paidCalls++; return { bytes: bytesOf(2, 2), mime: 'audio/mpeg', ext: 'mp3' }; },
-    { isPaid: () => true, dictHeadStartMs: 80, configSig: () => 'v1' },
-  );
-  const got = await pick('apple', 'en', 3500);
-  assert.deepEqual([...new Uint8Array(got.bytes)], [1, 1], 'dictionary hit wins immediately');
-  await later(120);
-  assert.equal(paidCalls, 0, 'dictionary hit must trigger 0 paid calls');
-}
-
-{
-  // Dictionary does not answer within head-start (1s in prod, 60ms here) -> paid fires once;
-  // clicking 3 times concurrently triggers only 1 paid call via router in-flight dedup.
+  // Clicking 3 times concurrently triggers only 1 paid call via router in-flight dedup.
   let httpCalls = 0;
   let curCfg = {
     ...M.DEFAULT_TTS_CONFIG,
@@ -447,10 +435,10 @@ const baseCfg = (over = {}) => ({
       const r = await router.synthesize(w, l);
       return r.audio ?? 'error';
     },
-    { isPaid: () => true, dictHeadStartMs: 60, configSig: () => M.ttsConfigSignature(curCfg) },
+    { isPaid: () => true, configSig: () => M.ttsConfigSignature(curCfg) },
   );
 
-  // 3 concurrent taps on the same word while dict is slow -> 1 paid request total!
+  // 3 concurrent taps on the same word -> 1 paid request total!
   const [a, b, c] = await Promise.all([
     pick('slowword', 'en', 400),
     pick('slowword', 'en', 400),
@@ -469,7 +457,7 @@ const baseCfg = (over = {}) => ({
 }
 
 // =========================================================================
-// 5. 401 fallback to Edge does NOT pollute custom cache; fixing Key clears cooldown
+// 5. 401: no Edge fallback, no retry, nothing cached; fixing the Key works on the next click
 // =========================================================================
 {
   let apiStatus = 401;
@@ -486,7 +474,6 @@ const baseCfg = (over = {}) => ({
     model: 's1',
     voices: { en: 'voice-a' },
   };
-  let edgeDown = false;
   const router = M.createTtsRouter({
     supported: () => true,
     getConfig: () => curCfg,
@@ -495,54 +482,51 @@ const baseCfg = (over = {}) => ({
       if (apiStatus !== 200) return new Response('Unauthorized', { status: apiStatus });
       return new Response(new Uint8Array([55, 66]), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
     },
-    edgeSynthesize: async () => {
-      edgeAttempts++;
-      return edgeDown ? null : bytesOf(11, 22);
-    },
+    edgeSynthesize: async () => { edgeAttempts++; return bytesOf(11, 22); },
     diskGet: async k => disk.get(k) ?? null,
     diskPut: async (k, ext, b64) => { disk.set(k, { ext, b64 }); },
     recordError: (code, message) => { lastErr = { code, message }; },
     clearError: () => { lastErr = null; },
+    sleep: async () => {},
   });
 
-  // First call: 401 -> falls back to Edge, records lastError, does NOT pollute custom disk cache!
   const r1 = await router.synthesize('garden', 'en');
-  assert.equal(r1.source, 'edge');
-  assert.deepEqual([...new Uint8Array(r1.audio.bytes)], [11, 22]);
+  assert.equal(r1.audio, null, '401 in paid mode = no audio');
+  assert.equal(r1.strict, true);
+  assert.equal(edgeAttempts, 0, 'paid mode never falls back to Edge');
+  assert.equal(paidAttempts, 1, '401 is not retried');
   assert.equal(lastErr?.code, 'auth');
-  assert.equal(disk.size, 0, 'Edge fallback must not write into paid disk cache');
+  assert.equal(disk.size, 0);
+  assert.ok(!lastErr.message.includes('bad-key'), 'error message never carries the key');
 
-  // Second call while still broken -> Edge fallback wasn't cached under paid key, so paid is attempted again.
-  await router.synthesize('garden', 'en');
-  assert.equal(paidAttempts, 2, 'Edge fallback did not pollute paid cache');
-
-  // Now simulate offline (both dict & TTS error) -> triggers 1-minute cooldown;
-  // then fix API key -> cooldown clears immediately and next call uses paid TTS!
-  edgeDown = true;
-  let nowMs = 10_000;
   const pick = M.createRoutedVoices(
-    async () => 'error',
+    async () => bytesOf(1, 1),
     async (w, l) => {
       const r = await router.synthesize(w, l);
       return r.audio ?? 'error';
     },
-    { now: () => nowMs, isPaid: () => true, dictHeadStartMs: 20, configSig: () => M.ttsConfigSignature(curCfg) },
+    { isPaid: () => true, configSig: () => M.ttsConfigSignature(curCfg) },
   );
-  assert.equal(await pick('offline-word', 'en', 300), null);
-  await later(20);
-  const attemptsBeforeCooldown = paidAttempts;
-  nowMs += 10_000; // still inside 60s cooldown
-  assert.equal(await pick('offline-word', 'en', 300), null);
-  assert.equal(paidAttempts, attemptsBeforeCooldown, 'cooldown blocks retries before settings change');
-
-  // Fix API key -> cooldown resets immediately, paid succeeds and clears lastError!
+  assert.equal(await pick('offline-word', 'en', 300), null, 'paid failure = silence, not the dictionary recording');
   apiStatus = 200;
   curCfg = { ...curCfg, apiKey: 'good-key' };
   const fixed = await pick('offline-word', 'en', 300);
-  assert.ok(fixed, 'fixing key clears cooldown immediately');
+  assert.ok(fixed, 'fixing key works on the next click');
   assert.deepEqual([...new Uint8Array(fixed.bytes)], [55, 66]);
   assert.equal(lastErr, null, 'successful paid call clears lastError');
   assert.equal(disk.size, 1, 'successful paid call writes to disk cache');
+}
+
+{
+  // Retry rule: network / timeout / 429 / 5xx retried; other 4xx not.
+  assert.equal(M.isRetryableTtsError(new M.TtsError('network', 'error sending request')), true);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('timeout', '请求超时')), true);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('quota', 'HTTP 429', 429)), true);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('server', 'HTTP 502', 502)), true);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('quota', 'HTTP 402', 402)), false);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('auth', 'HTTP 401', 401)), false);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('server', 'HTTP 400', 400)), false);
+  assert.equal(M.isRetryableTtsError(new M.TtsError('missing_config', 'no key')), false);
 }
 
 // =========================================================================
@@ -585,7 +569,7 @@ const baseCfg = (over = {}) => ({
   assert.equal(paidCalls, 0, 'mobile platform never calls paid TTS');
   assert.equal(edgeCalls, 1);
   assert.equal(M.wordVoiceWaitMs({ ...M.DEFAULT_TTS_CONFIG, mode: 'custom' }, false), 2000);
-  assert.equal(M.wordVoiceWaitMs({ ...M.DEFAULT_TTS_CONFIG, mode: 'custom' }, true), 3500);
+  assert.ok(M.wordVoiceWaitMs({ ...M.DEFAULT_TTS_CONFIG, mode: 'custom' }, true) >= M.PAID_TTS_ATTEMPTS * M.PAID_ATTEMPT_TIMEOUT_MS + 1400, 'paid wait never shorter than all attempts + back-offs');
 }
 
 // =========================================================================
@@ -738,28 +722,28 @@ const baseCfg = (over = {}) => ({
   assert.equal(openaiCalls, 2, 'providers supporting speed still vary cache key by speed');
 }
 
-// Prewarm (docs/picture.md「找出物品后提前准备发音」): slow dictionary hit → 0 paid; no recording → 1 paid
-// and resolves only after it settles; a prewarm failure never sets the foreground cooldown.
+// Prewarm, free mode (docs/picture.md「找出物品后提前准备发音」): dictionary hit → no Edge request; no recording →
+// one Edge request, awaited; a prewarm failure never sets the foreground cooldown. Paid mode: test-tts-paid.mjs.
 {
-  let paidCalls = 0;
+  let ttsCalls = 0;
   let dictMode = 'slowHit';
-  let paidFail = false;
+  let ttsFail = false;
   const pick = M.createRoutedVoices(
     async (w) => {
       if (dictMode === 'slowHit') { await later(150); return bytesOf(1, 1); }
       if (dictMode === 'error') return 'error';
       return w === 'cached' ? bytesOf(5) : 'none';
     },
-    async () => { paidCalls++; await later(30); if (paidFail) return 'error'; return { bytes: bytesOf(2, 2), mime: 'audio/mpeg', ext: 'mp3' }; },
-    { isPaid: () => true, dictHeadStartMs: 60, configSig: () => 'v1' },
+    async () => { ttsCalls++; await later(30); if (ttsFail) return 'error'; return { bytes: bytesOf(2, 2), mime: 'audio/mpeg', ext: 'mp3' }; },
+    { isPaid: () => false, configSig: () => 'v1' },
   );
   assert.equal(await pick.prewarm('apple', 'en'), true);
-  assert.equal(paidCalls, 0, 'prewarm waits for a slow dictionary instead of paying after the head start');
+  assert.equal(ttsCalls, 0, 'free prewarm waits for the dictionary instead of asking Edge');
   dictMode = 'none';
   assert.equal(await pick.prewarm('pear', 'en'), true);
-  assert.equal(paidCalls, 1, 'no recording → exactly one paid request, awaited');
+  assert.equal(ttsCalls, 1, 'no recording → exactly one Edge request, awaited');
   await pick.prewarm('cached', 'en');
-  dictMode = 'error'; paidFail = true;
+  dictMode = 'error'; ttsFail = true;
   assert.equal(await pick.prewarm('broken', 'en'), false);
   dictMode = 'none';
   const after = await pick('cached', 'en', 500);

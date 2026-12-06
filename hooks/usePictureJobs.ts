@@ -9,7 +9,7 @@ import { prewarmWordVoice } from '../utils/wordVoice';
 
 export function usePictureJobs(): void {
   useEffect(() => {
-    setPrewarmDeps({ word: prewarmWordVoice, sentence: synthesizeTts });
+    setPrewarmDeps({ word: prewarmWordVoice, sentence: (text, lang) => synthesizeTts(text, lang).then(r => !!r.audio) });
     void recoverPictureGenJobs();
   }, []);
 }

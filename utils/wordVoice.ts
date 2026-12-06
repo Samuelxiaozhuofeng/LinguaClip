@@ -1,5 +1,5 @@
-// A word's sound when Settings says "dictionary voice": the dictionary's recording, else routed TTS
-// (Edge by default, or user's custom TTS on desktop), in its video's language (docs/word-audio.md, docs/tts-providers.md).
+// A word's sound when Settings says "dictionary voice", in its video's language (docs/word-audio.md, docs/tts-providers.md):
+// free mode = dictionary recording, else Edge; paid mode (own TTS key on desktop) = that service only, never the dictionary.
 import { getVideoRecord } from './videoStorage';
 import { videoLang } from './deckLang';
 import { dictVoice, type Got } from './dictVoice';
@@ -15,7 +15,6 @@ export type AudioGot = TtsAudio | 'none' | 'error';
 export type AudioFetch = (word: string, lang: string) => Promise<AudioGot>;
 
 const OFFLINE_MS = 60_000;
-const DICT_HEAD_START_MS = 1000;
 
 // Standalone helper kept compatible with Android (mobile/platform/wordPlatform.android.ts) and legacy tests:
 // dictionary first, then read aloud in parallel; 'none' remembered for the run, 'error' retried.
@@ -54,20 +53,18 @@ export const createVoices = (dict: Fetch, tts: Fetch, now = () => performance.no
 export interface RoutedVoicesOpts {
   now?: () => number;
   isPaid?: () => boolean;
-  dictHeadStartMs?: number;
   configSig?: () => string;
   onConfigChange?: (cb: () => void) => () => void;
 }
 
 // Desktop routed word voice (docs/tts-providers.md §3):
-// - Outer cache holds ONLY dictionary recordings (synthesis caching lives in utils/tts/route.ts).
-// - Edge mode: dictionary + Edge in parallel.
-// - Paid mode: dictionary first; paid TTS fires only if dictionary returns 'none'/'error' or after 1s.
-// - Changing TTS settings immediately clears the 1-minute offline cooldown.
+// - Outer cache holds ONLY dictionary recordings (synthesis caching, retries and in-flight dedup live in utils/tts/route.ts).
+// - Edge mode: dictionary + Edge in parallel; both failing starts a 1-minute offline cooldown.
+// - Paid mode: the chosen service only — no dictionary, no cooldown (each click gets its own retried attempt).
+// - Changing TTS settings immediately clears the offline cooldown.
 export const createRoutedVoices = (dict: Fetch, tts: AudioFetch, opts: RoutedVoicesOpts = {}) => {
   const now = opts.now ?? (() => performance.now());
   const isPaid = opts.isPaid ?? (() => isCustomTtsActive());
-  const headStartMs = opts.dictHeadStartMs ?? DICT_HEAD_START_MS;
   const configSig = opts.configSig ?? (() => ttsConfigSignature());
 
   const dictCache = new Map<string, Promise<Got>>();
@@ -100,72 +97,36 @@ export const createRoutedVoices = (dict: Fetch, tts: AudioFetch, opts: RoutedVoi
       offlineAt = null;
     }
     if (!isTextWithinLimit(word)) return Promise.resolve(null);
+    // Paid: wait for the shared, bounded retry chain itself (each attempt has its own deadline in utils/tts/route.ts),
+    // so a caller's shorter window never cuts off a retry; `waitMs` only applies to free mode.
+    if (isPaid()) return tts(word, lang).catch((): AudioGot => 'error').then(toTtsAudio);
     if (offlineAt !== null && now() - offlineAt < OFFLINE_MS) return Promise.resolve(null);
 
-    const paid = isPaid();
     const d = askDict(word, lang);
-
+    const t = tts(word, lang).catch((): AudioGot => 'error');
+    Promise.all([d, t]).then(([a, b]) => {
+      if (a === 'error' && b === 'error') offlineAt = now();
+    });
     return new Promise(res => {
-      let finished = false;
       let dv: Got | undefined;
       let tv: AudioGot | undefined;
-      let ttsStarted = false;
-      let headTimer: ReturnType<typeof setTimeout> | null = null;
-      const done = (v: TtsAudio | null) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        if (headTimer !== null) clearTimeout(headTimer);
-        res(v);
+      const done = (v: TtsAudio | null) => { clearTimeout(timer); res(v); };
+      const settle = () => {
+        if (toDictAudio(dv)) done(toDictAudio(dv));
+        else if (dv !== undefined && tv !== undefined) done(toTtsAudio(tv));
       };
-
-      const startTts = () => {
-        if (ttsStarted) return;
-        ttsStarted = true;
-        if (headTimer !== null) { clearTimeout(headTimer); headTimer = null; }
-        const t = tts(word, lang).catch((): AudioGot => 'error');
-        Promise.all([d, t]).then(([a, b]) => {
-          if (a === 'error' && b === 'error') offlineAt = now();
-        });
-        t.then(v => {
-          tv = v;
-          if (toDictAudio(dv)) done(toDictAudio(dv));
-          else if (dv !== undefined) done(toTtsAudio(tv));
-        });
-      };
-
-      const timer = setTimeout(() => {
-        done(toDictAudio(dv) ?? toTtsAudio(tv));
-      }, waitMs);
-
-      if (!paid) {
-        startTts();
-      } else {
-        headTimer = setTimeout(() => {
-          headTimer = null;
-          if (dv === undefined) startTts();
-        }, headStartMs);
-      }
-
-      d.then(v => {
-        dv = v;
-        const da = toDictAudio(v);
-        if (da) {
-          done(da);
-          return;
-        }
-        if (!ttsStarted) startTts();
-        else if (tv !== undefined) done(toTtsAudio(tv));
-      });
+      const timer = setTimeout(() => done(toDictAudio(dv) ?? toTtsAudio(tv)), waitMs);
+      d.then(v => { dv = v; settle(); });
+      t.then(v => { tv = v; settle(); });
     });
   };
 
-  // Background prewarm (docs/picture.md「找出物品后提前准备发音」): dictionary first, TTS only when it has
-  // no recording — never pays for a word the dictionary covers. Resolves after the TTS request settles so the
-  // caller's concurrency slot spans the whole request. Never touches the foreground cooldown (`offlineAt`).
+  // Background prewarm (docs/picture.md「找出物品后提前准备发音」): paid mode asks the chosen service directly;
+  // free mode reads the dictionary first and Edge only when it has no recording. Resolves after the TTS request
+  // settles so the caller's concurrency slot spans the whole request. Never touches the foreground cooldown.
   const prewarm = async (word: string, lang: string): Promise<boolean> => {
     if (!isTextWithinLimit(word)) return false;
-    if (toDictAudio(await askDict(word, lang))) return true;
+    if (!isPaid() && toDictAudio(await askDict(word, lang))) return true;
     return !!toTtsAudio(await tts(word, lang).catch((): AudioGot => 'error'));
   };
 
@@ -226,12 +187,14 @@ export const prewarmWordVoice = async (word: string, videoId: string): Promise<b
   return voiceFor.prewarm(barePictureWord(word.trim(), videoId, lang), lang).catch(() => false);
 };
 
-// For Anki: base64 audio + file extension; undefined on failure, >300 chars, or after 5 s.
+// For Anki: base64 audio + file extension; undefined on failure, >300 chars, or after the wait
+// (5 s in free mode; paid mode waits out its bounded retries — same routing as the in-app button, never another voice).
 export const wordVoiceB64 = async (
   word: string,
   videoId: string,
-  waitMs = 5000,
+  waitMs?: number,
 ): Promise<{ b64: string; ext: string } | undefined> => {
+  waitMs ??= 5000;
   try {
     if (!isTextWithinLimit(word)) return undefined;
     const d = (await forVideo(word, videoId, waitMs))?.data;

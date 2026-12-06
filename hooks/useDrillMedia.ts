@@ -10,6 +10,7 @@ import { isAudioPath, pathExists, pictureFile, videoSrcFromPath } from '../utils
 import { getAllCards, getCard, lineCardId, type ReviewCard } from '../utils/review';
 import { getAudioPaddingConfig } from '../utils/storage';
 import { loadClip, releaseClip, type Clip } from '../utils/speech';
+import { isCustomTtsActive } from '../utils/tts/route';
 import { clipRangeForDrill, speechLangTag } from '../utils/speakDrillAlign';
 import { isPictureId } from '../utils/picture/ids';
 
@@ -273,8 +274,10 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
             releaseClip(clip);
             return;
           }
+          // Paid TTS failed (clip.silent): stay silent, never the system voice (docs/tts-providers.md §3).
           if (!clip.url) {
-            speakSystem(cur.text, cur.lang, done);
+            if (clip.silent) done();
+            else speakSystem(cur.text, cur.lang, done);
             return;
           }
           if (ttsClipRef.current) releaseClip(ttsClipRef.current);
@@ -285,12 +288,14 @@ export function useDrillMedia({ item, cardSig, revealed, onBeforePlay }: UseDril
           a.src = clip.url;
           a.play().catch(() => {
             if (ttsSeqRef.current !== seq || !mountedRef.current) return;
-            speakSystem(cur.text, cur.lang, done);
+            if (isCustomTtsActive()) done();
+            else speakSystem(cur.text, cur.lang, done);
           });
         })
         .catch(() => {
           if (ttsSeqRef.current !== seq || !mountedRef.current) return;
-          speakSystem(cur.text, cur.lang, done);
+          if (isCustomTtsActive()) done();
+          else speakSystem(cur.text, cur.lang, done);
         });
       return;
     }

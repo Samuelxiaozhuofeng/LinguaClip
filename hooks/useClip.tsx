@@ -4,6 +4,7 @@ import type { ReviewCard } from '../utils/review';
 import { getAudioPaddingConfig } from '../utils/storage';
 import { videoSrcFromPath } from '../utils/desktop';
 import type { Source } from '../utils/clips';
+import { isCustomTtsActive } from '../utils/tts/route';
 
 // The line's audio with the user's lead-in / tail padding.
 export const clipOf = (c: ReviewCard): [number, number] => {
@@ -77,9 +78,10 @@ export const useClip = () => {
     }
     fallback();
   };
+  // System voice as the read-aloud's stand-in. Paid TTS mode: never another voice — stay silent (docs/tts-providers.md §3).
   const speakText = (text: string, lang?: string | null) => {
     const clean = text.trim();
-    if (!clean || typeof speechSynthesis === 'undefined') return;
+    if (!clean || typeof speechSynthesis === 'undefined' || isCustomTtsActive()) return;
     stop();
     const u = new SpeechSynthesisUtterance(clean);
     if (lang) u.lang = lang;

@@ -107,7 +107,7 @@ export const enLookup = {
   'localDict.kindFreq': 'Frequency',
   'localDict.kindPitch': 'Pitch accent',
   'tts.modeLabel': 'Read-aloud voice',
-  'tts.modeHint': 'Used for words and short phrases across the app; full-article audio stays on Edge.',
+  'tts.modeHint': 'Used for words and short phrases across the app. With a paid service, only that service is used: no dictionary recordings first, automatic retries on a shaky network, and silence rather than a different voice if it still fails. Full-article audio stays on Edge.',
   'tts.modeEdge': 'Edge (free, default)',
   'tts.modeCustom': 'Bring your own key',
   'tts.foldTitle': 'TTS provider settings',

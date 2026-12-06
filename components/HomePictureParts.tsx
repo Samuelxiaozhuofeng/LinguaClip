@@ -9,10 +9,11 @@ import { isPictureSlotCard } from '../utils/picture/cards';
 import { importPastedPictureBatch } from '../utils/picture/batchImport';
 import { getPictureJobsVersion, isDetectingPicture, isQueuedDetect, runDetectJob, subscribePictureJobs } from '../utils/picture/jobs';
 import { calcPictureProgress } from '../utils/picture/progress';
+import { getPrewarmProgress, getPrewarmProgressVersion, subscribePrewarmProgress } from '../utils/picture/prewarmProgress';
 import { patchPictureMeta } from '../utils/picture/store';
 import { getPictureUploadPrefs, inferFallbackPictureLang } from '../utils/picture/uploadPrefs';
 import { getAllCards, subscribeCards } from '../utils/review';
-import type { LibraryFilter } from '../utils/storage';
+import { getPicturePrewarmVoice, getPictureWords, type LibraryFilter } from '../utils/storage';
 import PictureNew from './PictureNew';
 import { Btn, Card, inputCls, useToast, type MenuItem } from './ui';
 
@@ -59,6 +60,11 @@ export function pictureShelfWhere(
   if (isDetectingPicture(v.id)) {
     return { text: t('picture.shelfDetecting'), pct: 0 };
   }
+  // 「提前准备发音」 progress per item; only while the switch is on (docs/picture.md).
+  const voice = getPictureWords() && getPicturePrewarmVoice() ? getPrewarmProgress(v.id) : null;
+  if (voice && !voice.finished) {
+    return { text: t('picture.shelfVoicePreparing', { done: voice.done, total: voice.total }), pct: 0 };
+  }
   const prog = calcPictureProgress(v, cardSlots);
   const items = prog.total > 0 ? prog.total : (v.picture?.items ?? []).filter(it => !it.gone).length;
   const text = prog.done > 0 && prog.inReview > 0
@@ -66,7 +72,7 @@ export function pictureShelfWhere(
     : prog.done > 0
       ? t('picture.shelfProgressMastered', { done: prog.done, items })
       : t('picture.shelfProgress', { items, cards: prog.inReview });
-  return { text, pct: prog.pct };
+  return { text: voice?.failed ? `${text} · ${t('picture.shelfVoiceMissed', { n: voice.failed })}` : text, pct: prog.pct };
 }
 
 export function pictureJobStatusNode(
@@ -189,6 +195,7 @@ export function useHomePictures(opts: {
   const { pictureWordsOn, lang, filter, setFilter, loadVideos, onResume, onOpenPictureSettings } = opts;
   const toast = useToast();
   const picJobsVer = useSyncExternalStore(subscribePictureJobs, getPictureJobsVersion);
+  useSyncExternalStore(subscribePrewarmProgress, getPrewarmProgressVersion); // re-render the shelf as voices arrive
   const [addingPicture, setAddingPicture] = useState<{ paths: string[] } | null>(null);
   const [renamingPic, setRenamingPic] = useState<VideoRecord | null>(null);
   const [picCardSlots, setPicCardSlots] = useState<Map<string, ReadonlySet<number>>>(new Map());

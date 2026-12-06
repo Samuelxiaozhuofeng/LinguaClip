@@ -229,15 +229,23 @@ export async function ttsFetch(url: string, init: RequestInit, ctx: TtsRequestCt
   if (ctx.signal?.aborted) throw new TtsError('network', '请求已取消');
   ctx.signal?.addEventListener('abort', onAbort, { once: true });
   const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs) : null;
+  let ok = false;
   try {
     const res = await fetcher(safeUrl, { ...init, signal: ac.signal });
     if (!res.ok) {
+      // 401 / 402 / 400…: never retried, so don't wait on an error body that may stall — cancel it and fail now.
+      if (res.status !== 429 && res.status < 500) {
+        ac.abort();
+        void res.body?.cancel().catch(() => {});
+        throw new TtsError(httpStatusToCode(res.status), `HTTP ${res.status}`, res.status);
+      }
       const raw = await res.text().catch(() => '');
       const clean = redactSecret(raw.trim().slice(0, 160), ctx.config.apiKey);
       const code = httpStatusToCode(res.status);
       const msg = clean ? `HTTP ${res.status}: ${clean}` : `HTTP ${res.status}`;
       throw new TtsError(code, msg, res.status);
     }
+    ok = true;
     return res;
   } catch (e) {
     if (e instanceof TtsError) throw e;
@@ -246,7 +254,8 @@ export async function ttsFetch(url: string, init: RequestInit, ctx: TtsRequestCt
     throw new TtsError('network', msg || '网络请求失败');
   } finally {
     if (timer !== null) clearTimeout(timer);
-    ctx.signal?.removeEventListener('abort', onAbort);
+    // On success the caller's signal stays wired: aborting it later also cancels reading the audio body.
+    if (!ok) ctx.signal?.removeEventListener('abort', onAbort);
   }
 }
 

@@ -4,7 +4,8 @@ import { synthesizeTts } from './tts/route';
 
 // Clean read-aloud for "break it down" & speak output: routed through utils/tts/route.ts
 // (Edge by default, or user's own TTS key on desktop) unless a specific Edge voiceOverride
-// is passed (e.g. StoryStudioModal dual-host preview). Falls back to system speechSynthesis.
+// is passed (e.g. StoryStudioModal dual-host preview). Falls back to system speechSynthesis — except when
+// the user's own paid TTS failed: then silence, never another voice (docs/tts-providers.md §3).
 
 export const VOICES: Record<string, string> = EDGE_VOICES;
 
@@ -28,7 +29,8 @@ export function voicePairFor(lang: string): [string, string] {
   return [VOICES[key] ?? VOICES.en, VOICES_B[key] ?? VOICES_B.en];
 }
 
-export type Clip = { text: string; lang: string; url: string | null };
+// `silent`: no url because the paid service failed — play nothing rather than a different voice.
+export type Clip = { text: string; lang: string; url: string | null; silent?: boolean };
 
 export async function loadClip(text: string, lang: string, voiceOverride?: string): Promise<Clip> {
   if (voiceOverride) {
@@ -38,7 +40,7 @@ export async function loadClip(text: string, lang: string, voiceOverride?: strin
   }
   const res = await synthesizeTts(text, lang);
   const url = res.audio ? URL.createObjectURL(new Blob([res.audio.bytes], { type: res.audio.mime })) : null;
-  return { text, lang, url };
+  return res.strict && !url ? { text, lang, url, silent: true } : { text, lang, url };
 }
 
 export function releaseClip(clip: Clip) {
@@ -63,7 +65,7 @@ export function playClip(clip: Clip, onEnd?: () => void) {
     el.play().catch(() => { if (playing === el) playing = null; onEnd?.(); });
     return;
   }
-  if (typeof speechSynthesis === 'undefined') { onEnd?.(); return; }
+  if (clip.silent || typeof speechSynthesis === 'undefined') { onEnd?.(); return; }
   const u = new SpeechSynthesisUtterance(clip.text);
   u.lang = clip.lang;
   u.onend = () => onEnd?.();

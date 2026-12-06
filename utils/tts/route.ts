@@ -1,4 +1,4 @@
-// 发音路由核心（docs/tts-providers.md）：按设置与平台选适配器、300 字上限、在途去重、内存与磁盘缓存、失败退回 Edge 并记录最近错误。
+// 发音路由核心（docs/tts-providers.md）：按设置与平台选适配器、300 字上限、在途去重、内存与磁盘缓存；付费模式只用所选服务（网络类错误重试，失败不退 Edge），记录最近错误。
 import * as Desktop from '../desktop';
 import {
   base64ToBytes, bytesToBase64, EDGE_VOICES, isTextWithinLimit, mimeForExt,
@@ -9,6 +9,7 @@ import {
   type TtsConfig,
 } from './config';
 import { getTtsAdapter } from './registry';
+import { PAID_ATTEMPT_TIMEOUT_MS, PAID_TTS_BUDGET_MS, withAttemptTimeout, withTtsRetry } from './retry';
 import {
   TtsError,
   type CustomTtsProvider,
@@ -20,7 +21,8 @@ import {
 } from './types';
 
 export const WAIT_MS_EDGE = 2000;
-export const WAIT_MS_PAID = 3500;
+// Paid mode waits through every retry (docs/tts-providers.md §3): never shorter than the attempts' own deadlines.
+export const WAIT_MS_PAID = PAID_TTS_BUDGET_MS;
 const MEM_CACHE_MAX = 120;
 
 export interface TtsRouteDeps {
@@ -32,6 +34,8 @@ export interface TtsRouteDeps {
   diskPut?: (key: string, ext: string, b64: string) => Promise<void>;
   recordError?: (code: TtsError['code'], msg: string) => void;
   clearError?: () => void;
+  sleep?: (ms: number) => Promise<void>;
+  attemptTimeoutMs?: number;
 }
 
 export interface TtsRouteResult {
@@ -39,6 +43,8 @@ export interface TtsRouteResult {
   source: 'custom' | 'edge' | 'none';
   reason?: 'too_long' | 'unsupported_lang' | 'error';
   error?: TtsError;
+  /** Paid mode failed: callers stay silent — no Edge, no system speech (docs/tts-providers.md §3). */
+  strict?: boolean;
 }
 
 export interface CacheKeyParts {
@@ -166,11 +172,19 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
           } catch { /* corrupt disk entry; re-fetch */ }
         }
       }
-      const audio = await adapter.synthesize(text, lang, voice, effectiveSpeed, {
+      // Retries live inside the shared in-flight work, so a click that joins a background prewarm gets the retried result.
+      const once = (signal?: AbortSignal, timeoutMs?: number) => adapter.synthesize(text, lang, voice, effectiveSpeed, {
         config: providerCfg,
         fetcher: deps.fetcher,
         edgeSynthesize: deps.edgeSynthesize,
+        signal,
+        timeoutMs,
       });
+      // Paid: each attempt's deadline covers reading the audio body too, so a stalled proxy is cut off and retried.
+      const limit = deps.attemptTimeoutMs ?? PAID_ATTEMPT_TIMEOUT_MS;
+      const audio = provider === 'edge'
+        ? await once()
+        : await withTtsRetry(() => withAttemptTimeout(signal => once(signal, limit), limit), deps.sleep);
       setMem(hash, audio);
       if (useDisk) {
         void diskPut(hash, audio.ext, bytesToBase64(audio.bytes)).catch(() => {});
@@ -236,9 +250,8 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
       if (err.code !== 'unsupported_lang') {
         onErr(err.code, redactSecret(err.message, providerCfg.apiKey));
       }
-      // Fallback to Edge under Edge's own cache key — never pollutes custom cache or clears lastError.
-      const edge = await runEdge(text, lang);
-      return edge.audio ? { audio: edge.audio, source: 'edge', error: err } : { audio: null, source: 'none', reason: 'error', error: err };
+      // Paid mode never falls back to another voice: the user picked this one (docs/tts-providers.md §3).
+      return { audio: null, source: 'none', reason: 'error', error: err, strict: true };
     }
   }
 

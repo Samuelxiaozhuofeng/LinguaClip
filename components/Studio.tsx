@@ -131,7 +131,7 @@ const Studio: React.FC = () => {
   const bdLast = !!bdActive && bdActive.step === bdActive.steps.length - 1;
   // The last step is the whole line: finishing it moves on like a normal line.
   const bdNext = () => { if (!bd.next()) { bd.cancel(); actions.onContinue(); } };
-  const bdReplay = (silent = false) => { if (!bd.play()) actions.onReplayCurrent(undefined, undefined, undefined, silent); };
+  const bdReplay = (silent = false, auto = false) => { if (!bd.play(auto)) actions.onReplayCurrent(undefined, undefined, undefined, silent); };
 
   // --- Review library: lines the learner got stuck on go into the sentence deck ---
   const { stuck, retry, offer, autoUndo, record, undoAutoAdd, dismissUndo, keepWord, openRetry, clearStuck, closeRetry } = useStudioReview({
@@ -145,7 +145,7 @@ const Studio: React.FC = () => {
 
   useEffect(() => {
     actions.onSetStepReplay(bdStep && !bdLast ? () => bd.play() : null);
-    if (bdStep) bdReplay(true);
+    if (bdStep) bdReplay(true, true);
   }, [bdStep]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => actions.onSetStepReplay(null), []); // eslint-disable-line react-hooks/exhaustive-deps
   // A correct line is replaying on its way to the next one; stop it so that

@@ -142,6 +142,7 @@ await build({
       "export * from './utils/picture/store.ts';",
       "export * from './utils/picture/cards.ts';",
       "export * from './utils/picture/prewarmVoice.ts';",
+      "export * from './utils/picture/prewarmProgress.ts';",
       "export { addIgnoredWords } from './utils/picture/ignore.ts';",
       "export { DEVICE_ONLY, SECRET_KEYS, planLocalStorage } from './utils/backup.ts';",
       "export { getAllCards } from './utils/review.ts';",
@@ -949,6 +950,37 @@ await test('prewarm: detect applied triggers prewarm only when opted in and pict
     assert.equal(calls.length, 0, 'picture words off: no prewarm');
   } finally {
     M.setPrewarmDeps(null);
+  }
+});
+
+await test('prewarm: starting a re-detect clears the old voice queue, progress and "not fetched" note at once', async () => {
+  const calls = [];
+  M.setPrewarmDeps({ word: async w => { calls.push(w); return w !== 'fork'; }, sentence: async () => true });
+  localStorage.setItem('linguaclip_practice_config', JSON.stringify({ picturePrewarmVoice: true }));
+  try {
+    const endpoint = { protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o' };
+    const answer = () => jsonResp({ model: 'gpt-4o', choices: [{ message: { content: JSON.stringify({ items: [
+      { word: 'spoon', meaning: '勺子', box: [200, 200, 400, 400] },
+      { word: 'fork', meaning: '叉子', box: [500, 500, 700, 700] },
+    ] }) } }] });
+    fetchHandler = async () => answer();
+    const r = await M.createPictureRecord({ displayName: 'K', lang: 'en', image: 'aaaa1111bbbb2222cccc3333dddd5555.jpg', w: 800, h: 600, source: 'photo', items: [] });
+    const run = () => M.runDetectJob(r.id, { endpoint, boxFormat: 'yxyx-1000', readImageB64: async () => M.TEST_TINY_JPEG_B64 });
+    assert.equal((await run()).status, 'applied');
+    await M.prewarmIdle();
+    assert.equal(M.getPrewarmProgress(r.id)?.failed, 1, 'first detect leaves "1 not fetched"');
+    // Re-detect: while the AI is still thinking, the old note is already gone.
+    let releaseAi;
+    fetchHandler = () => new Promise(res => { releaseAi = () => res(answer()); });
+    const again = run();
+    for (let i = 0; i < 50 && !releaseAi; i++) await new Promise(res => setTimeout(res, 10));
+    assert.equal(M.getPrewarmProgress(r.id), null, 'starting a re-detect clears the old progress / note');
+    releaseAi();
+    assert.equal((await again).status, 'applied');
+    await M.prewarmIdle();
+  } finally {
+    M.setPrewarmDeps(null);
+    localStorage.removeItem('linguaclip_practice_config');
   }
 });
 
