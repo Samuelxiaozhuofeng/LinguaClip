@@ -227,11 +227,6 @@ export async function readKeywords(recordId: string, subtitleText: string): Prom
   return parseKeywordCache(await readCacheText(recordId, 'keywords').catch(() => null), keywordLines(subtitleText));
 }
 
-export const keywordsRunning = (recordId: string): boolean => {
-  const j = jobs.get(recordId);
-  return !!j && !j.cancelled;
-};
-
 // The saved file if it fits, else the AI (when set up). null = none this time (no AI,
 // or it failed: nothing is written, the next open tries again). One job per record (+ subtitle text, times & target language).
 export function prepareKeywords(recordId: string, subtitleText: string, urgent = false): Promise<Keywords | null> {

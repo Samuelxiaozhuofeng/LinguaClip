@@ -89,6 +89,9 @@ await build({
       b.onLoad({ filter: /.*/, namespace: 'fsa' }, () => ({
         contents: 'export const getAllVideosFromDB = async () => [...globalThis.__records.values()].map(r => structuredClone(r));',
       }));
+      // Re-transcription has its own test (test-retranscribe.mjs, dev/e2e/checks/retranscribe.mjs).
+      b.onResolve({ filter: /\.\/retranscribe$/ }, a => ({ path: a.path, namespace: 'redo' }));
+      b.onLoad({ filter: /.*/, namespace: 'redo' }, () => ({ contents: 'export const finishRetranscribe = async () => null;' }));
       b.onResolve({ filter: /\.\/(breakdownPrep|keywordPrep|clozePrep|jaSegments|syncAudio)$/ }, a => ({ path: a.path, namespace: 'prep' }));
       b.onLoad({ filter: /.*/, namespace: 'prep' }, () => ({
         contents: `
@@ -157,6 +160,18 @@ await check('A4-3 formatImportError(transcribe:empty) has dedicated localized me
   assert.notEqual(enMsg, M.t('import.failedTranscribe', { detail: 'empty' }), `en fell through to failedTranscribe: ${enMsg}`);
   assert.ok(enMsg.length > 0 && !enMsg.includes('transcribe:empty'), `en message should be human copy, got: ${enMsg}`);
   assert.notEqual(zhMsg, enMsg, 'zh and en messages must differ');
+});
+
+// --- Cut-short audio (afconvert stops early; ffmpeg too) reads as human copy in both languages ---
+await check('extract:audio cut short has localized copy with both lengths', async () => {
+  const raw = 'extract:audio cut short (11.7s of 1057.9s)';
+  M.setLang('zh');
+  const zh = M.formatImportError(raw);
+  assert.ok(!/cut short/.test(zh) && zh.includes('11.7') && zh.includes('1057.9'), `zh: ${zh}`);
+  M.setLang('en');
+  const en = M.formatImportError(raw);
+  assert.ok(!en.includes('extract:') && en.includes('11.7') && en.includes('1057.9'), `en: ${en}`);
+  assert.notEqual(zh, en);
 });
 
 // --- A4-3 (2): frontend done with 0 SRT lines keeps retryable importJob & does NOT trash original ---

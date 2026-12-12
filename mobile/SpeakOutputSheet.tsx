@@ -1,21 +1,10 @@
-// Mobile 3-min post-study output bottom sheet (B2.3, default OFF; zero @tauri-apps/* imports).
-// Step 1: 30s oral/typed retell with 2–3 episode keywords. Step 2: phrase sentence -> 1 natural AI improvement + TTS + explicit Save.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+// 学后 3 分钟输出底部抽屉（B2.3，默认关闭；不引用任何 @tauri-apps/*）的手机版外观。
+// 计时、AI、朗读、存卡逻辑在 hooks/useSpeakOutput.ts（与电脑弹窗共用）；这里只管样子与返回键关闭。
+import React, { useRef } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
-import { aiRouter } from '../utils/aiConfig';
 import type { DictLang } from '../utils/dictionary';
-import { getLang, useT } from '../utils/i18n';
-import { readKeywords } from '../utils/keywordPrep';
-import { readPhrases } from '../utils/phrasePrep';
-import {
-  estimateSpeakTokens,
-  pickOutputPrompts,
-  requestSpeakFeedback,
-  saveSpeakCard,
-  type SpeakFeedbackResult,
-} from '../utils/speakOutput';
-import { loadClip, playClip, releaseClip, stopClip, type Clip } from '../utils/speech';
-import { parseSRT } from '../utils/srtParser';
+import { useT } from '../utils/i18n';
+import { useSpeakLines, useSpeakOutput } from '../hooks/useSpeakOutput';
 import { useBackClose } from './backClose';
 import { btnPlain, btnPrimary } from './ui';
 
@@ -28,176 +17,19 @@ interface Props {
   onClose: () => void;
 }
 
-const RETELL_SECONDS = 30;
-
 export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked, lines, onClose }) => {
   const t = useT();
-  const uiLang = getLang();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useBackClose(true, () => onCloseRef.current());
 
-  const [step, setStep] = useState<1 | 2>(1);
-  const [epKeywords, setEpKeywords] = useState<string[]>([]);
-  const [epPhrases, setEpPhrases] = useState<string[]>([]);
-  const [epPhraseLines, setEpPhraseLines] = useState<Record<string, number>>({});
-  const [leftSec, setLeftSec] = useState(RETELL_SECONDS);
-  const [running, setRunning] = useState(false);
-  const [retellText, setRetellText] = useState('');
-  type BoundFeedback = { result: SpeakFeedbackResult; phrase: string; userSentence: string };
-  const [pickedPhrase, setPickedPhrase] = useState('');
-  const [sentence, setSentence] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const [feedback, setFeedback] = useState<BoundFeedback | null>(null);
-  const [speaking, setSpeaking] = useState(false);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'already'>('idle');
-  const abortRef = useRef<AbortController | null>(null);
-  const clipRef = useRef<Clip | null>(null);
-  const aliveRef = useRef(true);
-  const playSeqRef = useRef(0);
-  const reqSeqRef = useRef(0);
-  const aiReady = !!aiRouter('speak');
-
-  useEffect(() => {
-    let live = true;
-    Promise.all([
-      readKeywords(record.id, record.subtitleText).catch(() => null),
-      readPhrases(record.id, record.subtitleText).catch(() => null),
-    ]).then(([kw, ph]) => {
-      if (!live) return;
-      const lineMap: Record<string, number> = {};
-      if (ph?.items?.length) {
-        setEpPhrases([...new Set<string>(ph.items.map(p => p.base))]);
-        for (const p of ph.items) {
-          const key = p.base.trim().toLowerCase();
-          if (key && !(key in lineMap) && Number.isInteger(p.line)) lineMap[key] = p.line;
-        }
-      }
-      if (kw?.words?.length) {
-        setEpKeywords(kw.words.map(w => w.word));
-        for (const w of kw.words) {
-          const key = w.word.trim().toLowerCase();
-          if (key && !(key in lineMap) && Number.isInteger(w.line)) lineMap[key] = w.line;
-        }
-      }
-      setEpPhraseLines(lineMap);
-    });
-    return () => { live = false; };
-  }, [record.id, record.subtitleText]);
-
-  const effectiveLines = useMemo(
-    () => (lines.length > 0 ? lines : (record.subtitleText ? parseSRT(record.subtitleText) : [])),
-    [lines, record.subtitleText],
-  );
-  const prompts = useMemo(
-    () => pickOutputPrompts({ keywords: epKeywords, phrases: epPhrases, looked, lines: effectiveLines, lang }),
-    [epKeywords, epPhrases, looked, effectiveLines, lang],
-  );
-
-  useEffect(() => {
-    if (!pickedPhrase && !busy && !feedback && !sentence.trim() && prompts.phrases.length > 0) {
-      setPickedPhrase(prompts.phrases[0]);
-    }
-  }, [prompts.phrases, pickedPhrase, busy, feedback, sentence]);
-
-  useEffect(() => {
-    if (!running) return;
-    if (leftSec <= 0) { setRunning(false); return; }
-    const id = window.setTimeout(() => setLeftSec(s => Math.max(0, s - 1)), 1000);
-    return () => window.clearTimeout(id);
-  }, [running, leftSec]);
-
-  const stopAudio = () => {
-    playSeqRef.current++;
-    stopClip();
-    if (clipRef.current) { releaseClip(clipRef.current); clipRef.current = null; }
-    if (aliveRef.current) setSpeaking(false);
-  };
-
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => { aliveRef.current = false; abortRef.current?.abort(); stopAudio(); };
-  }, []);
-
-  const estTokens = useMemo(
-    () => estimateSpeakTokens(sentence, pickedPhrase, lang ?? '', uiLang),
-    [sentence, pickedPhrase, lang, uiLang],
-  );
-
-  const playNatural = async (text: string) => {
-    stopAudio();
-    const seq = playSeqRef.current;
-    setSpeaking(true);
-    try {
-      const clip = await loadClip(text, lang ?? 'en');
-      if (!aliveRef.current || playSeqRef.current !== seq) { releaseClip(clip); return; }
-      clipRef.current = clip;
-      playClip(clip, () => { if (aliveRef.current && playSeqRef.current === seq) setSpeaking(false); });
-    } catch {
-      if (aliveRef.current && playSeqRef.current === seq) setSpeaking(false);
-    }
-  };
-
-  const invalidateCoach = () => {
-    reqSeqRef.current++;
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    stopAudio();
-    setBusy(false);
-    setErr('');
-    setFeedback(null);
-    setSaveState('idle');
-  };
-
-  const activeFeedback = feedback && feedback.phrase === pickedPhrase && feedback.userSentence === sentence
-    ? feedback
-    : null;
-
-  const askCoach = async () => {
-    if (busy || !aiReady || !sentence.trim()) return;
-    stopAudio();
-    const submittedSentence = sentence;
-    const submittedPhrase = pickedPhrase;
-    const seq = ++reqSeqRef.current;
-    setBusy(true); setErr(''); setFeedback(null); setSaveState('idle');
-    const ac = new AbortController();
-    abortRef.current = ac;
-    try {
-      const res = await requestSpeakFeedback({ sentence: submittedSentence, phrase: submittedPhrase, lang: lang ?? '', uiLang, signal: ac.signal });
-      if (!aliveRef.current || ac.signal.aborted || reqSeqRef.current !== seq) return;
-      setFeedback({ result: res, phrase: submittedPhrase, userSentence: submittedSentence });
-      void playNatural(res.natural);
-    } catch (e) {
-      if (aliveRef.current && !ac.signal.aborted && reqSeqRef.current === seq) setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      if (aliveRef.current && reqSeqRef.current === seq) setBusy(false);
-    }
-  };
-
-  const onSaveCard = async () => {
-    if (!activeFeedback || saveState !== 'idle') return;
-    const seq = reqSeqRef.current;
-    setSaveState('saving');
-    try {
-      const out = await saveSpeakCard({
-        record,
-        phrase: activeFeedback.phrase,
-        phraseLine: epPhraseLines[activeFeedback.phrase.trim().toLowerCase()],
-        userSentence: activeFeedback.userSentence,
-        feedback: activeFeedback.result,
-        lang,
-        lines: effectiveLines,
-      });
-      if (aliveRef.current && reqSeqRef.current === seq) setSaveState(out === 'already_exists' ? 'already' : 'saved');
-    } catch (e) {
-      console.error(e);
-      if (aliveRef.current && reqSeqRef.current === seq) setSaveState('idle');
-    }
-  };
+  const effectiveLines = useSpeakLines(lines, record);
+  const {
+    step, toStep2, backToStep1,
+    leftSec, running, toggleTimer, resetTimer, retellText, setRetellText,
+    prompts, pickedPhrase, pickPhrase, sentence, editSentence, estTokens, aiReady,
+    busy, err, activeFeedback, speaking, playNatural, askCoach, saveState, saveCard,
+  } = useSpeakOutput({ record, lang, looked, lines: effectiveLines });
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label={t('speak.title')} data-testid="mobile-speak-sheet">
@@ -224,16 +56,16 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
               </div>
             )}
             <div className="flex gap-2">
-              <button type="button" onClick={() => setRunning(r => !r)} className={`${running ? btnPlain : btnPrimary} h-11 px-4 text-sm`}>
+              <button type="button" onClick={toggleTimer} className={`${running ? btnPlain : btnPrimary} h-11 px-4 text-sm`}>
                 {running ? t('speak.timerPause') : t('speak.timerStart')}
               </button>
-              <button type="button" onClick={() => { setRunning(false); setLeftSec(RETELL_SECONDS); }} className={`${btnPlain} h-11 px-4 text-sm`}>
+              <button type="button" onClick={resetTimer} className={`${btnPlain} h-11 px-4 text-sm`}>
                 {t('speak.timerReset')}
               </button>
             </div>
             <textarea rows={3} value={retellText} onChange={e => setRetellText(e.target.value)} placeholder={t('speak.retellPlaceholder')}
               className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink placeholder:text-mute resize-none" />
-            <button type="button" onClick={() => { setRunning(false); setStep(2); }} className={btnPrimary}>{t('speak.toStep2')}</button>
+            <button type="button" onClick={toStep2} className={btnPrimary}>{t('speak.toStep2')}</button>
           </>
         ) : (
           <>
@@ -245,14 +77,14 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
             {prompts.phrases.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {prompts.phrases.map(p => (
-                  <button key={p} type="button" onClick={() => { if (p === pickedPhrase) return; invalidateCoach(); setPickedPhrase(p); }}
+                  <button key={p} type="button" onClick={() => pickPhrase(p)}
                     className={`min-h-[36px] px-3 rounded-full text-xs ${pickedPhrase === p ? 'bg-accent text-white font-medium' : 'bg-shade text-ink'}`}>
                     {p}
                   </button>
                 ))}
               </div>
             )}
-            <textarea rows={2} value={sentence} onChange={e => { invalidateCoach(); setSentence(e.target.value); }}
+            <textarea rows={2} value={sentence} onChange={e => editSentence(e.target.value)}
               placeholder={pickedPhrase ? t('speak.sentenceWithPhrase', { phrase: pickedPhrase }) : t('speak.sentencePlaceholder')}
               className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink placeholder:text-mute resize-none" />
             {!aiReady && <p className="text-xs text-accent">{t('story.needAi')}</p>}
@@ -274,7 +106,7 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
                   <span className="text-xs text-mute">
                     {saveState === 'already' ? t('story.alreadyInDeck') : saveState === 'saved' ? t('speak.savedCard') : ''}
                   </span>
-                  <button type="button" disabled={saveState !== 'idle'} onClick={() => { void onSaveCard(); }}
+                  <button type="button" disabled={saveState !== 'idle'} onClick={() => { void saveCard(); }}
                     className={`min-h-[40px] px-3.5 rounded-lg text-xs font-medium disabled:opacity-60 ${saveState === 'saved' || saveState === 'already' ? 'bg-accent-soft text-accent' : 'bg-page text-ink shadow-card'}`}>
                     {t(saveState === 'saved' ? 'speak.savedBtn' : saveState === 'already' ? 'story.alreadyInDeck' : 'speak.saveCard')}
                   </button>
@@ -282,7 +114,7 @@ export const SpeakOutputSheet: React.FC<Props> = ({ title, record, lang, looked,
               </div>
             )}
             <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" onClick={() => setStep(1)} className={btnPlain}>{t('speak.backStep1')}</button>
+              <button type="button" onClick={backToStep1} className={btnPlain}>{t('speak.backStep1')}</button>
               <button type="button" disabled={!aiReady || !sentence.trim() || busy} onClick={() => { void askCoach(); }} className={`${btnPrimary} disabled:opacity-50`}>
                 {busy ? t('speak.checking') : t('speak.getNatural')}
               </button>

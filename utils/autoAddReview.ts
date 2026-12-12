@@ -52,8 +52,3 @@ export function getAutoAddReview(): boolean {
   if (explicit !== undefined) return explicit;
   return readLocal(AUTO_ADD_DEFAULT_KEY) === '1';
 }
-
-// Test hook
-export function resetAutoAddDefaultInit(): void {
-  initPromise = null;
-}

@@ -342,8 +342,6 @@ export const restoreCard = async ({ card, listed, pending }: Removed) => {
   if (restored) SM.notifySyncDirty();
 };
 
-export const countForVideo = async (videoId: string) => (await getAllCards()).filter(c => c.videoId === videoId).length;
-
 // Deleting a video takes its cards along. Read and delete in one transaction, so
 // a card written meanwhile is either seen here or written after. `keep`: the cards
 // stay (they have their own clips); returns their ids.

@@ -1,5 +1,6 @@
 // 付费发音服务的重试（docs/tts-providers.md §3）：只在网络 / 超时 / 429 / 5xx 时再试，最多共 3 次，带短退避；4xx 一律不重试。
 // 每次尝试有自己的超时，盖住整个请求（含音频体读取），到点取消这次请求、按超时再试。
+// 服务商可自定单次时限、超时不再试（Gemini：生成慢、被取消的请求可能照样计费，见适配器 attemptTimeoutMs / retryOnTimeout）。
 import { TtsError } from './types';
 
 export const PAID_TTS_ATTEMPTS = 3;
@@ -29,12 +30,14 @@ export function withAttemptTimeout<T>(run: (signal: AbortSignal) => Promise<T>, 
 export async function withTtsRetry<T>(
   run: () => Promise<T>,
   sleep: (ms: number) => Promise<void> = wait,
+  retryOnTimeout = true,
 ): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await run();
     } catch (e) {
       if (i + 1 >= PAID_TTS_ATTEMPTS || !isRetryableTtsError(e)) throw e;
+      if (!retryOnTimeout && e instanceof TtsError && e.code === 'timeout') throw e;
       await sleep(PAID_TTS_BACKOFF_MS[i] ?? PAID_TTS_BACKOFF_MS[PAID_TTS_BACKOFF_MS.length - 1]);
     }
   }

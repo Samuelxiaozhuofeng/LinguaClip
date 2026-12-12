@@ -118,8 +118,8 @@ export const TTS_PRESETS: Record<CustomTtsProvider, TtsPreset> = {
     labelZh: 'Google Gemini TTS',
     labelEn: 'Google Gemini TTS',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
-    defaultModel: 'gemini-2.5-flash-preview-tts',
-    modelOptions: ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'],
+    defaultModel: 'gemini-3.8-flash-tts',
+    modelOptions: ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
     optionalBaseUrl: true,
     needsModel: true,
     supportsVoiceList: true,
@@ -209,6 +209,13 @@ function cleanLastError(raw: unknown): TtsLastError | null {
   };
 }
 
+// Gemini's old default (2.5 flash preview) takes 10–30 s even for one word and reads questions as prompts (HTTP 400):
+// a config still on it moves to the current default on read. Other models the user picked stay as they are.
+const GEMINI_RETIRED_DEFAULT = 'gemini-2.5-flash-preview-tts';
+function migrateModel(provider: CustomTtsProvider, model: string): string {
+  return provider === 'gemini' && model.trim() === GEMINI_RETIRED_DEFAULT ? TTS_PRESETS.gemini.defaultModel : model;
+}
+
 export function parseTtsConfig(raw: string | null): TtsConfig {
   if (!raw) return { ...DEFAULT_TTS_CONFIG, voices: {}, profiles: {} };
   try {
@@ -228,7 +235,7 @@ export function parseTtsConfig(raw: string | null): TtsConfig {
             region: typeof v.region === 'string' ? v.region : '',
             appId: typeof v.appId === 'string' ? v.appId : '',
             cluster: typeof v.cluster === 'string' ? v.cluster : '',
-            model: typeof v.model === 'string' ? v.model : '',
+            model: typeof v.model === 'string' ? migrateModel(k, v.model) : '',
             voices: cleanVoices(v.voices),
             speed: typeof v.speed === 'number' && Number.isFinite(v.speed) ? v.speed : 1,
           };
@@ -243,7 +250,7 @@ export function parseTtsConfig(raw: string | null): TtsConfig {
       region: typeof p.region === 'string' ? p.region : (preset.defaultRegion ?? ''),
       appId: typeof p.appId === 'string' ? p.appId : '',
       cluster: typeof p.cluster === 'string' ? p.cluster : (preset.defaultCluster ?? ''),
-      model: typeof p.model === 'string' ? p.model : preset.defaultModel,
+      model: typeof p.model === 'string' ? migrateModel(provider, p.model) : preset.defaultModel,
       voices: cleanVoices(p.voices),
       speed,
       profiles,

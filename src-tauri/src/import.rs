@@ -1,5 +1,6 @@
 // Import module root: Tauri commands, public re-exports, and submodule declarations.
 
+mod audio_len;
 mod download;
 mod pipeline;
 mod probe;

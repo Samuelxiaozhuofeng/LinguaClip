@@ -1,83 +1,21 @@
-// 桌面端句子旁流式 AI 追问抽屉（B1.3）：快档流式回复、最多 6 轮、关窗/切句即刻 abort、支持「记到这张卡」。
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// 桌面端句子旁 AI 追问右侧抽屉的外观（B1.3）：逻辑在 hooks/useAiTutor.ts（与手机抽屉共用），这里只管样子、Esc 关闭、多行输入。
+import React, { useEffect } from 'react';
 import { BookmarkCheck, BookmarkPlus, Loader2, Send, Square, Trash2, X } from 'lucide-react';
-import type { Subtitle } from '../types';
 import { Btn, Stamp } from './ui';
-import { AiError } from '../utils/aiClient';
-import { visionErrorMeta } from '../utils/aiVisionFormat';
-import {
-  askTutorStream,
-  canAskTutor,
-  MAX_TUTOR_TURNS,
-  tutorQuickPrompts,
-  type TutorTurn,
-} from '../utils/aiTutor';
-import type { DictLang } from '../utils/dictionary';
-import { useLang, useT } from '../utils/i18n';
-import { saveTutorNote } from '../utils/reviewNotes';
+import { useAiTutor, type TutorTarget } from '../hooks/useAiTutor';
+import { useT } from '../utils/i18n';
 
-export interface TutorTarget {
-  recordId: string;
-  videoName: string;
-  videoPath?: string;
-  title?: string;
-  lang?: DictLang | null;
-  generated?: boolean;
-  line: Subtitle;
-  before: string[];
-  after: string[];
-  word?: string;
-  extra?: string;
-}
-
-type Msg = TutorTurn & { id: string; streaming?: boolean };
-type SaveState = 'idle' | 'saving' | 'saved' | 'fail';
+export type { TutorTarget };
 
 const AiTutorDrawer: React.FC<{
   target: TutorTarget;
   onClose: () => void;
 }> = ({ target, onClose }) => {
   const t = useT();
-  const uiLang = useLang();
-  const langKey = uiLang === 'en' ? 'en' : 'zh';
-  const ready = canAskTutor();
-
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [draft, setDraft] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saveStates, setSaveStates] = useState<Record<string, SaveState>>({});
-
-  const abortRef = useRef<AbortController | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const seqRef = useRef(0);
-  const msgsRef = useRef(msgs);
-  msgsRef.current = msgs;
-
-  const stopStream = useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    setBusy(false);
-  }, []);
-
-  // Abort & reset when switching target line/word, and abort immediately on unmount.
-  const targetKey = `${target.recordId}:${target.line.id}:${target.word ?? ''}`;
-  useEffect(() => {
-    stopStream();
-    setMsgs([]);
-    setDraft('');
-    setError(null);
-    setSaveStates({});
-  }, [targetKey, stopStream]);
-
-  useEffect(() => () => stopStream(), [stopStream]);
-
-  const handleClose = useCallback(() => {
-    stopStream();
-    onClose();
-  }, [stopStream, onClose]);
+  const {
+    ready, msgs, draft, setDraft, busy, error, saveStates, listRef, quickPrompts, turnCount, maxTurns,
+    stopStream, handleClose, clearChat, sendQuestion, saveNote,
+  } = useAiTutor(target, onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -91,112 +29,6 @@ const AiTutorDrawer: React.FC<{
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [handleClose]);
-
-  useEffect(() => {
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [msgs, error]);
-
-  const sendQuestion = useCallback(async (rawQuestion: string) => {
-    const q = rawQuestion.trim();
-    if (!q || !ready) return;
-    stopStream();
-
-    // Keep only complete (user, assistant) pairs, preserving original Msg.id so prior saveStates stay intact.
-    const priorPairs: Msg[][] = [];
-    const curMsgs = msgsRef.current;
-    for (let i = 0; i < curMsgs.length; i++) {
-      const u = curMsgs[i];
-      if (u.role !== 'user' || !u.content.trim()) continue;
-      const a = curMsgs[i + 1];
-      if (a && a.role === 'assistant' && !a.streaming && a.content.trim()) {
-        priorPairs.push([u, a]);
-        i++;
-      }
-    }
-    const keptMsgs = priorPairs.slice(-(MAX_TUTOR_TURNS - 1)).flat();
-    const trimmedPrior: TutorTurn[] = keptMsgs.map(({ role, content }) => ({ role, content }));
-
-    const userId = `u-${++seqRef.current}`;
-    const aiId = `a-${++seqRef.current}`;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    setDraft('');
-    setError(null);
-    setBusy(true);
-    setMsgs([
-      ...keptMsgs,
-      { id: userId, role: 'user', content: q },
-      { id: aiId, role: 'assistant', content: '', streaming: true },
-    ]);
-
-    try {
-      const res = await askTutorStream({
-        context: {
-          lineText: target.line.text,
-          before: target.before,
-          after: target.after,
-          word: target.word,
-          title: target.title ?? target.videoName,
-          lang: target.lang,
-          uiLang: langKey,
-          extra: target.extra,
-        },
-        history: trimmedPrior,
-        question: q,
-        signal: ac.signal,
-        onDelta: chunk => {
-          if (ac.signal.aborted) return;
-          setMsgs(prev => prev.map(m => (m.id === aiId ? { ...m, content: m.content + chunk } : m)));
-        },
-      });
-      if (ac.signal.aborted) return;
-      setMsgs(prev => prev.map(m => (m.id === aiId ? { ...m, content: res.content, streaming: false } : m)));
-    } catch (err) {
-      if (ac.signal.aborted || (err instanceof AiError && err.code === 'aborted')) {
-        setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
-      } else {
-        setMsgs(prev => prev.filter(m => !(m.id === aiId && !m.content.trim())).map(m => (m.id === aiId ? { ...m, streaming: false } : m)));
-        const msg = err instanceof AiError && err.kind
-          ? visionErrorMeta(err.kind, langKey, { status: err.status, detail: err.detail }).message
-          : (err instanceof Error ? err.message : String(err));
-        setError(msg);
-      }
-    } finally {
-      if (abortRef.current === ac) {
-        abortRef.current = null;
-        setBusy(false);
-      }
-    }
-  }, [ready, stopStream, target, langKey]);
-
-  const handleSaveNote = async (msg: Msg) => {
-    const curState = saveStates[msg.id];
-    if (curState === 'saving' || curState === 'saved' || target.generated || !msg.content.trim()) return;
-    setSaveStates(s => ({ ...s, [msg.id]: 'saving' }));
-    try {
-      const saved = await saveTutorNote({
-        ref: {
-          videoId: target.recordId,
-          videoName: target.videoName,
-          videoPath: target.videoPath,
-          text: target.line.text,
-          start: target.line.startTime,
-          end: target.line.endTime,
-        },
-        word: target.word,
-        note: msg.content,
-        generated: target.generated,
-      });
-      setSaveStates(s => ({ ...s, [msg.id]: saved ? 'saved' : 'fail' }));
-    } catch {
-      setSaveStates(s => ({ ...s, [msg.id]: 'fail' }));
-    }
-  };
-
-  const quickPrompts = useMemo(() => tutorQuickPrompts(!!target.word, langKey), [target.word, langKey]);
-  const turnCount = msgs.filter(m => m.role === 'user').length;
 
   return (
     <div
@@ -214,10 +46,10 @@ const AiTutorDrawer: React.FC<{
       >
         <header className="px-4 py-3 border-b border-line flex items-center gap-2 shrink-0">
           <h3 className="text-[15px] font-semibold text-ink">{t('tutor.title')}</h3>
-          <Stamp tone="shade">{t('tutor.turns', { n: turnCount, max: MAX_TUTOR_TURNS })}</Stamp>
+          <Stamp tone="shade">{t('tutor.turns', { n: turnCount, max: maxTurns })}</Stamp>
           <div className="flex-1" />
           {msgs.length > 0 && (
-            <Btn square size="sm" flat onClick={() => { stopStream(); setMsgs([]); setError(null); }} title={t('tutor.clear')} aria-label={t('tutor.clear')}>
+            <Btn square size="sm" flat onClick={clearChat} title={t('tutor.clear')} aria-label={t('tutor.clear')}>
               <Trash2 size={15} />
             </Btn>
           )}
@@ -275,7 +107,7 @@ const AiTutorDrawer: React.FC<{
                         <button
                           type="button"
                           disabled={st === 'saving' || st === 'saved'}
-                          onClick={() => { void handleSaveNote(m); }}
+                          onClick={() => { void saveNote(m); }}
                           className={`inline-flex items-center gap-1 text-xs py-0.5 px-1.5 rounded-md transition-colors ${
                             st === 'saved' ? 'text-accent font-medium' : 'text-mute hover:text-ink hover:bg-shade'
                           }`}

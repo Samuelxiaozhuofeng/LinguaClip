@@ -38,11 +38,6 @@ export interface VocabAnkiRow {
   words: string;
 }
 
-export interface VocabPeerCacheRow {
-  id: typeof META_VOCAB_PEER_CACHE;
-  byHash: Record<string, Record<string, VocabEntry>>;
-}
-
 export const VOCAB_BASE_PREFIX = 'vocab_base:';
 export const VOCAB_DELTA_PREFIX = 'vocab_delta:';
 export const VOCAB_ANKI_PREFIX = 'vocab_anki:';

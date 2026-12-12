@@ -8,9 +8,10 @@ import practice from './practice.mjs';
 import watch from './watch.mjs';
 import persist from './persist.mjs';
 import backup from './backup.mjs';
+import ttsSettings from './ttsSettings.mjs';
 
 const OUT = mkdtempSync(path.join(os.tmpdir(), 'linguaclip-e2e-'));
-const FLOWS = [...practice, ...watch, ...persist, ...backup];
+const FLOWS = [...practice, ...watch, ...persist, ...backup, ...ttsSettings];
 
 for (const f of [`${SAMPLE}.mp4`, `${SAMPLE}.srt`]) {
   if (!existsSync(f)) { console.error(`缺样片：${f}`); process.exit(1); }

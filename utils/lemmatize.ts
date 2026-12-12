@@ -17,11 +17,6 @@ let externalResolver: LemmaResolver | null = null;
 const yomitanCache = new Map<string, string>();
 const YOMITAN_CACHE_MAX = 4096;
 
-/** Register an optional custom lemma resolver (e.g. from local Yomitan dictionaries). */
-export function registerLemmaResolver(fn: LemmaResolver | null): void {
-  externalResolver = fn;
-}
-
 /** Feed an inflection -> lemma mapping learned from Yomitan `formsOf` rows. */
 export function cacheYomitanLemma(lang: DictLang, form: string, lemma: string): void {
   const f = form.trim().toLowerCase().replace(/’/g, "'");

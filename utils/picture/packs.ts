@@ -68,18 +68,6 @@ export function listPacks(): BuiltinPackSummary[] {
   }));
 }
 
-export function getPack(packId: string): BuiltinPackSummary | undefined {
-  const p = PACK_BY_ID.get(packId);
-  if (!p) return undefined;
-  return {
-    id: p.id,
-    titleZh: p.titleZh,
-    titleEn: p.titleEn,
-    itemCount: p.items.length,
-    previewUrl: `/picture-packs/${p.id}.jpg`,
-  };
-}
-
 export function packTitle(packId: string, uiLang: Lang = getLang()): string {
   const p = PACK_BY_ID.get(packId);
   if (!p) return packId;

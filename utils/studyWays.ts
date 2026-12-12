@@ -11,7 +11,6 @@ import type { ReadBy } from './storage';
 // Four levels from easiest to hardest — read · watch/listen · blur · dict.
 // Podcasts omit "read"; builds without the Pro reader omit "read" as well.
 export type StudyWay = 'read' | 'watch' | 'blur' | 'dict';
-export const STUDY_WAYS: readonly StudyWay[] = ['read', 'watch', 'blur', 'dict'];
 
 export const WAY_SHORTCUT: Record<StudyWay, 'dict.way1' | 'dict.way2' | 'dict.way3' | 'dict.way4'> = {
   read: 'dict.way1',

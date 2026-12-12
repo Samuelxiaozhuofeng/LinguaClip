@@ -7,15 +7,10 @@ import type { SpeakDrillBand } from '../storage';
 export { LEVELS };
 export type { Level, SpeakDrillBand };
 
-export const SPEAK_DRILL_BANDS = ['below', 'same', 'above'] as const;
-
 export type LevelMatch = 'in' | 'unknown' | 'out';
 
 export const isCefrLevel = (v: unknown): v is Level =>
   typeof v === 'string' && (LEVELS as readonly string[]).includes(v);
-
-export const parseSpeakDrillBand = (v: unknown): SpeakDrillBand =>
-  v === 'same' || v === 'above' ? v : 'below';
 
 /**
  * 由「我的水平」与「开口练挑哪档句子」计算允许的 CEFR 集合。

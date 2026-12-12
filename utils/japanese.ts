@@ -153,9 +153,6 @@ const sticks = (m: Morph, prev: Morph) =>
   m.pos === '助詞' || m.pos === '助動詞' || m.d1 === '接尾' || m.d1 === '非自立' || prev.pos === '接頭詞' ||
   (m.pos === '名詞' && prev.pos === '名詞' && KATAKANA.test(m.s) && KATAKANA.test(prev.s));
 
-// Word morphs only (punctuation left out): the list the AI numbers.
-export const jaWordMorphs = (text: string) => jaMorphs(text)?.filter(m => !m.punct) ?? null;
-
 // Char offset of each group's first morph, by the default rule; a set phrase
 // (jaPhrases.ts) that starts and ends on morph edges is one group of its own.
 export function defaultStarts(all: Morph[]): number[] {

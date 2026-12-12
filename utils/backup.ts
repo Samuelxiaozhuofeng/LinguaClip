@@ -189,7 +189,7 @@ const VIDEO: Record<string, Rule> = {
   podcast: opt(shape({ show: str, feed: str, guid: str, image: opt(str), name: str, audio: opt(str) })),
   importJob: opt(shape({
     stage: str, percent: opt(num), error: opt(str), source: str, lang: opt(str), quality: opt(num),
-    convert: opt(bool), subs: opt(v => v === 'own' || num(v)), trashOriginal: opt(bool), converted: opt(str),
+    convert: opt(bool), subs: opt(v => v === 'own' || num(v)), trashOriginal: opt(bool), converted: opt(str), redo: opt(bool),
   })),
   picture: opt(shape({
     image: opt(plainName),

@@ -1,6 +1,6 @@
 // 首页货架的筛选、进度位置、标题文案与删除标题纯辅助函数（拆分自 Home.tsx 以保持单文件 ≤ 500 行）。
 import type { VideoRecord } from '../types';
-import type { BookGroup, ShelfEntry as BookShelfEntry } from '../utils/bookChapters';
+import { groupBookshelf, type BookGroup, type ShelfEntry as BookShelfEntry } from '../utils/bookChapters';
 import type { DictKey } from '../utils/i18n';
 import { type ShelfPos, lastWaySec } from '../utils/lastWayCard';
 import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
@@ -136,3 +136,21 @@ export function splitShelfLead(
   const restEntries = leadEntry ? entries.filter(e => e !== leadEntry) : [...entries];
   return { leadEntry, restEntries };
 }
+
+/** The record an entry opens: a book's active chapter, otherwise the record itself. */
+export const entryRecord = (e: UnifiedShelfEntry): VideoRecord => (e.kind === 'book' ? e.activeChapter : e.record);
+
+/**
+ * The Learn home's one lead (「上次学习」, docs/stats.md): newest-practiced ready entry not yet finished,
+ * else the newest ready one. Always from ALL records, never the shelf filter; the "Today" bar's
+ * after-review resume uses the same pick.
+ */
+export function pickHomeLead(
+  allRecords: VideoRecord[],
+  isFinished: (v: VideoRecord) => boolean,
+  vocabPcts?: Map<string, number>,
+): UnifiedShelfEntry | undefined {
+  const entries = composeShelf(groupBookshelf(allRecords, vocabPcts));
+  return splitShelfLead(entries, e => e.kind === 'single' && isFinished(e.record)).leadEntry;
+}
+

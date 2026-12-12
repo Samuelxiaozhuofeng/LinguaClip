@@ -167,18 +167,6 @@ export const wordVoiceUrl = async (word: string, videoId: string, waitMs?: numbe
   return urls.get(v.data.bytes)!;
 };
 
-// Direct language entry (e.g. picture words or callers that already know the language).
-export const wordVoiceUrlForLang = async (word: string, lang: string, waitMs?: number): Promise<string | null> => {
-  if (!isTextWithinLimit(word)) return null;
-  const limit = waitMs ?? wordVoiceWaitMs();
-  const data = await voiceFor(word, lang, limit).catch(() => null);
-  if (!data) return null;
-  if (!urls.has(data.bytes)) {
-    urls.set(data.bytes, URL.createObjectURL(new Blob([data.bytes], { type: data.mime })));
-  }
-  return urls.get(data.bytes)!;
-};
-
 // Warm the same caches 「听这个词」 reads (same lang lookup as forVideo). No blob URL is made. docs/picture.md「找出物品后提前准备发音」.
 export const prewarmWordVoice = async (word: string, videoId: string): Promise<boolean> => {
   const r = await getVideoRecord(videoId).catch(() => null);

@@ -6,12 +6,14 @@ import SettingsFold from './SettingsFold';
 import { highlightCls } from './SettingsRows';
 import { getLang, useT, type DictKey } from '../utils/i18n';
 import { checkTtsUrl } from '../utils/tts/common';
+import { ttsErrorMessageKey } from '../utils/tts/errorText';
 import {
   getTtsConfig, saveTtsConfig, subscribeTtsConfig, switchTtsProvider,
   TTS_LANGS, TTS_PRESETS, TTS_PROVIDER_ORDER,
   type TtsConfig,
 } from '../utils/tts/config';
-import { isLangSupportedByProvider, listCustomVoices, testCustomTts } from '../utils/tts/route';
+import { isLangSupportedByProvider, listCustomModels, listCustomVoices, providerListsModels, testCustomTts } from '../utils/tts/route';
+import { fetchTtsLists } from '../utils/tts/fetchLists';
 import { TtsError, type CustomTtsProvider, type TtsErrorCode, type TtsMode, type TtsVoiceOption } from '../utils/tts/types';
 
 const PREVIEW_SAMPLES: Record<(typeof TTS_LANGS)[number], string> = {
@@ -31,23 +33,6 @@ const LANG_KEYS: Record<(typeof TTS_LANGS)[number], DictKey> = {
   de: 'tts.lang.de',
   no: 'tts.lang.no',
 };
-
-function errorMessageKey(code: TtsErrorCode): DictKey | null {
-  switch (code) {
-    case 'auth': return 'tts.errAuth';
-    case 'quota': return 'tts.errQuota';
-    case 'not_found': return 'tts.errNotFound';
-    case 'server': return 'tts.errServer';
-    case 'network':
-    case 'timeout': return 'tts.errNetwork';
-    case 'lan_http': return 'tts.errLanHttp';
-    case 'invalid_url': return 'tts.errInvalidUrl';
-    case 'unsupported_lang': return 'tts.errUnsupportedLang';
-    case 'missing_config': return 'tts.errMissingConfig';
-    case 'bad_response': return 'tts.errBadResponse';
-    default: return null;
-  }
-}
 
 function formatErrTime(at: number): string {
   const d = new Date(at);
@@ -71,6 +56,8 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
   const [fetchErr, setFetchErr] = useState('');
   const [fetchedVoices, setFetchedVoices] = useState<Record<string, TtsVoiceOption[]>>({});
   const [manualVoices, setManualVoices] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [modelCustom, setModelCustom] = useState<boolean>(() => {
     const cur = getTtsConfig();
     const opts = TTS_PRESETS[cur.provider].modelOptions;
@@ -79,7 +66,11 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
-  const genRef = useRef(0);
+  // Separate sequences: a preview and a fetch in flight never cancel each other's spinner.
+  const fetchGenRef = useRef(0);
+  const previewGenRef = useRef(0);
+  // User picked「其他」this session: a later fetch must not flip the hand-typed box back to the dropdown.
+  const modelCustomByUser = useRef(false);
 
   const stopPreviewAudio = () => {
     audioRef.current?.pause();
@@ -93,7 +84,8 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
   useEffect(() => {
     const unsub = subscribeTtsConfig(() => setCfg(getTtsConfig()));
     return () => {
-      genRef.current++;
+      fetchGenRef.current++;
+      previewGenRef.current++;
       unsub();
       stopPreviewAudio();
     };
@@ -102,7 +94,7 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
   const preset = TTS_PRESETS[cfg.provider];
   const providerLabel = (p: CustomTtsProvider) => (uiLang === 'en' ? TTS_PRESETS[p].labelEn : TTS_PRESETS[p].labelZh);
   const localizeErr = (code: TtsErrorCode, raw: string) => {
-    const k = errorMessageKey(code);
+    const k = ttsErrorMessageKey(code);
     return k ? t(k) : raw;
   };
 
@@ -128,10 +120,16 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
 
   const pickProvider = (nextProvider: CustomTtsProvider) => {
     if (nextProvider === cfg.provider) return;
-    genRef.current++;
+    fetchGenRef.current++;
+    previewGenRef.current++;
+    stopPreviewAudio();
+    setPreviewing(false);
+    modelCustomByUser.current = false;
     setFetchingVoices(false);
     setFetchErr('');
     setFetchedVoices({});
+    setFetchedModels([]);
+    setFetchedAt(null);
     setManualVoices(false);
     setPreviewOk(false);
     setPreviewErr('');
@@ -153,30 +151,23 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
   const isBadUrl = urlCheck !== null && !urlCheck.ok && urlCheck.code === 'invalid_url';
 
   const onFetchVoices = async () => {
-    const mine = ++genRef.current;
+    const mine = ++fetchGenRef.current;
     setFetchingVoices(true);
     setFetchErr('');
     try {
-      const nextMap: Record<string, TtsVoiceOption[]> = {};
-      if (cfg.provider === 'elevenlabs' || cfg.provider === 'minimax' || cfg.provider === 'gemini') {
-        const list = await listCustomVoices('en', cfg);
-        if (mine !== genRef.current) return;
-        for (const l of TTS_LANGS) nextMap[l] = list;
-      } else {
-        const entries = await Promise.all(
-          TTS_LANGS.map(async l => [l, await listCustomVoices(l, cfg)] as const),
-        );
-        if (mine !== genRef.current) return;
-        for (const [l, list] of entries) nextMap[l] = list;
+      const r = await fetchTtsLists(cfg, { listVoices: listCustomVoices, listModels: listCustomModels });
+      if (mine !== fetchGenRef.current) return;
+      if (r.voices) { setFetchedVoices(r.voices); setManualVoices(false); }
+      // A failed fetch keeps the models already fetched (the current pick may be one of them).
+      if (r.models) {
+        setFetchedModels(r.models);
+        const cur = getTtsConfig().model.trim();
+        if (!modelCustomByUser.current && cur && r.models.includes(cur)) setModelCustom(false);
       }
-      setFetchedVoices(nextMap);
-      setManualVoices(false);
-    } catch (e) {
-      if (mine !== genRef.current) return;
-      if (e instanceof TtsError) setFetchErr(localizeErr(e.code, e.message));
-      else setFetchErr(e instanceof Error ? e.message : String(e));
+      if (r.error) setFetchErr(localizeErr(r.error.code, r.error.message));
+      setFetchedAt(Date.now());
     } finally {
-      if (mine === genRef.current) setFetchingVoices(false);
+      if (mine === fetchGenRef.current) setFetchingVoices(false);
     }
   };
 
@@ -185,37 +176,48 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
     ? `${cfg.provider}|${cfg.apiKey.trim()}|${cfg.baseUrl.trim()}|${cfg.region.trim()}`
     : '';
   useEffect(() => {
+    // Key / address / region / mode changed: a fetch still in flight belongs to the old settings — drop it and its results.
+    fetchGenRef.current++;
+    setFetchingVoices(false);
+    setFetchErr('');
+    setFetchedVoices({});
+    setFetchedModels([]);
+    setFetchedAt(null);
     if (!autoFetchKey || cfg.mode !== 'custom') return;
     const timer = setTimeout(() => { void onFetchVoices(); }, 800);
     return () => clearTimeout(timer);
+    // Every field listed (not just autoFetchKey, which stays '' while the key is empty) so any change clears old results.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoFetchKey, cfg.mode]);
+  }, [autoFetchKey, cfg.provider, cfg.apiKey, cfg.baseUrl, cfg.region, cfg.mode]);
 
   const onPreview = async () => {
-    const mine = ++genRef.current;
+    const mine = ++previewGenRef.current;
     stopPreviewAudio();
     setPreviewing(true);
     setPreviewOk(false);
     setPreviewErr('');
     try {
       const audio = await testCustomTts(PREVIEW_SAMPLES[previewLang], previewLang, cfg);
-      if (mine !== genRef.current) return;
+      if (mine !== previewGenRef.current) return;
       const url = URL.createObjectURL(new Blob([audio.bytes], { type: audio.mime }));
       audioUrlRef.current = url;
       const el = new Audio(url);
       audioRef.current = el;
       await el.play().catch(() => {});
-      if (mine === genRef.current) setPreviewOk(true);
+      if (mine === previewGenRef.current) setPreviewOk(true);
     } catch (e) {
-      if (mine !== genRef.current) return;
+      if (mine !== previewGenRef.current) return;
       if (e instanceof TtsError) setPreviewErr(localizeErr(e.code, e.message));
       else setPreviewErr(e instanceof Error ? e.message : String(e));
     } finally {
-      if (mine === genRef.current) setPreviewing(false);
+      if (mine === previewGenRef.current) setPreviewing(false);
     }
   };
 
   const totalFetched = Object.values(fetchedVoices).reduce((m, l) => Math.max(m, l.length), 0);
+  const listsModels = providerListsModels(cfg.provider);
+  const curModel = cfg.model.trim() || preset.defaultModel;
+  const modelChoices = [...new Set([...(preset.modelOptions ?? []), ...fetchedModels, ...(modelCustom ? [] : [curModel])])];
   const supportsSpeed = preset.supportsSpeed !== false;
   const foldSummary = cfg.lastError
     ? t('tts.foldSummaryErr', { provider: providerLabel(cfg.provider) })
@@ -355,11 +357,11 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
               <Field label={t('tts.model')}>
                 <select
                   aria-label={t('tts.model')}
-                  value={preset.modelOptions.includes(cfg.model.trim() || preset.defaultModel) ? (cfg.model.trim() || preset.defaultModel) : ''}
-                  onChange={e => { if (e.target.value) patch({ model: e.target.value }); else setModelCustom(true); }}
+                  value={modelChoices.includes(cfg.model.trim() || preset.defaultModel) ? (cfg.model.trim() || preset.defaultModel) : ''}
+                  onChange={e => { if (e.target.value) patch({ model: e.target.value }); else { modelCustomByUser.current = true; setModelCustom(true); } }}
                   className={`${inputCls} font-mono`}
                 >
-                  {preset.modelOptions.map(m => <option key={m} value={m}>{m}</option>)}
+                  {modelChoices.map(m => <option key={m} value={m}>{m}</option>)}
                   <option value="">{t('tts.modelCustom')}</option>
                 </select>
               </Field>
@@ -407,13 +409,19 @@ const SettingsTts: React.FC<{ onSaved: () => void; highlighted: boolean }> = ({ 
                       </Btn>
                     )}
                     <Btn type="button" size="sm" disabled={fetchingVoices} onClick={() => { void onFetchVoices(); }}>
-                      {fetchingVoices ? <><Loader2 size={13} className="animate-spin" /> {t('tts.fetchingVoices')}</> : t('tts.fetchVoices')}
+                      {fetchingVoices ? <><Loader2 size={13} className="animate-spin" /> {t('tts.fetchingVoices')}</> : t(listsModels ? 'tts.fetchVoicesModels' : 'tts.fetchVoices')}
                     </Btn>
                   </div>
                 )}
               </div>
-              {fetchErr && <p className="text-xs text-accent">{fetchErr}</p>}
-              {!fetchErr && totalFetched > 0 && <p className="text-xs text-mute">{t('tts.fetchedVoices', { n: totalFetched })}</p>}
+              {fetchErr && <p className="text-xs text-accent" role="alert">{fetchErr}{fetchedAt !== null && ` · ${formatErrTime(fetchedAt)}`}</p>}
+              {!fetchErr && fetchedAt !== null && totalFetched > 0 && (
+                <p className="text-xs text-mute" role="status">
+                  {listsModels
+                    ? t('tts.fetchedVoicesModels', { n: totalFetched, m: fetchedModels.length, time: formatErrTime(fetchedAt) })
+                    : t('tts.fetchedVoices', { n: totalFetched, time: formatErrTime(fetchedAt) })}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {TTS_LANGS.map(lang => {

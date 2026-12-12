@@ -24,7 +24,6 @@ export type TranscribeConfig = {
   customModel: string;
   splitLong: boolean;
 };
-export type CloudMode = 'cloud' | 'bailian';
 
 export const CLOUD = {
   cloud: { name: 'transcribe.cloud', engine: 'groq', keyField: 'groqKey', keysUrl: 'https://console.groq.com/keys', placeholder: 'gsk_…' },

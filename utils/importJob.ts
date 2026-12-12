@@ -25,6 +25,7 @@ import { engineArgs, getTranscribeConfig } from './transcribeConfig';
 import * as VideoStorage from './videoStorage';
 import { getAllVideosFromDB } from './fileSystemAccess';
 import { maybeQueueAutoAudioSync } from './syncAudio';
+import { finishRetranscribe } from './retranscribe';
 
 type ImportProgressPayload = {
   id: string;
@@ -306,6 +307,12 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
       : null);
     notify();
     const recut = payload.words ? await resegment(payload.words) : null;
+    // Re-transcribing a finished record: new subtitles replace the old ones, cards follow.
+    if (rec.importJob.redo) {
+      const redone = await finishRetranscribe(rec.id, recut ?? payload.subtitleText ?? '');
+      if (redone) startAutoPrep(redone);
+      return;
+    }
     // Their own .srt came with the record and stays as it is (cut in AddVideo already); a track
     // read out of the video gets its over-long lines cut here, when Settings says so.
     const own = rec.importJob.subs === 'own';
@@ -338,18 +345,8 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
       if (finished.importJob.error) notifyYouTubeError(rec.importJob.source, finished.importJob.error);
       return;
     }
-    const { subtitleText } = finished;
     if (rec.importJob.trashOriginal) await trashOriginal(rec.id, rec.importJob.source, videoPath);
-    // Opted-in AI prep starts in the background; the shelf shows its progress.
-    const ai = getAIConfig();
-    if (ai.autoBreakdown && canCloze()) prepareBreakdowns(rec.id, subtitleText, getLang()).catch(err => console.error(err));
-    if (keywordsOn() && canCloze()) prepareKeywords(rec.id, subtitleText).catch(err => console.error(err));
-    if (ai.autoCloze && canCloze()) prepareCloze(rec.id, linesOf(subtitleText)).catch(err => console.error(err));
-    // Japanese: the AI check of phrase splits (auto blanks above wait for it anyway).
-    else if (jaCheckOn() && hasKana(subtitleText)) {
-      prepareSegments(rec.id, linesOf(subtitleText)).catch(err => console.error(err));
-    }
-    if (!finished.podcast) maybeQueueAutoAudioSync(finished);
+    startAutoPrep(finished);
     return;
   }
 
@@ -373,6 +370,20 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
       ...(stage === 'convert' && payload.videoPath && { converted: payload.videoPath }),
     },
   } : null);
+}
+
+// Opted-in AI prep starts in the background once subtitles are in; the shelf shows its progress.
+function startAutoPrep(finished: VideoRecord): void {
+  const { id, subtitleText } = finished;
+  const ai = getAIConfig();
+  if (ai.autoBreakdown && canCloze()) prepareBreakdowns(id, subtitleText, getLang()).catch(err => console.error(err));
+  if (keywordsOn() && canCloze()) prepareKeywords(id, subtitleText).catch(err => console.error(err));
+  if (ai.autoCloze && canCloze()) prepareCloze(id, linesOf(subtitleText)).catch(err => console.error(err));
+  // Japanese: the AI check of phrase splits (auto blanks above wait for it anyway).
+  else if (jaCheckOn() && hasKana(subtitleText)) {
+    prepareSegments(id, linesOf(subtitleText)).catch(err => console.error(err));
+  }
+  if (!finished.podcast) maybeQueueAutoAudioSync(finished);
 }
 
 // Only once the whole import has succeeded, and never while any other record

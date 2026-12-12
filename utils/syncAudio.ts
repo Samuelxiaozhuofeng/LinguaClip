@@ -423,9 +423,6 @@ export function maybeQueueAutoAudioSync(record: Pick<VideoRecord, 'id' | 'podcas
 }
 
 export const getRemoteAudioOffer = (videoId: string): RemoteAudioOffer | null => getSyncState().remoteAudioOffers[videoId] ?? null;
-export const getPhoneAudioDownloadState = (videoId: string): { downloading: boolean; error: string | null } => ({
-  downloading: downloadingMap.has(videoId), error: downloadErrors.get(videoId) ?? null,
-});
 
 /** On-demand Android download of a desktop-offered speech audio file, unlocking full study modes immediately. */
 export function downloadRemoteAudioNow(videoId: string): Promise<string | null> {

@@ -274,7 +274,7 @@ await build({
         contents: `export const speakDrill = new Proxy({}, { get: (_, k) => (...args) => globalThis.__FIX_MOCKS__.speakDrill[k](...args) });`,
       }));
       b.onResolve({ filter: /^\.\.\/utils\/speakOutput$/ }, a =>
-        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx'))
+        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-so', namespace: 'mock-so' } : null);
       b.onLoad({ filter: /.*/, namespace: 'mock-so' }, () => ({
         resolveDir: process.cwd(),
@@ -290,13 +290,13 @@ await build({
         `,
       }));
       b.onResolve({ filter: /^\.\.\/utils\/phrasePrep$/ }, a =>
-        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx'))
+        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-pp', namespace: 'mock-pp' } : null);
       b.onLoad({ filter: /.*/, namespace: 'mock-pp' }, () => ({
         contents: `export const readPhrases = (...a) => globalThis.__FIX_MOCKS__.readPhrases(...a);`,
       }));
       b.onResolve({ filter: /^\.\.\/utils\/keywordPrep$/ }, a =>
-        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx'))
+        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-kp', namespace: 'mock-kp' } : null);
       b.onLoad({ filter: /.*/, namespace: 'mock-kp' }, () => ({
         contents: `export const readKeywords = (...a) => globalThis.__FIX_MOCKS__.readKeywords(...a);`,

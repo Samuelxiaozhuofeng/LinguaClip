@@ -121,7 +121,7 @@ await build({
         `,
       }));
       b.onResolve({ filter: /^\.\.\/utils\/speakOutput$/ }, a =>
-        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx'))
+        (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-speak-output', namespace: 'mock-so' }
           : null);
       b.onLoad({ filter: /.*/, namespace: 'mock-so' }, () => ({

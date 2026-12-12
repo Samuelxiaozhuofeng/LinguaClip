@@ -181,10 +181,10 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
         timeoutMs,
       });
       // Paid: each attempt's deadline covers reading the audio body too, so a stalled proxy is cut off and retried.
-      const limit = deps.attemptTimeoutMs ?? PAID_ATTEMPT_TIMEOUT_MS;
+      const limit = deps.attemptTimeoutMs ?? adapter.attemptTimeoutMs ?? PAID_ATTEMPT_TIMEOUT_MS;
       const audio = provider === 'edge'
         ? await once()
-        : await withTtsRetry(() => withAttemptTimeout(signal => once(signal, limit), limit), deps.sleep);
+        : await withTtsRetry(() => withAttemptTimeout(signal => once(signal, limit), limit), deps.sleep, adapter.retryOnTimeout !== false);
       setMem(hash, audio);
       if (useDisk) {
         void diskPut(hash, audio.ext, bytesToBase64(audio.bytes)).catch(() => {});
@@ -281,6 +281,12 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
     }
   }
 
+  async function listModels(cfg = readCfg()): Promise<string[]> {
+    const adapter = getTtsAdapter(cfg.provider);
+    if (!adapter.listModels) return [];
+    return adapter.listModels({ config: toProviderConfig(cfg), fetcher: deps.fetcher });
+  }
+
   async function listVoices(lang: string, cfg = readCfg()): Promise<TtsVoiceOption[]> {
     const adapter = getTtsAdapter(cfg.provider);
     if (!adapter.supportsVoiceList || !adapter.listVoices) return [];
@@ -292,7 +298,7 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
     memCache.clear();
   }
 
-  return { synthesize, testCustom, listVoices, clearMemoryCache };
+  return { synthesize, testCustom, listVoices, listModels, clearMemoryCache };
 }
 
 const defaultRouter = createTtsRouter();
@@ -306,4 +312,9 @@ export const testCustomTts = (text: string, lang: string, cfg?: TtsConfig): Prom
 export const listCustomVoices = (lang: string, cfg?: TtsConfig): Promise<TtsVoiceOption[]> =>
   defaultRouter.listVoices(lang, cfg);
 
-export const clearTtsMemoryCache = (): void => defaultRouter.clearMemoryCache();
+export const listCustomModels = (cfg?: TtsConfig): Promise<string[]> =>
+  defaultRouter.listModels(cfg);
+
+/** Provider whose Settings button also lists models (and checks the key that way). */
+export const providerListsModels = (provider: CustomTtsProvider): boolean =>
+  !!getTtsAdapter(provider).listModels;

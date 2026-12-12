@@ -151,35 +151,6 @@ export const getSubtitleFileFromRecord = (record: VideoRecord): File => {
 };
 
 /**
- * Format practice time for display
- */
-export const formatPracticeTime = (seconds: number): string => {
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-};
-
-/**
- * Format last practiced time for display
- */
-export const formatLastPracticed = (timestamp: number): string => {
-  const now = Date.now();
-  const diff = now - timestamp;
-  
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  
-  if (minutes < 1) return 'Just now';
-  if (minutes < 60) return `${minutes} minute${minutes > 1 ? 's' : ''} ago`;
-  if (hours < 24) return `${hours} hour${hours > 1 ? 's' : ''} ago`;
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return `${days} days ago`;
-  
-  return new Date(timestamp).toLocaleDateString();
-};
-
-/**
  * Remember the mode the user picked for this video (last-used wins).
  */
 // Merged into the stored record inside one transaction, so a caller holding a stale copy can't roll back progress.

@@ -254,12 +254,6 @@ export const recordVocabKnown = async (lang: DictLang, word: string, now?: numbe
   if (lemma) await applyVocabMutations(lang, [{ lemma, r: 3, now }]);
 };
 
-/** Explicitly ignore a word (r=4). */
-export const recordVocabIgnore = async (lang: DictLang, word: string, now?: number): Promise<void> => {
-  const lemma = lemmatize(word, lang);
-  if (lemma) await applyVocabMutations(lang, [{ lemma, r: 4, now }]);
-};
-
 /** Dictation all-correct / sentence mastered -> content words l=2 (and r===0 -> r=3). */
 export async function recordVocabListenKnown(lang: DictLang, textOrWords: string | string[], now?: number): Promise<void> {
   const lemmas = toUniqueLemmas(textOrWords, lang);

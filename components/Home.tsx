@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { MoreHorizontal, Loader2 } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
-import { forgetCustomPos, forgetWatchPos, getHomeLayout, getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, setLastWay, type LibraryFilter } from '../utils/storage';
+import { getHomeLayout, getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, type LibraryFilter } from '../utils/storage';
 import { cardFinished, cardModeKey, cardWhere } from '../utils/lastWayCard';
 import { isImage, isTextOnly } from '../utils/mediaKind';
-import { epubSupported, fileNameFromPath, isAudioRecord, isPictureFile, isVideoFile, listenDragDrop, trashFile, relatedFilePaths, cacheFilePaths } from '../utils/desktop';
+import { epubSupported, fileNameFromPath, isPictureFile, isVideoFile, listenDragDrop } from '../utils/desktop';
 import { groupBookshelf } from '../utils/bookChapters';
-import { cancelImport, canConvertRetry, canYouTubeLogin, formatImportError, openYouTubeLogin, retryImport, subscribeImportJobs } from '../utils/importJob';
+import { canConvertRetry, canYouTubeLogin, formatImportError, openYouTubeLogin, retryImport, subscribeImportJobs } from '../utils/importJob';
 import { Btn, Menu, MenuItem, Seg, inputCls } from './ui';
 import { DECK_LANGS, langName, videoLang } from '../utils/deckLang';
 import type { DictLang } from '../utils/dictionary';
@@ -18,23 +18,18 @@ import AddArticle from './AddArticle';
 import { isPictureGenPending, pictureMenuItems, pictureShelfWhere, useHomePictures } from './HomePictureParts';
 import { calcPictureProgress } from '../utils/picture/progress';
 import { usePicturePaste } from '../hooks/usePicturePaste';
-import { removePictureRecord } from '../utils/picture/remove';
 import { canCloze } from '../utils/aiDrills';
-import { cancelPrep, getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } from '../utils/breakdownPrep';
-import { cancelLevels } from '../utils/levelPrep';
-import { forgetKeywords } from '../utils/keywordPrep';
-import { forgetPhrases } from '../utils/phrasePrep';
-import { cancelTrans, Listen, PodcastPicker } from '@pro';
-import { forgetLooked } from '../utils/readLooked';
-import { forgetMask } from '../utils/subtitleMask';
-import { cancelCloze, clozeStatus, getClozeJob, linesOf, prepareCloze, subscribeCloze } from '../utils/clozePrep';
-import { cancelSegments, getSegJob, subscribeSeg } from '../utils/jaSegments';
-import { deckCounts, deleteVideoCards, getAllCards, keepOrphans, subscribeCards } from '../utils/review';
-import { clipVideoNow } from '../utils/clips';
+import { getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } from '../utils/breakdownPrep';
+import { Listen, PodcastPicker } from '@pro';
+import { clozeStatus, getClozeJob, linesOf, prepareCloze, subscribeCloze } from '../utils/clozePrep';
+import { getSegJob, subscribeSeg } from '../utils/jaSegments';
+import { deckCounts, getAllCards, subscribeCards } from '../utils/review';
 import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { audioSyncBadgeText, audioSyncMenuItem } from './SyncAudioMenu';
-import { STAGE_KEYS, buildShelfPositions, composeShelf, deleteTitleKeyFor, filterCounts, matchesLibraryFilter, onlyOneKeyFor, shelfHeadingKey, splitShelfLead } from './HomeShelfHelpers';
+import { KeepOldSubtitles, retranscribeMenuItem } from './RetranscribeMenu';
+import { STAGE_KEYS, buildShelfPositions, composeShelf, entryRecord, filterCounts, matchesLibraryFilter, onlyOneKeyFor, pickHomeLead, shelfHeadingKey, splitShelfLead } from './HomeShelfHelpers';
+import { deleteRecordFlow } from './homeDelete';
 import TodayBar from './TodayBar';
 import GrowthArchiveModal from './GrowthArchiveModal';
 import HomeEmpty from './HomeEmpty';
@@ -44,6 +39,8 @@ import HomeCoverView from './HomeCoverView';
 import HomeGroupedView from './HomeGroupedView';
 import HomeGalleryView from './HomeGalleryView';
 import HomeWorkbenchView from './HomeWorkbenchView';
+import HomeFocusView from './HomeFocusView';
+import HomeLibraryView from './HomeLibraryView';
 import type { HomeLayoutProps } from './HomeLayoutParts';
 import { useRecordsVocabPct } from '../utils/vocabBrain';
 
@@ -77,6 +74,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   const [addingArticle, setAddingArticle] = useState(false);
   const [pickingPodcast, setPickingPodcast] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false); // 「一键续学」→ 全部素材; resets whenever Home remounts
   const [dragOver, setDragOver] = useState(false);
   const [prep, setPrep] = useState<Map<string, PrepInfo>>(new Map());
   const [cloze, setCloze] = useState<Map<string, PrepInfo>>(new Map());
@@ -135,8 +133,11 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   const shown = useMemo(() => allRecords.filter(v => matchesLibraryFilter(v, activeFilter)), [allRecords, activeFilter]);
   const bookEntries = useMemo(() => groupBookshelf(shown, vocabPcts), [shown, vocabPcts]);
   const entries = useMemo(() => composeShelf(bookEntries), [bookEntries]);
+  const allBookEntries = useMemo(() => groupBookshelf(allRecords, vocabPcts), [allRecords, vocabPcts]);
+  const allEntries = useMemo(() => composeShelf(allBookEntries), [allBookEntries]);
+  // The table of contents is looked up in the whole library: the focus lead ignores the type filter.
   const { tocBook, openToc, closeToc, openChapter, handleImportEpub, handleDeleteBook } = useHomeBooks({
-    allRecords, entries: bookEntries, filter, setFilter, loadVideos, setVideos, setDeletingId, onResume, epubAsked, onEpubHandled,
+    allRecords, entries: allBookEntries, filter, setFilter, loadVideos, setVideos, setDeletingId, onResume, epubAsked, onEpubHandled,
   });
   usePicturePaste({
     enabled: pictureWordsOn && !adding && !addingArticle && !pickingPodcast && !archiveOpen && !tocBook && !homePic.isModalOpen,
@@ -221,70 +222,9 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     finally { setRetryingId(null); }
   };
 
-  const handleDelete = async (v: VideoRecord) => {
-    const textOnly = isTextOnly(v);
-    const pic = isImage(v);
-    setDeletingId(v.id);
-    const clipped = textOnly || pic ? 0 : await clipVideoNow(v.id).catch(() => 0);
-    setDeletingId(null);
-    const mine = await getAllCards().then(cs => cs.filter(c => c.videoId === v.id)).catch(() => null);
-    const n = mine ? mine.length : -1;
-    const canKeep = clipped > 0 || ((textOnly || pic) && n > 0);
-    const cardsNote = canKeep ? '' : n > 0 ? ' ' + t('home.deleteHasCards', { n }) : n < 0 ? ' ' + t('home.deleteCardsUnknown') : '';
-    const audio = isAudioRecord(v);
-    const ok = await dialog.confirm(t(deleteTitleKeyFor(v, audio)), t('home.deleteBody', { name: v.displayName }) + cardsNote, { ok: t('home.deleteOk'), danger: true });
-    if (!ok) return;
-    const keepCards = canKeep && await dialog.confirm(
-      t('home.keepCardsTitle'),
-      pic
-        ? t('picture.keepCardsBody', { n })
-        : textOnly
-          ? t('home.keepCardsBodyArticle', { n })
-          : t(clipped === n ? 'home.keepCardsBodyAll' : 'home.keepCardsBody', { n, rest: n - clipped }),
-      { ok: t('home.keepCardsOk'), cancel: t('home.keepCardsNo') },
-    );
-    if (keepCards === null) return;
-    if (pic) {
-      setDeletingId(v.id);
-      try {
-        await removePictureRecord(v.id, !!keepCards);
-        setVideos(prev => (prev ? prev.filter(x => x.id !== v.id) : prev));
-      } catch {
-        dialog.alert(t('home.deleteFailTitle'), t('home.deleteFailBody'));
-      } finally {
-        setDeletingId(null);
-      }
-      return;
-    }
-    const trash = !!v.videoPath && await dialog.confirm(t(audio ? 'home.deleteFileAudioTitle' : 'home.deleteFileTitle'), t('home.deleteFileBody', { file: fileNameFromPath(v.videoPath) }), { ok: t('home.deleteFileOk'), cancel: t('home.deleteFileKeep'), danger: true });
-    if (trash === null) return;
-    setDeletingId(v.id);
-    await Promise.all([cancelPrep(v.id), cancelCloze(v.id), cancelSegments(v.id), cancelLevels(v.id), cancelTrans(v.id), forgetKeywords(v.id), forgetPhrases(v.id)]);
-    try {
-      await VideoStorage.deleteVideoRecord(v.id);
-      if (v.importJob) cancelImport(v.id).catch(console.error);
-      setVideos(prev => (prev ? prev.filter(x => x.id !== v.id) : prev));
-      forgetCustomPos(v.id); forgetWatchPos(v.id); setLastWay(v.id, null); forgetLooked(v.id); forgetMask(v.id);
-    } catch {
-      dialog.alert(t('home.deleteFailTitle'), t('home.deleteFailBody'));
-      setDeletingId(null);
-      return;
-    }
-    await deleteVideoCards(v.id, keepCards).then(keepOrphans).catch(console.error);
-    try {
-      if (trash) {
-        const paths = [v.videoPath!, ...await relatedFilePaths(v.id, v.videoPath!, v.subtitleFileName)];
-        const results = await Promise.allSettled(paths.map(trashFile));
-        if (results[0].status === 'rejected') throw results[0].reason;
-      } else {
-        await Promise.allSettled((await cacheFilePaths(v.id)).map(trashFile));
-      }
-    } catch {
-      dialog.alert(t('home.deleteFileFailTitle'), t('home.deleteFileFailBody'));
-    } finally {
-      setDeletingId(null);
-    }
-  };
+  const handleDelete = (v: VideoRecord) => deleteRecordFlow(v, {
+    t, setDeletingId, dropRecord: id => setVideos(prev => (prev ? prev.filter(x => x.id !== id) : prev)),
+  });
 
   const jobLabel = (job: NonNullable<VideoRecord['importJob']>) => t(STAGE_KEYS[job.stage], { pct: job.percent ?? 0 });
   const modeName = (m: LearningMode) => (m === LearningMode.BLUR ? t('home.blur') : t('home.dictate'));
@@ -351,6 +291,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       }
       const a = audioSyncMenuItem(v, audioSnap, t);
       if (a) items.push(a);
+      const redo = retranscribeMenuItem(v, loadVideos);
+      if (redo) items.push(redo);
       if (items.length > 0) items.push('divider');
     }
     items.push({ label: t('home.deleteRecordTitle'), onClick: () => handleDelete(v), disabled: deletingId === v.id });
@@ -389,6 +331,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
         {canYouTubeLogin(job.error) && <><span className="mx-2 text-mute">·</span><button type="button" onClick={handleYouTubeLogin} className="text-ink hover:underline underline-offset-4">{t('home.ytLogin')}</button></>}
         {canConvertRetry(job) && <><span className="mx-2 text-mute">·</span><button type="button" onClick={() => handleRetry(v, true)} disabled={retryingId === v.id} className="text-ink hover:underline underline-offset-4 disabled:opacity-40">{t('home.retryConvert')}</button></>}
         <span className="mx-2 text-mute">·</span><button type="button" onClick={() => handleRetry(v)} disabled={retryingId === v.id} className="text-ink hover:underline underline-offset-4 disabled:opacity-40">{t('home.retry')}</button>
+        <KeepOldSubtitles v={v} onChanged={loadVideos} />
       </p>
     );
   };
@@ -412,8 +355,11 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     }))} />
   ) : null;
 
+  // One lead for the focus card and the "Today" bar's after-review resume: never depends on the filter.
+  const homeLead = useMemo(() => pickHomeLead(allRecords, finished, vocabPcts), [allRecords, vocabPcts, shelfPosition, homePic.picCardSlots]); // eslint-disable-line react-hooks/exhaustive-deps
+  const homeLeadRecord = homeLead && entryRecord(homeLead);
   const todayBarWith = (right?: React.ReactNode) => (
-    <TodayBar lead={allRecords.find(v => !v.importJob && !isPictureGenPending(v) && !finished(v))} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={right} />
+    <TodayBar lead={homeLeadRecord && !finished(homeLeadRecord) ? homeLeadRecord : undefined} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={right} />
   );
 
   const layoutProps: HomeLayoutProps = {
@@ -469,6 +415,15 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
         <div className="pt-24 flex justify-center text-mute"><Loader2 className="animate-spin" size={20} /></div>
       ) : allEmpty ? (
         <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
+      ) : homeLayout === 'focus' ? (
+        libraryOpen ? (
+          <HomeLibraryView entries={entries} allEntries={allEntries} records={allRecords} filterSeg={filterSeg} props={layoutProps}
+            onBack={() => setLibraryOpen(false)} onShowAll={() => setFilter('all')} />
+        ) : (
+          <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)}
+            pending={allEntries.filter(e => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)))}
+            thumbs={allEntries.filter(e => entryRecord(e).id !== homeLeadRecord?.id && !(e.kind === 'single' && (e.record.importJob || isPictureGenPending(e.record)))).slice(0, 3)} />
+        )
       ) : (
         <>
           {/* One stable mount for every layout and the empty-filter state: a review started from it must survive a sync that changes what is shown. */}

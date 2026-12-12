@@ -79,6 +79,10 @@ export interface TtsAdapter {
   defaultModel?: string;
   defaultBaseUrl?: string;
   endpointKey: (config: TtsProviderConfig) => string;
+  /** Paid attempt deadline for this provider; unset = the shared PAID_ATTEMPT_TIMEOUT_MS. */
+  attemptTimeoutMs?: number;
+  /** false = a timed-out attempt is not retried (slow generators that may bill an aborted call). */
+  retryOnTimeout?: boolean;
   synthesize: (
     text: string,
     lang: string,
@@ -87,4 +91,6 @@ export interface TtsAdapter {
     ctx: TtsRequestCtx,
   ) => Promise<TtsAudio>;
   listVoices?: (lang: string, ctx: TtsRequestCtx) => Promise<TtsVoiceOption[]>;
+  /** Models this key can use for TTS (Settings「拉取」button; also checks the key). */
+  listModels?: (ctx: TtsRequestCtx) => Promise<string[]>;
 }

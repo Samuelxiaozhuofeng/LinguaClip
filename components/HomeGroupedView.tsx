@@ -4,16 +4,8 @@ import { List } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { Btn } from './ui';
 import WeekStats from './WeekStats';
-import {
-  CoverHoverPlay,
-  CoverRing,
-  EntryShell,
-  LeadCtaBtn,
-  LeadTicks,
-  ProgressTrack,
-  type HomeLayoutProps,
-  shelfOpenName,
-} from './HomeLayoutParts';
+import { CoverRing, EntryShell, LeadCtaBtn, LeadTicks, type HomeLayoutProps } from './HomeLayoutParts';
+import ShelfList from './HomeShelfList';
 
 const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
   const t = useT();
@@ -83,78 +75,7 @@ const HomeGroupedView: React.FC<HomeLayoutProps> = (props) => {
       {props.shelfEntries.length === 0 ? (
         <p className="py-2 text-sm text-mute">{t(props.onlyOneKey)}</p>
       ) : (
-        <section className="rounded-2xl bg-page border border-line shadow-card" aria-label={t(props.shelfHeading)}>
-          <ul className="list-none">
-            {props.shelfEntries.map(entry => (
-              <EntryShell key={entry.kind === 'book' ? entry.bookId : entry.record.id} entry={entry} props={props}>
-                {(item) => (
-                  <li
-                    {...item.dataAttr}
-                    className="group relative flex items-center gap-4 px-3.5 py-[11px] first:rounded-t-[15px] last:rounded-b-[15px] transition-colors hover:bg-shade/70 focus-within:bg-shade/70 hover:z-10 focus-within:z-20 [&+&]:before:content-[''] [&+&]:before:absolute [&+&]:before:top-0 [&+&]:before:left-[122px] [&+&]:before:right-4 [&+&]:before:h-px [&+&]:before:bg-line/70"
-                  >
-                    <div className="relative w-[92px] h-[52px] shrink-0">
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-hidden="true"
-                        disabled={item.disabled}
-                        onClick={item.onOpen}
-                        className="relative block w-full h-full rounded-lg overflow-hidden disabled:cursor-default"
-                      >
-                        {item.renderCover('w-full h-full rounded-lg', <>
-                          <CoverRing rounded="rounded-lg" />
-                          {!item.disabled && <CoverHoverPlay />}
-                        </>)}
-                      </button>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        disabled={item.disabled}
-                        onClick={item.onOpen}
-                        aria-label={shelfOpenName(item)}
-                        className="block w-full min-w-0 text-left disabled:cursor-default"
-                      >
-                        {item.kicker && <p className="text-[11.5px] text-mute truncate">{item.kicker}</p>}
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`text-sm font-medium leading-snug truncate ${item.disabled ? 'text-mute' : 'text-ink'}`} title={item.title}>
-                            {item.title}
-                          </span>
-                        </div>
-                        {item.meta && <p className="mt-0.5 text-xs text-mute truncate">{item.meta}</p>}
-                      </button>
-                      {item.errorFooter && <div className="min-w-0 [&>p]:mt-0.5">{item.errorFooter}</div>}
-                    </div>
-                    <div className="flex items-center gap-3.5 shrink-0">
-                      {item.tocAction && (
-                        <button
-                          type="button"
-                          onClick={item.tocAction.onClick}
-                          className="h-[26px] px-2.5 rounded-[7px] border border-line bg-transparent text-mute hover:bg-shade hover:text-ink text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors"
-                        >
-                          <List size={12} /> {item.tocAction.label}
-                        </button>
-                      )}
-                      {item.pct !== null && (
-                        <div className="hidden sm:flex items-center justify-end gap-2.5 w-[132px]">
-                          <ProgressTrack pct={item.pct} tone={item.importing ? 'mute' : 'accent'} className="w-[84px] h-[3.5px] shrink-0" />
-                          <span className="w-8 text-right text-[11.5px] text-mute tabular-nums">{item.pct}%</span>
-                        </div>
-                      )}
-                      {item.more ? (
-                        <div className="opacity-35 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                          {item.more}
-                        </div>
-                      ) : (
-                        <span className="w-8 shrink-0" aria-hidden="true" />
-                      )}
-                    </div>
-                  </li>
-                )}
-              </EntryShell>
-            ))}
-          </ul>
-        </section>
+        <ShelfList entries={props.shelfEntries} props={props} label={t(props.shelfHeading)} />
       )}
     </div>
   );

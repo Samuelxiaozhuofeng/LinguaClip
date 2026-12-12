@@ -101,8 +101,10 @@ export const getMasteredBtn = () => getPracticeConfig().masteredBtn !== false;
 export const getWeekStats = () => getPracticeConfig().weekStats !== false;
 export const getTodayBar = () => getPracticeConfig().todayBar !== false;
 export type { HomeLayout };
+// Unset / unknown → 'focus' (the default); the retired 'list' was replaced by 'grouped'.
 export const normalizeHomeLayout = (value: unknown): HomeLayout =>
-  value === 'grouped' || value === 'gallery' || value === 'workbench' || value === 'cover' ? value : 'grouped';
+  value === 'focus' || value === 'grouped' || value === 'gallery' || value === 'workbench' || value === 'cover' ? value
+    : value === 'list' ? 'grouped' : 'focus';
 export const getHomeLayout = (): HomeLayout => normalizeHomeLayout(getPracticeConfig().homeLayout);
 // Local-only (LOCAL_PRACTICE_FIELDS): patch just this field in the raw stored config, never touch the sync
 // timestamp or fill in defaults — otherwise a local-only click could overwrite another device's practice settings.
@@ -313,13 +315,22 @@ export const setLastWay = (videoId: string, way: LastWay | null) => {
 // is never kept as `chosen`.
 export type WatchSubs = 'show' | 'blur' | 'hide';
 export type ReadBy = 'all' | 'section';
-export type ReaderSize = 's' | 'm' | 'l'; // the reader's video column (docs/reader.md「右侧视频大小」)
+export type ReaderSize = 's' | 'm' | 'l'; // kept for legacy watchPrefs compatibility
+export type ReaderPip = { x: number; y: number; w: number }; // saved floating PiP position and width in pro/ReaderPip.tsx
 // listenSubs / podLang / listenThrough: the podcast page's (docs/private/podcast.md) — how much text shows, which
 // language's shows are listed, whether a section's end plays on (free listening). listenIntro: the four-step card was seen.
 // listenTries: step 2 plays each hard line this many times blind before showing its text.
-export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; phraseMarks: boolean; watchTrans: boolean };
+export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; readerPip: ReaderPip | null; phraseMarks: boolean; watchTrans: boolean };
 export const LISTEN_TRIES = [2, 3, 4, 5];
 export const LIST_PCT = { min: 20, max: 50, def: 30 };
+
+const parseReaderPip = (raw: unknown): ReaderPip | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.x !== 'number' || typeof r.y !== 'number' || typeof r.w !== 'number') return null;
+  if (!Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.w) || r.w <= 0) return null;
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w) };
+};
 
 export const getWatchPrefs = (): WatchPrefs => {
   try {
@@ -328,10 +339,10 @@ export const getWatchPrefs = (): WatchPrefs => {
     return {
       subs: v.subs === 'blur' || v.subs === 'hide' ? v.subs : 'show', autoPause: v.autoPause === true, chosen: v.chosen !== false, pin: v.pin === true, list: v.list === true, listPct: pct, readBy: v.readBy === 'section' ? 'section' : 'all', kana: v.kana !== false, autoClip: v.autoClip === true,
       listenSubs: v.listenSubs === 'blur' || v.listenSubs === 'show' ? 'show' : 'hide', podLang: typeof v.podLang === 'string' ? v.podLang : '', listenThrough: v.listenThrough === true, listenIntro: v.listenIntro === true, listenTries: LISTEN_TRIES.includes(v.listenTries) ? v.listenTries : 3,
-      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', phraseMarks: v.phraseMarks === true, watchTrans: v.watchTrans === true,
+      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', readerPip: parseReaderPip(v.readerPip), phraseMarks: v.phraseMarks !== false, watchTrans: v.watchTrans === true,
     };
   } catch {
-    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', phraseMarks: false, watchTrans: false };
+    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', readerPip: null, phraseMarks: true, watchTrans: false };
   }
 };
 

@@ -219,7 +219,8 @@ export function httpStatusToCode(status: number): TtsErrorCode {
   return 'server';
 }
 
-export async function ttsFetch(url: string, init: RequestInit, ctx: TtsRequestCtx): Promise<Response> {
+/** `readErrorBody`: also read the body of an HTTP 400 (up to 2000 chars into the message), for callers that tell errors apart by it. */
+export async function ttsFetch(url: string, init: RequestInit, ctx: TtsRequestCtx, opts: { readErrorBody?: boolean } = {}): Promise<Response> {
   const safeUrl = assertTtsUrl(url);
   const fetcher = ctx.fetcher ?? (tauriFetch as unknown as NonNullable<TtsRequestCtx['fetcher']>);
   const timeoutMs = ctx.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -234,13 +235,14 @@ export async function ttsFetch(url: string, init: RequestInit, ctx: TtsRequestCt
     const res = await fetcher(safeUrl, { ...init, signal: ac.signal });
     if (!res.ok) {
       // 401 / 402 / 400…: never retried, so don't wait on an error body that may stall — cancel it and fail now.
-      if (res.status !== 429 && res.status < 500) {
+      // Only a 400 is read when asked (Gemini tells a bad key apart by its body); other 4xx still fail at once.
+      if (res.status !== 429 && res.status < 500 && !(opts.readErrorBody && res.status === 400)) {
         ac.abort();
         void res.body?.cancel().catch(() => {});
         throw new TtsError(httpStatusToCode(res.status), `HTTP ${res.status}`, res.status);
       }
       const raw = await res.text().catch(() => '');
-      const clean = redactSecret(raw.trim().slice(0, 160), ctx.config.apiKey);
+      const clean = redactSecret(raw.trim().slice(0, opts.readErrorBody ? 2000 : 160), ctx.config.apiKey);
       const code = httpStatusToCode(res.status);
       const msg = clean ? `HTTP ${res.status}: ${clean}` : `HTTP ${res.status}`;
       throw new TtsError(code, msg, res.status);

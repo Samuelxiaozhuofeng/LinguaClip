@@ -1,4 +1,5 @@
 // 首页「今天」一栏（docs/stats.md）：到期数和顶栏角标一致、三格各去哪、没到期 / 设置关掉 / 播客页。
+// 「今天」栏只在旧四种首页样式里有，这里固定用「分组列表」；默认「一键续学」不挂这栏（第 8 步核对）。
 // 不进 run.mjs。用法：node dev/e2e/checks/home-today.mjs [截图目录]
 import { open, seed, record, SAMPLE, AUDIO } from '../lib.mjs';
 
@@ -16,7 +17,7 @@ try {
   await seed(page, [
     record(SAMPLE, '.mp4', { id: 'v1', displayName: 'Zoo', currentSubtitleIndex: 1 }),
     record(AUDIO, '.mp3', { id: 'p1', displayName: 'Quien', lastPracticed: Date.now() - 10_000, podcast: { show: 'Coffee Break Spanish', feed: 'https://x/feed', guid: 'g1', name: 'x' } }),
-  ], { linguaclip_last_way: { v1: 'all' } });
+  ], { linguaclip_last_way: { v1: 'all' }, linguaclip_practice_config: { homeLayout: 'grouped' } });
   // 3 张句子卡 + 1 张单词卡，新卡当场到期。
   await page.evaluate(async () => {
     const R = await import('/utils/review.ts');
@@ -123,6 +124,15 @@ try {
   await gone(bar, '关掉后「今天」一栏');
   await page.screenshot({ path: `${t.out}/today-off.png` });
   ok('设置关掉：整栏消失，大卡还在');
+
+  // 8 默认「一键续学」首页：开关打开、有到期卡也不挂「今天」栏，首页没有复习按钮
+  await nav('设置');
+  await page.getByRole('checkbox', { name: '首页显示「今天」' }).check();
+  await page.evaluate(() => { const c = JSON.parse(localStorage.getItem('linguaclip_practice_config') || '{}'); delete c.homeLayout; localStorage.setItem('linguaclip_practice_config', JSON.stringify(c)); });
+  await page.reload();
+  await see(page.getByRole('heading', { name: /上次学习|再练一次/ }), '一键续学首页');
+  if (await bar.count() || await page.getByRole('button', { name: /该复习$/ }).count()) fail('一键续学首页不应有「今天」栏或复习按钮');
+  ok('默认一键续学首页：没有「今天」栏和复习按钮');
 
   if (t.errors.length) fail('页面报错：' + t.errors.join(' | '));
   console.log(`全部通过，截图在 ${t.out}`);

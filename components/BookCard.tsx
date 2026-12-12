@@ -165,7 +165,7 @@ const BookCard: React.FC<BookCardProps> = ({ group, variant, deleting, onOpenCha
 /** Encapsulates Home shelf EPUB import, TOC modal state, chapter open, and whole-book cascade delete. */
 export function useHomeBooks(args: {
   allRecords: VideoRecord[];
-  entries: ShelfEntry[];
+  entries: ShelfEntry[]; // the whole library's shelf, not the filtered one: the TOC resolves its book here
   filter: LibraryFilter;
   setFilter: (f: LibraryFilter) => void;
   loadVideos: () => void;

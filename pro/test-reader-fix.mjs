@@ -148,7 +148,7 @@ await build({
         export const BookHeaderControls = () => null;
         export const useBookChapters = () => ({ bookGroup: null, prevChapter: null, nextChapter: null });
       `);
-      stub(/components\/(WayBar|WatchSummary|ReviewSession|AiTutorDrawer|SubtitleEditModal|JaSetup)$|\/ReaderSidebar$|utils\/importEpub$/, 'noop', `
+      stub(/components\/(WayBar|WatchSummary|ReviewSession|AiTutorDrawer|SubtitleEditModal|JaSetup)$|\/ReaderPip$|utils\/importEpub$/, 'noop', `
         export default function Stub() { return null; }
         export const JaBanner = () => null;
         export const requestOpenBookChapter = () => {};

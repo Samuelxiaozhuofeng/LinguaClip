@@ -3,8 +3,11 @@ import { base64ToBytes, detectAudioFormat, normalizeBaseUrl, pcm16ToWav, ttsFetc
 import { TtsError, type TtsAdapter } from './types';
 
 const DEFAULT_BASE = 'https://generativelanguage.googleapis.com';
-const DEFAULT_MODEL = 'gemini-2.5-flash-preview-tts';
+const DEFAULT_MODEL = 'gemini-3.8-flash-tts';
 const DEFAULT_VOICE = 'Kore';
+const GEMINI_MODEL_ORDER = [DEFAULT_MODEL, 'gemini-3.8-flash-lite-tts'];
+// Too slow (10–30 s a word); config.ts migrates it to the default on read, so never offer it back.
+const GEMINI_RETIRED_MODEL = 'gemini-2.5-flash-preview-tts';
 
 export const GEMINI_PREBUILT_VOICES = [
   'Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Zephyr', 'Leda', 'Orus',
@@ -32,6 +35,10 @@ export const geminiAdapter: TtsAdapter = {
   defaultBaseUrl: DEFAULT_BASE,
   defaultVoice: () => DEFAULT_VOICE,
   endpointKey: (cfg) => rootOf(cfg.baseUrl),
+  // Generation is slow (3–5 s typical, longer for 300 chars) and an aborted call may still be billed:
+  // one 15 s attempt, no retry on timeout (docs/tts-providers.md §3).
+  attemptTimeoutMs: 15_000,
+  retryOnTimeout: false,
   async synthesize(text, _lang, voice, _speed, ctx) {
     const key = ctx.config.apiKey.trim();
     if (!key) throw new TtsError('missing_config', '请填写 Gemini API Key');
@@ -78,5 +85,32 @@ export const geminiAdapter: TtsAdapter = {
   },
   async listVoices() {
     return GEMINI_PREBUILT_VOICES.map(v => ({ id: v, label: v }));
+  },
+  // No voice-list API exists; the models list is the real request that also checks the key.
+  async listModels(ctx) {
+    const key = ctx.config.apiKey.trim();
+    if (!key) throw new TtsError('missing_config', '请填写 Gemini API Key');
+    let res: Response;
+    try {
+      res = await ttsFetch(`${rootOf(ctx.config.baseUrl)}/v1beta/models?pageSize=1000`, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': key },
+      }, ctx, { readErrorBody: true });
+    } catch (e) {
+      // Only Google's own "bad key" answer is a key problem; any other 400 keeps the usual status mapping.
+      if (e instanceof TtsError && e.status === 400 && /API_KEY_INVALID|API key not valid/i.test(e.message)) {
+        throw new TtsError('auth', 'HTTP 400: API key not valid', 400);
+      }
+      throw e;
+    }
+    const json = await res.json().catch(() => null) as { models?: { name?: string; supportedGenerationMethods?: string[] }[] } | null;
+    if (!json || !Array.isArray(json.models)) throw new TtsError('bad_response', 'Gemini 模型列表无法解析');
+    const ids = json.models
+      .filter(m => typeof m?.name === 'string' && /tts/i.test(m.name)
+        && (!m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent')))
+      .map(m => (m.name as string).replace(/^models\//, ''))
+      .filter(id => id !== GEMINI_RETIRED_MODEL);
+    const rank = (id: string) => { const i = GEMINI_MODEL_ORDER.indexOf(id); return i < 0 ? GEMINI_MODEL_ORDER.length : i; };
+    return [...new Set(ids)].sort((a, b) => rank(a) - rank(b));
   },
 };

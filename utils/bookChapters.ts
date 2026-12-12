@@ -40,9 +40,6 @@ export interface AlignAudiobookResult {
   aligned: boolean;
 }
 
-export const isBookMeta = (v: unknown): v is BookMeta =>
-  typeof v === 'object' && v !== null && typeof (v as BookMeta).id === 'string' && !!(v as BookMeta).id;
-
 export function normalizeBookLang(raw?: string | null): DictLang | undefined {
   if (!raw) return undefined;
   const base = raw.trim().toLowerCase().split(/[-_]/)[0];

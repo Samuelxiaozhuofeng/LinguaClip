@@ -39,6 +39,9 @@ export function formatImportError(raw: string): string {
   // Codecs our Windows decoder lacks (Opus, AC-3…): the raw text is jargon.
   if (/^extract:.*unsupported codec/.test(raw)) return t('import.extractCodec');
   if (raw === 'extract:no audio track') return t('import.extractNoAudio');
+  // Extracted audio far shorter than the sound track, from afconvert and ffmpeg alike.
+  const short = /^extract:audio cut short \(([\d.]+)s of ([\d.]+)s\)$/.exec(raw);
+  if (short) return t('import.extractCutShort', { got: short[1], want: short[2] });
   if (raw === 'convert:nosubs') return t('import.convertNoSubs');
   if (raw.startsWith('convert:')) return t('import.failedConvert', { detail: raw.slice('convert:'.length) });
   if (raw.startsWith('extract:')) {

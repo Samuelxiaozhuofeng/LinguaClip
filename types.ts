@@ -37,11 +37,6 @@ export enum BlurPlaybackMode {
   CONTINUOUS = 'CONTINUOUS',                       // Continuous playback, manual pause
 }
 
-export interface VideoSource {
-  url: string;
-  file: File;
-}
-
 export interface SavedLine {
   id: string;        // Unique ID for storage
   text: string;
@@ -55,7 +50,7 @@ export type ClozeLevel = 'easy' | 'medium' | 'full';
 
 // Practice Configuration
 export type WordFront = 'word' | 'sentence';
-export type HomeLayout = 'grouped' | 'gallery' | 'workbench' | 'cover';
+export type HomeLayout = 'focus' | 'grouped' | 'gallery' | 'workbench' | 'cover';
 
 export interface PracticeConfig {
   sectionLength: number; // in minutes. 0 means "Full Video" (no sections)
@@ -71,7 +66,7 @@ export interface PracticeConfig {
   masteredBtn?: boolean; // review shows "Got it" on sentence cards (docs/review.md); default on
   weekStats?: boolean; // home shows the 7-day chart (docs/stats.md); default on
   todayBar?: boolean; // video home shows the "Today" bar (docs/stats.md); default on
-  homeLayout?: HomeLayout; // home shelf layout (docs/stats.md「首页样式」); default 'grouped'
+  homeLayout?: HomeLayout; // home shelf layout (docs/stats.md「首页样式」); default 'focus'
   looseJudge?: boolean; // dictation ignores edge punctuation and case, marks near misses (docs/dictation-judge.md); default on
   subtitleMask?: boolean; // the hard-subtitle mask's menu items, key and block (docs/subtitle-mask.md); default on
   slowReplay?: boolean; // 2nd+ replay of the same line temporarily plays at 0.75x (docs/watch.md); default on
@@ -283,6 +278,8 @@ export interface VideoRecord {
     trashOriginal?: boolean;
     // The mp4 a conversion made; a retry starts from it instead of converting again.
     converted?: string;
+    // 重新转录一条已有字幕的记录（utils/retranscribe.ts）：失败时旧字幕原样保留。
+    redo?: boolean;
     // Android Phase 1: selected audio track index, extracted private audio path, and chunked ASR progress.
     trackIndex?: number;
     extractedPath?: string;

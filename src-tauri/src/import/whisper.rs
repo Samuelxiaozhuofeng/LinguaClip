@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::paths::command;
 
+use super::audio_len::check_complete;
 use super::process::{augmented_path, run_streaming, run_streaming_cancellable};
 
 fn parse_whisper_pct(line: &str) -> Option<u32> {
@@ -25,30 +26,7 @@ pub(crate) fn extract_wav(video: &Path, wav: &Path, mut on_setup: impl FnMut(u32
   let res = (|| {
     let video_s = video.to_str().ok_or_else(|| "extract:bad path".to_string())?;
     let wav_s = wav.to_str().ok_or_else(|| "extract:bad path".to_string())?;
-    if let Err(first) = native_extract(video_s, wav_s) {
-      crate::import_queue::check()?;
-      log::error!("native extract failed, trying ffmpeg: {first}");
-      let mut downloaded = false;
-      let ffmpeg = crate::convert::ensure(|pct| {
-        downloaded = true;
-        on_setup(pct);
-      })?;
-      if downloaded {
-        on_setup(100);
-      }
-      let mut cmd = command(ffmpeg);
-      cmd.env("PATH", augmented_path())
-        .args(["-y", "-loglevel", "error", "-i", video_s, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav_s]);
-      // run_streaming, so deleting the card stops it.
-      let (code, err) = run_streaming(cmd, |_| {}).map_err(|e| format!("extract:{e}"))?;
-      if code != 0 {
-        return Err(format!("extract:{err}"));
-      }
-    }
-    if !wav.is_file() {
-      return Err("extract:wav not created".into());
-    }
-    Ok(())
+    extract_with(video, wav, || native_extract(video_s, wav_s), || ffmpeg_extract(video_s, wav_s, &mut on_setup))
   })();
   if res.is_err() {
     let _ = std::fs::remove_file(wav);
@@ -56,8 +34,51 @@ pub(crate) fn extract_wav(video: &Path, wav: &Path, mut on_setup: impl FnMut(u32
   res
 }
 
+// The native reader first, ffmpeg when it fails or stops short; short from
+// ffmpeg too is an error, never a transcript of half the video. Split out so tests can stand
+// in for both programs.
+pub(super) fn extract_with(
+  video: &Path,
+  wav: &Path,
+  native: impl FnOnce() -> Result<(), String>,
+  ffmpeg: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+  // afconvert can exit 0 having read only the start of some yt-dlp mp4s, so a
+  // wav shorter than the sound track counts as a failure too.
+  if let Err(first) = native().and_then(|()| check_complete(video, wav)) {
+    crate::import_queue::check()?;
+    log::error!("native extract failed, trying ffmpeg: {first}");
+    ffmpeg()?;
+    check_complete(video, wav)?;
+  }
+  if !wav.is_file() {
+    return Err("extract:wav not created".into());
+  }
+  Ok(())
+}
+
+fn ffmpeg_extract(video: &str, wav: &str, on_setup: &mut impl FnMut(u32)) -> Result<(), String> {
+  let mut downloaded = false;
+  let ffmpeg = crate::convert::ensure(|pct| {
+    downloaded = true;
+    on_setup(pct);
+  })?;
+  if downloaded {
+    on_setup(100);
+  }
+  let mut cmd = command(ffmpeg);
+  cmd.env("PATH", augmented_path())
+    .args(["-y", "-loglevel", "error", "-i", video, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+  // run_streaming, so deleting the card stops it.
+  let (code, err) = run_streaming(cmd, |_| {}).map_err(|e| format!("extract:{e}"))?;
+  if code != 0 {
+    return Err(format!("extract:{err}"));
+  }
+  Ok(())
+}
+
 #[cfg(target_os = "macos")]
-fn native_extract(video: &str, wav: &str) -> Result<(), String> {
+pub(super) fn native_extract(video: &str, wav: &str) -> Result<(), String> {
   let mut cmd = command("/usr/bin/afconvert");
   cmd.args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", video, wav]);
   // run_streaming, so deleting the card stops it.
@@ -68,7 +89,7 @@ fn native_extract(video: &str, wav: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn native_extract(video: &str, wav: &str) -> Result<(), String> {
+pub(super) fn native_extract(video: &str, wav: &str) -> Result<(), String> {
   crate::decode::to_wav(Path::new(video), Path::new(wav))
 }
 

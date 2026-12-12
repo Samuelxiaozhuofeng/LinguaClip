@@ -1,6 +1,6 @@
 /**
  * Checks homeLayout normalization and persistence in utils/storage.ts (docs/stats.md「首页样式」):
- * default 'grouped', legacy 'list' and unknown values -> 'grouped', all 4 valid values preserved,
+ * default 'focus', unknown values -> 'focus', legacy 'list' -> 'grouped', all 5 valid values preserved,
  * and homeLayout stays device-local in syncSettingsApply.ts.
  * Run with: node test-home-layout.mjs
  */
@@ -21,24 +21,24 @@ await build({ entryPoints: ['utils/storage.ts'], bundle: true, format: 'esm', ou
 const S = await import(outStorage);
 
 // --- normalizeHomeLayout ---
-assert.equal(S.normalizeHomeLayout(undefined), 'grouped', 'unset defaults to grouped');
-assert.equal(S.normalizeHomeLayout(null), 'grouped', 'null defaults to grouped');
-assert.equal(S.normalizeHomeLayout(''), 'grouped', 'empty string defaults to grouped');
+assert.equal(S.normalizeHomeLayout(undefined), 'focus', 'unset defaults to focus');
+assert.equal(S.normalizeHomeLayout(null), 'focus', 'null defaults to focus');
+assert.equal(S.normalizeHomeLayout(''), 'focus', 'empty string defaults to focus');
 assert.equal(S.normalizeHomeLayout('list'), 'grouped', 'legacy list migrates to grouped');
-assert.equal(S.normalizeHomeLayout('unknown'), 'grouped', 'unknown value defaults to grouped');
-assert.equal(S.normalizeHomeLayout(42), 'grouped', 'non-string defaults to grouped');
-for (const v of ['grouped', 'gallery', 'workbench', 'cover']) {
+assert.equal(S.normalizeHomeLayout('unknown'), 'focus', 'unknown value defaults to focus');
+assert.equal(S.normalizeHomeLayout(42), 'focus', 'non-string defaults to focus');
+for (const v of ['focus', 'grouped', 'gallery', 'workbench', 'cover']) {
   assert.equal(S.normalizeHomeLayout(v), v, `valid layout ${v} preserved`);
 }
 
 // --- getHomeLayout / setHomeLayout ---
 store = {};
-assert.equal(S.getHomeLayout(), 'grouped', 'fresh storage defaults to grouped');
+assert.equal(S.getHomeLayout(), 'focus', 'fresh storage defaults to focus');
 
 store = { linguaclip_practice_config: JSON.stringify({ sectionLength: 4, homeLayout: 'list' }) };
 assert.equal(S.getHomeLayout(), 'grouped', 'stored legacy list reads as grouped');
 
-for (const v of ['gallery', 'workbench', 'cover', 'grouped']) {
+for (const v of ['gallery', 'workbench', 'cover', 'grouped', 'focus']) {
   S.setHomeLayout(v);
   assert.equal(S.getHomeLayout(), v, `setHomeLayout(${v}) persists`);
   assert.equal(JSON.parse(store.linguaclip_practice_config).homeLayout, v);

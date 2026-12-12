@@ -12,10 +12,10 @@
     "build:android": "vite build --config vite.android.config.ts",
     "dev:mobile": "vite --config vite.mobile.config.ts",
     "dev:android": "vite --config vite.android.config.ts --port 3001",
-    "check": "tsc --noEmit && for f in test-*.mjs pro/test-*.mjs mobile/test-*.mjs; do node $f > /dev/null || { echo \"没过：node $f\"; exit 1; }; done && echo 类型检查和全部自检都过了",
-    "release": "tauri build --bundles app",
+    "check": "node scripts/guard.mjs --lock --timeout 300 -- node scripts/check.mjs",
+    "release": "node scripts/guard.mjs --lock --timeout 1800 -- tauri build --bundles app",
     "postrelease": "bash scripts/install-macos.sh",
-    "release:public": "bash scripts/release-mac.sh"
+    "release:public": "node scripts/guard.mjs --lock --timeout 3600 -- bash scripts/release-mac.sh"
   },
   "dependencies": {
     "@fontsource/instrument-sans": "^5.3.0",

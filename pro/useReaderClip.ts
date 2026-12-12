@@ -1,10 +1,10 @@
-// 阅读器右侧视频小窗控制：单句/续播/整段播放、尺寸档位、自动播词与跟随滚动协调。
+// 阅读器视频小窗控制：单句/续播/整段播放、自动播词与跟随滚动协调。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Subtitle, VideoSection } from '../types';
 import { useClip } from '../hooks/useClip';
 import { lineAt } from '../utils/srtParser';
 import { setReadPos } from '../utils/readLooked';
-import { formatTimeCode, getAudioPaddingConfig, getWatchPrefs, type ReaderSize, saveWatchPrefs } from '../utils/storage';
+import { formatTimeCode, getAudioPaddingConfig, getWatchPrefs, saveWatchPrefs } from '../utils/storage';
 import { useT } from '../utils/i18n';
 
 // What the small player is doing: one line (heard, or seen), on from a line, or a section.
@@ -29,10 +29,6 @@ export interface UseReaderClipOptions {
   kana: boolean;
 }
 
-// Video showing: the side column grows to the chosen share, always leaving the lines 600px.
-export const readerAsideWidth = (view: boolean | undefined, size: ReaderSize): string =>
-  !view || size === 's' ? '380px' : `max(380px, min(${size === 'l' ? 55 : 45}%, calc(100% - 600px)))`;
-
 export function useReaderClip({
   recordId,
   videoPath,
@@ -45,7 +41,6 @@ export function useReaderClip({
 }: UseReaderClipOptions) {
   const t = useT();
   const [autoClip, setAutoClip] = useState(() => getWatchPrefs().autoClip);
-  const [size, setSize] = useState(() => getWatchPrefs().readerSize);
   const scroller = useRef<HTMLDivElement>(null);
   const noteRef = useRef<HTMLDivElement>(null);
 
@@ -191,8 +186,6 @@ export function useReaderClip({
   };
 
   const setAutoClipPref = (on: boolean) => { setAutoClip(on); saveWatchPrefs({ autoClip: on }); };
-  const setSizePref = (s: ReaderSize) => { setSize(s); saveWatchPrefs({ readerSize: s }); };
-  const asideW = readerAsideWidth(clip?.view, size);
   const status = !clip ? '' : done ? t('reader.clipDone')
     : clip.kind === 'line' ? t('reader.clipLine', { time: formatTimeCode(clip.line!.startTime) })
     : clip.kind === 'from' ? t('reader.clipFrom', { time: formatTimeCode(now) })
@@ -200,7 +193,7 @@ export function useReaderClip({
 
   return {
     scroller, noteRef, video, clip, paused, done, playingId, status,
-    autoClip, setAutoClipPref, size, setSizePref, asideW,
+    autoClip, setAutoClipPref,
     lineClip, onListen, onView, playOn, playSection, closePlayer, togglePause,
     touched, onScroll, jumpTo, scrollToLine, scrollToSection, flushPlace, leaveForWay,
   };

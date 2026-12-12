@@ -67,6 +67,7 @@ export const SettingsGeneralPage: React.FC<{ onSaved: () => void; highlightId: s
               value={layout}
               onChange={v => { setLayout(v); setHomeLayout(v); onSaved(); }}
               options={[
+                { value: 'focus', label: t('settingsGeneral.homeLayoutFocus') },
                 { value: 'grouped', label: t('settingsGeneral.homeLayoutGrouped') },
                 { value: 'gallery', label: t('settingsGeneral.homeLayoutGallery') },
                 { value: 'workbench', label: t('settingsGeneral.homeLayoutWorkbench') },

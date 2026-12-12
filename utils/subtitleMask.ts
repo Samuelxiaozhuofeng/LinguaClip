@@ -83,7 +83,6 @@ export function setMask(id: string, m: Mask | null) {
 }
 export const forgetMask = (id: string) => setMask(id, null);
 
-export const getDrawFor = () => drawFor;
 // Starting, finishing or leaving framing always covers again: the box drawn (or kept) shows.
 export const setDrawFor = (id: string | null) => { if (drawFor !== id || peek) { drawFor = id; peek = false; bump(); } };
 export const getPeek = () => peek;

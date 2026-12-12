@@ -78,16 +78,9 @@ export const getWordTokens = (tokens: Token[]): Token[] => {
   return tokens.filter(t => t.type === TokenType.WORD);
 };
 
-/**
- * Check if input matches target (case-insensitive)
- */
 // A keyboard types ' where subtitles often have ’; both count. A composed é and e + ◌́ are
 // the same letter (NFC), whichever the keyboard or the subtitle file used.
 const foldQuote = (s: string) => s.trim().normalize('NFC').replace(/’/g, "'");
-
-export const isInputCorrect = (input: string, target: string): boolean => {
-  return foldQuote(input).toLowerCase() === foldQuote(target).toLowerCase();
-};
 
 /**
  * Check if input matches target with flexible first letter case
@@ -181,37 +174,6 @@ export const nearMarks = (input: string, target: string): boolean[] | null => {
   let p = 0;
   while (p < a.length && p < b.length && a[p] === b[p]) p++;
   return b.map((_, k) => k === p && a.length <= b.length);
-};
-
-/**
- * Reconstruct full text from tokens and user inputs
- * @param tokens - All tokens (words, punctuation, spaces)
- * @param wordInputs - User inputs for word tokens only
- */
-export const reconstructText = (tokens: Token[], wordInputs: string[]): string => {
-  let wordIndex = 0;
-  return tokens.map(token => {
-    if (token.type === TokenType.WORD) {
-      return wordInputs[wordIndex++] || '';
-    }
-    return token.value;
-  }).join('');
-};
-
-/**
- * Check if all words are correctly filled
- */
-export const areAllWordsCorrect = (tokens: Token[], wordInputs: string[]): boolean => {
-  const wordTokens = getWordTokens(tokens);
-
-  if (wordInputs.length !== wordTokens.length) {
-    return false;
-  }
-
-  return wordTokens.every((token, index) => {
-    const input = wordInputs[index];
-    return input && isInputCorrect(input, token.value);
-  });
 };
 
 /**
