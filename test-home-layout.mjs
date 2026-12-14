@@ -1,7 +1,8 @@
 /**
- * Checks homeLayout normalization and persistence in utils/storage.ts (docs/stats.md「首页样式」):
- * default 'focus', unknown values -> 'focus', legacy 'list' -> 'grouped', all 5 valid values preserved,
- * and homeLayout stays device-local in syncSettingsApply.ts.
+ * The retired home-style choice (`practice_config.homeLayout`, docs/stats.md「数据」): the home is always
+ * 「一键续学」 now. Any value older versions left in storage (grouped / gallery / workbench / cover / list /
+ * focus / junk) is ignored without errors, never syncs to the phone, and never changes how the other practice
+ * settings sync or their sync timestamp.
  * Run with: node test-home-layout.mjs
  */
 import { build } from 'esbuild';
@@ -16,52 +17,24 @@ globalThis.localStorage = {
   removeItem: k => { delete store[k]; },
 };
 
-const outStorage = join(tmpdir(), `home-layout-storage-${process.pid}.mjs`);
-await build({ entryPoints: ['utils/storage.ts'], bundle: true, format: 'esm', outfile: outStorage, logLevel: 'error' });
-const S = await import(outStorage);
+const out = join(tmpdir(), `home-layout-${process.pid}.mjs`);
+await build({ stdin: { contents: "export * as S from './utils/storage.ts'; export * as Sync from './utils/syncSettingsApply.ts';", resolveDir: '.', loader: 'ts' }, bundle: true, format: 'esm', outfile: out, logLevel: 'error' });
+const { S, Sync } = await import(out);
 
-// --- normalizeHomeLayout ---
-assert.equal(S.normalizeHomeLayout(undefined), 'focus', 'unset defaults to focus');
-assert.equal(S.normalizeHomeLayout(null), 'focus', 'null defaults to focus');
-assert.equal(S.normalizeHomeLayout(''), 'focus', 'empty string defaults to focus');
-assert.equal(S.normalizeHomeLayout('list'), 'grouped', 'legacy list migrates to grouped');
-assert.equal(S.normalizeHomeLayout('unknown'), 'focus', 'unknown value defaults to focus');
-assert.equal(S.normalizeHomeLayout(42), 'focus', 'non-string defaults to focus');
-for (const v of ['focus', 'grouped', 'gallery', 'workbench', 'cover']) {
-  assert.equal(S.normalizeHomeLayout(v), v, `valid layout ${v} preserved`);
+assert.equal('getHomeLayout' in S || 'setHomeLayout' in S || 'normalizeHomeLayout' in S, false, 'no home-style setting is left to read or write');
+
+const base = { sectionLength: 4, clozeLevel: 'easy' };
+store = { linguaclip_practice_config: JSON.stringify(base) };
+const clean = Sync.collectSafeSettings({}, 'dev1', 1000);
+
+for (const legacy of ['grouped', 'gallery', 'workbench', 'cover', 'list', 'focus', 42, null, 'junk']) {
+  store = { linguaclip_practice_config: JSON.stringify({ ...base, homeLayout: legacy }) };
+  const cfg = S.getPracticeConfig();
+  assert.equal(cfg.sectionLength, 4, `legacy homeLayout=${legacy}: other settings read as before`);
+  assert.equal(cfg.clozeLevel, 'easy');
+  const safe = Sync.collectSafeSettings({}, 'dev1', 1000);
+  assert.deepEqual(safe, clean, `legacy homeLayout=${legacy}: synced settings and timestamps identical to a clean device`);
+  assert.equal('homeLayout' in JSON.parse(safe.linguaclip_practice_config.value), false, `legacy homeLayout=${legacy} never syncs`);
 }
-
-// --- getHomeLayout / setHomeLayout ---
-store = {};
-assert.equal(S.getHomeLayout(), 'focus', 'fresh storage defaults to focus');
-
-store = { linguaclip_practice_config: JSON.stringify({ sectionLength: 4, homeLayout: 'list' }) };
-assert.equal(S.getHomeLayout(), 'grouped', 'stored legacy list reads as grouped');
-
-for (const v of ['gallery', 'workbench', 'cover', 'grouped', 'focus']) {
-  S.setHomeLayout(v);
-  assert.equal(S.getHomeLayout(), v, `setHomeLayout(${v}) persists`);
-  assert.equal(JSON.parse(store.linguaclip_practice_config).homeLayout, v);
-}
-
-// --- stays local-only (not exported by collectSafeSettings) ---
-const outSync = join(tmpdir(), `home-layout-sync-${process.pid}.mjs`);
-await build({ entryPoints: ['utils/syncSettingsApply.ts'], bundle: true, format: 'esm', outfile: outSync, logLevel: 'error' });
-const Sync = await import(outSync);
-S.setHomeLayout('workbench');
-const safe = Sync.collectSafeSettings({}, 'dev1', 1000);
-const syncedCfg = JSON.parse(safe.linguaclip_practice_config.value);
-assert.equal('homeLayout' in syncedCfg, false, 'homeLayout must not leak into synced settings');
-
-// --- switching layout must not change what this device syncs (would overwrite another device's practice settings) ---
-store = { linguaclip_practice_config: JSON.stringify({ sectionLength: 0, clozeLevel: 'easy' }) };
-const before = Sync.collectSafeSettings({}, 'dev1', 1000);
-S.setHomeLayout('gallery');
-assert.deepEqual(Sync.collectSafeSettings({}, 'dev1', 1000), before, 'layout switch leaves synced settings and timestamps untouched');
-assert.deepEqual(JSON.parse(store.linguaclip_practice_config), { sectionLength: 0, clozeLevel: 'easy', homeLayout: 'gallery' }, 'only homeLayout is patched');
-store = {};
-S.setHomeLayout('workbench');
-assert.deepEqual(JSON.parse(store.linguaclip_practice_config), { homeLayout: 'workbench' }, 'fresh device: no defaults written');
-assert.deepEqual(Sync.collectSafeSettings({}, 'dev1', 1000), {}, 'fresh device: nothing to sync after a layout switch');
 
 console.log('home-layout: all checks passed');

@@ -516,5 +516,67 @@ await runCase('A2-5 desktop restore & rollback markSyncDirty', async () => {
   globalThis.location.reload = prevReload;
 });
 
+// =========================================================================
+// 「我的表达」: a restore brings back cards (clip/saved/mastered/fsrs/ankiAt), the four
+// speaking rows and the three expression rows exactly; rollback brings back what was there;
+// the expression rows never reach the WebDAV snapshot.
+// =========================================================================
+await runCase('C restore keeps old cards + speaking rows + expression rows; sync never carries them', async () => {
+  env.reset();
+  cloud.reset();
+  await M.testAndEnableSync(DAV_CFG);
+  await M.saveVideoToDB(makeVideo('v1', 'One'));
+  await M.addLine({ videoId: 'v1', videoName: 'One', text: 'Hello world', start: 0, end: 2 }, 'saved');
+  await M.setClip([M.lineCardId('v1', 0)], { kind: 'video', file: 'v1_0.00.mp4', from: 0 });
+  const [made] = (await M.readAll()).cards;
+  const oldCard = JSON.parse(JSON.stringify({ ...made, mastered: 1700000001000, ankiAt: 1700000002000 })); // as a backup holds it
+  assert.ok(oldCard.clip && oldCard.fsrs && oldCard.saved, 'fixture card has clip / fsrs / saved');
+  const src = { videoId: 'v1', srt: 'h1', line: 0, at: 0, len: 5, start: 0, end: 2, text: 'Hello world', addedAt: 5 };
+  const expr = { id: 'e1', key: 'en|hello|hi', lang: 'en', base: 'hello', text: 'Hello', meaning: 'hi', sources: [src], addedAt: 5, sched: { stage: 1, dueAt: 9 } };
+  const rows = [
+    { id: 'speaking_sched', entries: { 'v1|0.00': { box: 1, dueAt: 100, lastAt: 50 } } },
+    { id: 'speaking_excluded', keys: { 'v1|2.00': 50 } },
+    { id: 'speaking_ai', items: [{ id: 'a1', lang: 'en', text: 'Could I get the check?', zh: '买单', aiGroup: '点餐', createdAt: 50 }] },
+    { id: 'speaking_notes', notes: { 'v1|0.00': 'mine' } },
+    { id: 'speaking_expr', v: 1, items: { e1: expr } },
+    { id: 'speaking_expr_log', v: 1, items: { e1: { entries: [], alone: 0 } } },
+    { id: 'speaking_expr_seen', v: 1, items: { v1: { srt: 'h1', media: 'm1', at: 6, sound: [[0, 2, 6]] } } },
+  ];
+  const zip = (reviewMeta, cards) => ({
+    manifest: JSON.stringify({ format: M.FORMAT, app: '0.12.0', createdAt: 1700000010000, platform: 'mac',
+      ownDir: '/Users/test/Movies/LinguaClip', videos: 1, cards: cards.length, hadLicense: false, files: false, clips: [] }),
+    data: JSON.stringify({ videos: [makeVideo('v1', 'One')], cards, reviewMeta, localStorage: {} }),
+  });
+  // Before: this computer has a different expression; the pre-restore copy holds it.
+  const mine = { ...expr, id: 'e9', key: 'en|bye|bye', base: 'bye', text: 'Bye', meaning: 'bye' };
+  const meta = () => env.dbs.get('linguaclip_review').get('meta');
+  meta().set('speaking_expr', { id: 'speaking_expr', v: 1, items: { e9: mine } });
+  const stagedPath = '/Users/test/Movies/LinguaClip/backups/restore-staged.zip';
+  const prePath = '/Users/test/Movies/LinguaClip/backups/LinguaClip-pre-1.zip';
+  env.backups.set(stagedPath, zip(rows, [oldCard]));
+  env.backups.set(prePath, zip([{ id: 'speaking_expr', v: 1, items: { e9: mine } }], [made]));
+  const prevReload = globalThis.location.reload;
+  globalThis.location.reload = () => { env.reloads++; throw new Error('__RELOAD__'); };
+  try {
+    env.ls.set(M.PENDING_KEY, JSON.stringify({ staged: stagedPath, pre: prePath, use: 'staged', tries: 0 }));
+    await M.bootRestore();
+    for (const r of rows) assert.deepEqual(meta().get(r.id), r, `${r.id} comes back exactly`);
+    const after = (await M.readAll()).cards.find(c => c.id === oldCard.id);
+    for (const k of ['clip', 'saved', 'mastered', 'fsrs', 'ankiAt']) assert.deepEqual(after[k], oldCard[k], `card ${k} kept`);
+    // Sync after the restore: the snapshot carries the card, never an expression row.
+    const r = await M.runWebDavSync(syncOpts({ now: () => 1700000200000 }));
+    assert.equal(r.status, 'ok');
+    const cloudText = [...cloud.files.values()].map(f => String(f.content)).join('\n');
+    assert.ok(cloudText.includes('Hello world'), 'the snapshot really was written');
+    assert.equal(/speaking_expr|en\|hello\|hi/.test(cloudText), false, 'no expression row in the WebDAV upload');
+    // Rollback: the pre-restore copy puts back this computer's own expression, and drops the restored log / seen.
+    await assert.rejects(() => M.restorePre({ staged: stagedPath, pre: prePath, use: 'staged', tries: 1 }), /__RELOAD__/);
+    assert.deepEqual(Object.keys(meta().get('speaking_expr').items), ['e9'], 'rollback brings back the expression that was there');
+    assert.equal(meta().has('speaking_expr_log'), false, 'rollback leaves no restored log behind');
+  } finally {
+    globalThis.location.reload = prevReload;
+  }
+});
+
 if (failures.length > 0) process.exit(1);
 console.log('test-sync-restore-fix: all passed');

@@ -20,6 +20,7 @@ import { isAndroidNative } from './platform/androidBridge';
 import { cleanupAndroidStagedZip, exportAndroidBackupZip, pickAndroidBackup, prepareAndroidRestore, unpackAndroidZip } from './platform/desktop';
 import { RESTORE_LOCK, deleteCopy, getCopy, readAllCache, replaceAllCache } from './store';
 import { prepareUndoPlan, readPendingWithIntent, stageRestorePlan, type PendingWithIntent, type RestoreIntent, type StageRestoreDeps } from './restorePlan';
+import { exprCount } from '../utils/speakDrill/exprModel';
 
 const LOCK = RESTORE_LOCK;
 const RESULT_KEY = 'linguaclip_phone_restore_result';
@@ -128,12 +129,12 @@ export interface RestoreResult {
   cards: number;
 }
 
-/** Reads current record and card counts; throws if either database is unreadable. `photos` is null when the photo library can't be read. */
-export async function currentCounts(): Promise<{ videos: number; cards: number; photos: number | null }> {
+/** Reads current record and card counts; throws if either database is unreadable. `photos` is null when the photo library can't be read; `expr` = 「我的表达」count (null: unreadable). */
+export async function currentCounts(): Promise<{ videos: number; cards: number; photos: number | null; expr: number | null }> {
   const [videos, review, scenes] = await Promise.all([
     getAllVideosFromDB(), readAll(), listAllLocalPictureSceneRows().catch(() => null),
   ]);
-  return { videos: videos.length, cards: review.cards.length, photos: scenes ? scenes.filter(s => isMobilePictureId(s.id)).length : null };
+  return { videos: videos.length, cards: review.cards.length, photos: scenes ? scenes.filter(s => isMobilePictureId(s.id)).length : null, expr: exprCount(review.meta) };
 }
 
 /** Summary of the pre-restore snapshot saved in IndexedDB, or null when none exists or unreadable. */

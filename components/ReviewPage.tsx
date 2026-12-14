@@ -17,6 +17,7 @@ import ReviewSession from './ReviewSession';
 import SpeakDrill from './SpeakDrill';
 import { MicIcon } from './SpeakDrillHome';
 import StoryStudioModal from './StoryStudioModal';
+import { entryRecord, pickHomeLead } from './HomeShelfHelpers';
 import { useT, getLang } from '../utils/i18n';
 
 // A library page (sentences, or words): start reviewing what is due, the week ahead, every card below.
@@ -101,7 +102,10 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
         return v.completionRate >= 100;
       }
     };
-    return records.find(r => !r.importJob && !!r.subtitleText && !isFinished(r));
+    // Same pick as the Learn home's 「上次学习」 card (pickHomeLead); a finished one offers nothing.
+    const e = pickHomeLead(records.filter(r => !!r.subtitleText), isFinished);
+    const v = e && entryRecord(e);
+    return v && !isFinished(v) ? v : undefined;
   }, [records, t]);
 
   const recordById = useMemo(

@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
 import { Btn, Card } from './ui';
 import { type DictKey, useT } from '../utils/i18n';
+import { cancelPhraseJob } from '../utils/phrasePrep';
 import { remapVideoCards } from '../utils/reviewRemap';
 import { type LineEditError, parseSRT, serializeSRT, validateLineEdit } from '../utils/srtParser';
 import { formatTimeCode } from '../utils/storage';
@@ -88,6 +89,7 @@ export async function applySubtitleLineEdit(opts: {
     const committedText = res.subtitleText || newSubtitleText;
     const committedSubsAt = res.subsAt || newSubsAt;
     const committedLines = committedText === newSubtitleText ? nextLines : parseSRT(committedText);
+    cancelPhraseJob(record.id); // phrases being found for the old text: stop (docs/phrases.md)
     emitSubtitleEdit(record.id, committedText, committedSubsAt, newSubsBy);
     return { ok: true, subtitleText: committedText, lines: committedLines, subsAt: committedSubsAt, subsBy: newSubsBy, remapped: timeChanged };
   } catch (err) {

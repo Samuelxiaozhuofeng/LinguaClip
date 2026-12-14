@@ -1,4 +1,4 @@
-// 首页货架的筛选、进度位置、标题文案与删除标题纯辅助函数（拆分自 Home.tsx 以保持单文件 ≤ 500 行）。
+// 首页的筛选、进度位置、主卡挑选与删除标题纯辅助函数（拆分自 Home.tsx 以保持单文件 ≤ 500 行）。
 import type { VideoRecord } from '../types';
 import { groupBookshelf, type BookGroup, type ShelfEntry as BookShelfEntry } from '../utils/bookChapters';
 import type { DictKey } from '../utils/i18n';
@@ -47,22 +47,6 @@ export function filterCounts(allRecords: VideoRecord[]) {
     article,
     image,
   };
-}
-
-export function shelfHeadingKey(filter: LibraryFilter, hasLead: boolean): DictKey {
-  if (filter === 'podcast') return hasLead ? 'home.otherPodcasts' : 'nav.podcasts';
-  if (filter === 'article') return hasLead ? 'home.otherArticles' : 'nav.articles';
-  if (filter === 'image') return hasLead ? 'picture.otherPictures' : 'picture.navLabel';
-  if (filter === 'video') return hasLead ? 'home.others' : 'nav.videos';
-  return hasLead ? 'home.otherAll' : 'nav.learn';
-}
-
-export function onlyOneKeyFor(filter: LibraryFilter): DictKey {
-  if (filter === 'podcast') return 'home.onlyOnePodcast';
-  if (filter === 'article') return 'home.onlyOneArticle';
-  if (filter === 'image') return 'picture.onlyOnePicture';
-  if (filter === 'video') return 'home.onlyOne';
-  return 'home.onlyOneAll';
 }
 
 export function deleteTitleKeyFor(v: VideoRecord, audio: boolean): DictKey {

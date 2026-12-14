@@ -1,8 +1,9 @@
 import React from 'react';
 import { DEFAULT_PROMPT } from '../utils/aiConfig';
-import { Btn, Field, inputCls } from './ui';
+import { Btn, Field, Seg, inputCls } from './ui';
 import SettingsFold from './SettingsFold';
-import { SettingSwitchRow } from './SettingsRows';
+import { SettingControlRow, SettingSwitchRow } from './SettingsRows';
+import { phraseImportOn, setPhraseImport, type PhraseMode } from '../utils/phrasePrep';
 import { useT } from '../utils/i18n';
 import type { AIConfig } from '../types';
 
@@ -34,6 +35,28 @@ export const AiPrompt: React.FC<{
         </Field>
       </SettingsFold>
     </div>
+  );
+};
+
+// This episode's phrases (docs/phrases.md): off / in the reader / after import. "After import" also
+// needs this machine's own mark (utils/phrasePrep.ts), so a restored or synced config never spends here.
+const PhraseModeRow: React.FC<{ aiReady: boolean; on: boolean; onPatch: (patch: Partial<AIConfig>) => void; highlighted: boolean }> = ({ aiReady, on, onPatch, highlighted }) => {
+  const t = useT();
+  const [imported, setImported] = React.useState(phraseImportOn);
+  const mode: PhraseMode = !on ? 'off' : imported ? 'import' : 'reader';
+  const pick = (m: PhraseMode) => {
+    onPatch({ autoPhrases: m !== 'off' });
+    setPhraseImport(m);
+    setImported(m === 'import');
+  };
+  return (
+    <SettingControlRow id="s-ai-auto-phrases" highlighted={highlighted} label={t('settingsAI.phraseMode')}
+      hint={<>{t('settingsAI.phraseModeHint')}{aiReady && mode === 'import' && <><br />{t('settingsAI.phraseImportNote')}</>}</>}>
+      <div className={aiReady ? '' : 'opacity-50 pointer-events-none'} aria-disabled={!aiReady || undefined}>
+        <Seg<PhraseMode> size="sm" value={aiReady ? mode : 'off'} onChange={pick}
+          options={(['off', 'reader', 'import'] as const).map(m => ({ value: m, label: t(`settingsAI.phraseMode_${m}`) }))} />
+      </div>
+    </SettingControlRow>
   );
 };
 
@@ -91,15 +114,7 @@ export const AiAfterImportFold: React.FC<{
             highlighted={highlightId === 's-ai-auto-keywords'}
             onChange={(v) => onPatch({ autoKeywords: v })}
           />
-          <SettingSwitchRow
-            id="s-ai-auto-phrases"
-            label={t('settingsAI.autoPhrases')}
-            hint={t('settingsAI.autoPhrasesHint')}
-            checked={!!config.autoPhrases}
-            disabled={!aiReady}
-            highlighted={highlightId === 's-ai-auto-phrases'}
-            onChange={(v) => onPatch({ autoPhrases: v })}
-          />
+          <PhraseModeRow aiReady={aiReady} on={!!config.autoPhrases} onPatch={onPatch} highlighted={highlightId === 's-ai-auto-phrases'} />
           <SettingSwitchRow
             id="s-ai-breakdown-sounds"
             label={t('settingsAI.breakdownSounds')}

@@ -122,10 +122,11 @@ await build({
       };
       stub(/^react$/, 'react', reactShimSrc);
       stub(/^react\/jsx-runtime$/, 'jsx-runtime', jsxRuntimeSrc);
-      stub(/^lucide-react$/, 'lucide', `const I = () => null; export { I as ArrowLeft, I as Loader2, I as Play, I as Volume2, I as X, I as Check, I as Plus };`);
+      stub(/^lucide-react$/, 'lucide', `const I = () => null; export { I as ArrowLeft, I as Loader2, I as Play, I as Volume2, I as X, I as Check, I as Plus, I as ChevronLeft, I as Clapperboard, I as MoreHorizontal, I as Star };`);
       stub(/\/desktop$|^@tauri-apps\//, 'desktop', `
         export const readCacheText = async (id, kind) => globalThis.__rfCache.get(id + '.' + kind) ?? null;
         export const writeCacheText = async (id, kind, text) => { globalThis.__rfCache.set(id + '.' + kind, text); };
+        export const removeCacheText = async (id, kind) => { globalThis.__rfCache.delete(id + '.' + kind); };
         export const fetch = (...a) => globalThis.__rfFetch(...a);
         export const jaDictStatus = async () => ({ installed: false, dir: '', bytes: 0 });
         export const readBinaryFile = async () => new Uint8Array();
@@ -133,6 +134,7 @@ await build({
         export const removeJaDict = async () => {};
         export const onJaDictProgress = async () => () => {};
         export const abortAiChat = async () => {};
+        export const isAudioRecord = (r) => /\.mp3$/i.test(r?.videoFileName ?? '');
         export const streamAiChat = async () => { throw new Error('no stream'); };
         const noop = async () => null;
         export { noop as dictCheck, noop as dictDownload, noop as dictImport, noop as dictList, noop as dictLookup, noop as dictMove, noop as dictRemove, noop as dictUpdate, noop as onDictProgress, noop as pickDictZip };
@@ -153,6 +155,7 @@ await build({
         export const JaBanner = () => null;
         export const requestOpenBookChapter = () => {};
       `);
+      stub(/hooks\/useTurnHost$/, 'turn-host', `export const useTurnHost = (o) => { globalThis.__rfTurnOpts = o; return { on: false, open: false, view: null, noteText: () => {}, tryPlace: () => {} }; };`);
       stub(/\/ReaderLine$/, 'reader-line', `const ReaderLine = (p) => ({ type: 'ReaderLine', props: p }); ReaderLine.displayName = 'ReaderLine'; export default ReaderLine;`);
       stub(/components\/DefinitionPanel$/, 'def-panel', `
         export default function DefinitionPanel() { return null; }
@@ -169,6 +172,7 @@ await build({
           playSection: () => {}, closePlayer: () => {}, togglePause: () => {},
           touched: () => {}, onScroll: () => {}, jumpTo: () => {}, scrollToLine: () => {},
           scrollToSection: () => {}, flushPlace: () => {}, leaveForWay: () => 0,
+          holdForTurn: () => { globalThis.__rfHold = (globalThis.__rfHold ?? 0) + 1; },
         });
       `);
       stub(/\/useReaderAudio$/, 'audio', `
@@ -298,13 +302,17 @@ await check('A7-2', async () => {
   await new Promise(r => setTimeout(r, 20));
   const tree = M.__render(() => M.ReaderPage({ record: rec, by: 'all', onExit: () => {} }));
   const nodes = walk(tree);
-  const lineNodes = nodes.filter(n => n.type?.displayName === 'ReaderLine');
-  assert.equal(lineNodes.length, 2, 'A7-2: renders 2 lines');
-  assert.equal(lineNodes[0].props.hasTrans, true, 'A7-2: ReaderLine gets hasTrans=true from cached starter trans without AI');
-  assert.equal(lineNodes[0].props.transText, '欢迎收听入门播客。', 'A7-2: ReaderLine gets cached starter translation');
-  assert.equal(lineNodes[1].props.transText, '今天我们聊聊咖啡。');
-  const transAllBtn = nodes.find(n => n.type?.name === 'Btn' && n.props?.children === '中文 · 全部展开');
-  assert.ok(transAllBtn, 'A7-2: header shows "中文 · 全部展开" button without AI when cached translations exist');
+  // Lines render inside paragraphs (ReaderParagraph); a paragraph's translation comes from transOf(line).
+  const paraNodes = nodes.filter(n => n.type?.name === 'ReaderParagraph');
+  const paraLines = paraNodes.flatMap(n => n.props.lines);
+  assert.equal(paraLines.length, 2, 'A7-2: renders 2 lines');
+  const transBtn = () => nodes.find(n => n.type === 'button' && n.props?.children === '显示中文');
+  assert.ok(transBtn(), 'A7-2: body shows "显示中文" without AI when cached translations exist');
+  assert.equal(paraNodes[0].props.transOf(paraLines[0]), null, 'A7-2: translations folded until asked');
+  transBtn().props.onClick();
+  const opened = walk(M.__render(() => M.ReaderPage({ record: rec, by: 'all', onExit: () => {} }))).filter(n => n.type?.name === 'ReaderParagraph');
+  assert.deepEqual(opened[0].props.transOf(paraLines[0]), { text: '欢迎收听入门播客。', pending: false }, 'A7-2: cached starter translation shown under its paragraph');
+  assert.deepEqual(opened[0].props.transOf(paraLines[1]), { text: '今天我们聊聊咖啡。', pending: false });
   assert.equal(fetchCalls, 0, 'A7-2: 0 AI calls made');
 
   // Without AI and without any cached trans: button stays hidden and hasTrans=false.
@@ -314,10 +322,10 @@ await check('A7-2', async () => {
   await new Promise(r => setTimeout(r, 20));
   const treeNone = M.__render(() => M.ReaderPage({ record: recNoCache, by: 'all', onExit: () => {} }));
   const nodesNone = walk(treeNone);
-  const linesNone = nodesNone.filter(n => n.type?.displayName === 'ReaderLine');
-  assert.equal(linesNone[0].props.hasTrans, false, 'A7-2: without AI and without cache, hasTrans stays false');
-  const noBtn = nodesNone.find(n => n.type?.name === 'Btn' && n.props?.children === '中文 · 全部展开');
-  assert.equal(noBtn, undefined, 'A7-2: without AI and without cache, header trans button is hidden');
+  const parasNone = nodesNone.filter(n => n.type?.name === 'ReaderParagraph');
+  const noBtn = nodesNone.find(n => n.type === 'button' && n.props?.children === '显示中文');
+  assert.equal(noBtn, undefined, 'A7-2: without AI and without cache, no "显示中文"');
+  assert.equal(parasNone[0].props.transOf(parasNone[0].props.lines[0]), null, 'A7-2: without AI and without cache, no translation');
 
   // Only the cloze feature has a model, translate has none: translating is what transPrep
   // gates on aiRouter('translate'), so the reader must not offer it either.
@@ -326,10 +334,18 @@ await check('A7-2', async () => {
   M.__render(() => M.ReaderPage({ record: recNoCache, by: 'all', onExit: () => {} }));
   await new Promise(r => setTimeout(r, 20));
   const nodesCloze = walk(M.__render(() => M.ReaderPage({ record: recNoCache, by: 'all', onExit: () => {} })));
-  const linesCloze = nodesCloze.filter(n => n.type?.displayName === 'ReaderLine');
-  assert.equal(linesCloze[0].props.hasTrans, false, 'A7-2: translate route unset -> no translation offered even if cloze is set');
-  assert.notEqual(linesCloze[0].props.canTranslate, true, 'A7-2: canTranslate follows aiRouter(translate), not cloze');
+  assert.equal(nodesCloze.find(n => n.type === 'button' && n.props?.children === '显示中文'), undefined, 'A7-2: translate route unset -> no translation offered even if cloze is set');
   assert.equal(fetchCalls, 0);
+});
+
+// --- 「轮到你说」进浮层：小播放器走「暂停并撤销待播」（迟到的加载不在浮层期间开播，见 test-turn-hold.mjs 返修 6） ---
+await check('turn-hold', async () => {
+  const rec = mkRecord('turn-1', '1\n00:00:01,000 --> 00:00:03,000\nHola.');
+  M.__reset();
+  M.__render(() => M.ReaderPage({ record: rec, by: 'all', onExit: () => {} }));
+  globalThis.__rfHold = 0;
+  globalThis.__rfTurnOpts.onEnter();
+  assert.equal(globalThis.__rfHold, 1, 'entering the overlay holds the small player (drops a pending start)');
 });
 
 // --- A7-5: Editing subtitles clears stale active phrase highlight & stale items in desktop usePhrases ---

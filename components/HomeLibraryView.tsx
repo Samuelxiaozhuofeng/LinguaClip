@@ -20,7 +20,8 @@ const HomeLibraryView: React.FC<{
   props: HomeLayoutProps;
   onBack: () => void;
   onShowAll: () => void; // reset the type filter
-}> = ({ entries, allEntries, records, filterSeg, props, onBack, onShowAll }) => {
+  typeEmpty: React.ReactNode; // the picked type has nothing at all: its own empty state (add buttons, podcast picker)
+}> = ({ entries, allEntries, records, filterSeg, props, onBack, onShowAll, typeEmpty }) => {
   const t = useT();
   const uiLang = useLang();
   const [lang, setLang] = useState<LangFilter>('all');
@@ -57,7 +58,7 @@ const HomeLibraryView: React.FC<{
           </div>
         )}
       </div>
-      {shown.length === 0 ? (
+      {entries.length === 0 ? typeEmpty : shown.length === 0 ? (
         <div className="rounded-2xl bg-page border border-line shadow-card py-14 flex flex-col items-center gap-4 text-center">
           <p className="text-[15px] font-medium text-ink">{t('home.libraryNoMatch')}</p>
           <Btn size="sm" onClick={() => { setLang('all'); onShowAll(); }}>{t('home.libraryShowAll')}</Btn>

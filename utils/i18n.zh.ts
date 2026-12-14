@@ -11,6 +11,8 @@ import { zhSettings } from './i18n/zh/settings';
 import { zhKeybindings } from './i18n/zh/keybindings';
 import { zhSyncBackup } from './i18n/zh/syncBackup';
 import { zhSpeak } from './i18n/zh/speak';
+import { zhTurn } from './i18n/zh/turn';
+import { zhExpr } from './i18n/zh/expr';
 import { zhPicture } from './i18n/zh/picture';
 import { zhPictureSync } from './i18n/zh/pictureSync';
 import { zhMobileStudy } from './i18n/zh/mobileStudy';
@@ -27,6 +29,8 @@ export const zh: Record<keyof typeof en, string> = {
   ...zhKeybindings,
   ...zhSyncBackup,
   ...zhSpeak,
+  ...zhTurn,
+  ...zhExpr,
   ...zhPicture,
   ...zhPictureSync,
   ...zhMobileStudy,

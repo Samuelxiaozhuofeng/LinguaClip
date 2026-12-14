@@ -16,6 +16,7 @@ import {
 import { autoBackup, saveBackup } from './backupData';
 import { AUTO_ADD_DEFAULT_KEY } from './autoAddReview';
 import { isPictureId } from './picture/ids';
+import { exprCount } from './speakDrill/exprModel';
 import { withRestoreLock } from './syncApply';
 import { markSyncDirty } from './syncConfig';
 import { dialog } from '../components/Dialog';
@@ -45,6 +46,7 @@ export interface Candidate {
   now: { videos: number; cards: number };
   pictureCount: number;
   willSyncPictures: boolean;
+  expr: { now: number | null; backup: number | null }; // 「我的表达」counts (null = unreadable) for the confirm
 }
 
 const snapshotLocalStorage = (): Record<string, string> => {
@@ -69,7 +71,8 @@ export async function openBackup(path: string): Promise<Candidate> {
       manifest.platform === 'android' ? { crossPlatform: true, target: 'desktop' } : undefined,
     );
     const willSyncPictures = pictureCount > 0 && effSync.enabled && effSync.pictureToPhone !== false;
-    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length }, pictureCount, willSyncPictures };
+    const expr = { now: exprCount(review.meta), backup: exprCount(data.reviewMeta) };
+    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length }, pictureCount, willSyncPictures, expr };
   } catch (e) {
     await dropStaged();
     throw e;

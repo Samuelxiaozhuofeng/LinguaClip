@@ -97,6 +97,7 @@ pub fn run() {
       ai_stream::ai_chat_abort,
       anki::anki_request,
       cache::write_cache,
+      cache::remove_cache,
       shadow::shadow_transcribe,
       speak_asr::shadow_cancel,
       speak_asr::speak_base_model_status,

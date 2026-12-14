@@ -22,8 +22,8 @@ const rec = (id, lastPracticed, extra = {}) => ({ id, displayName: id, lastPract
 const none = () => false;
 const leadId = (records, fin = none) => { const e = H.pickHomeLead(records, fin); return e && H.entryRecord(e).id; };
 
-// 1. DB order is not practice order: the newest-practiced one leads (the old "Today" bar took the first in DB order).
-assert.equal(leadId([rec('old', 100), rec('new', 200)]), 'new', 'newest practiced leads, not DB order');
+// 1. Input order does not matter: the newest-practiced one leads.
+assert.equal(leadId([rec('old', 100), rec('new', 200)]), 'new', 'newest practiced leads, whatever the input order');
 
 // 2. Importing / failed import / picture still generating never lead.
 assert.equal(leadId([rec('ok', 100), rec('importing', 300, { importJob: { stage: 'transcribe', percent: 40 } }), rec('failed', 250, { importJob: { stage: 'transcribe', error: 'x' } })]), 'ok', 'import jobs never lead');

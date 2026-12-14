@@ -28,7 +28,7 @@ import type {
 } from '../../utils/desktop';
 import type { WebDavConfig } from '../../utils/syncConfig';
 import { createSseParser } from '../../utils/aiStream';
-import { deleteCache, getAudio, readCache, writeCache } from '../store';
+import { deleteCache, deleteCacheKind, getAudio, readCache, writeCache } from '../store';
 import { blobId } from '../backup';
 import { transcribe } from '../transcribe';
 
@@ -94,6 +94,7 @@ export async function readCacheText(id: string, kind: CacheKind): Promise<string
 }
 
 export const writeCacheText = (id: string, kind: CacheKind, text: string): Promise<void> => writeCache(id, kind, text);
+export const removeCacheText = (id: string, kind: CacheKind): Promise<void> => deleteCacheKind(id, kind);
 export const deleteCacheTexts = (id: string): Promise<void> => deleteCache(id);
 
 // The Japanese splitting dictionary: Cache Storage instead of files on disk.

@@ -42,6 +42,7 @@ await build({
         contents: `
           export const readCacheText = async () => null;
           export const writeCacheText = async () => {};
+          export const removeCacheText = async () => {};
           export const jaDictStatus = async () => ({ installed: false, dir: '', bytes: 0 });
           export const installJaDict = async () => {};
           export const removeJaDict = async () => {};

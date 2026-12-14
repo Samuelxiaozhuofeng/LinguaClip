@@ -1,6 +1,6 @@
-// 阅读器与精听页共用的单句字幕组件：读字幕页采用无时间戳纯净纸页 + 右上角悬浮毛玻璃胶囊，精听页（传 onPick）保留左侧时间戳与行尾操作列。
+// 阅读器与精听页共用的单句字幕组件：读字幕页是自然段里的一个行内句子（span[data-line]，操作在释义卡里），精听页（传 onPick）保留左侧时间戳与行尾操作列。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clapperboard, MoreHorizontal, Star, Volume2, X } from 'lucide-react';
+import { MoreHorizontal, Star, Volume2, X } from 'lucide-react';
 import type { Subtitle } from '../types';
 import { Menu, type MenuItem } from '../components/ui';
 import { sentenceParts } from '../utils/textTokenizer';
@@ -49,12 +49,25 @@ function scrollBoundsOf(el: HTMLElement): { top: number; bottom: number } {
   return { top, bottom };
 }
 
+// Index ranges [from, to) of groups that touch with no space between them (Latin-script text only).
+const LOOSE = /[\s\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/;
+export function glueRuns(texts: string[]): [number, number][] {
+  const out: [number, number][] = [];
+  texts.forEach((s, i) => {
+    const prev = texts[i - 1];
+    const glued = i > 0 && !!prev && !!s && !LOOSE.test(prev[prev.length - 1]) && !LOOSE.test(s[0]);
+    if (glued) out[out.length - 1][1] = i + 1; else out.push([i, i + 1]);
+  });
+  return out;
+}
+
 const ReaderLine: React.FC<{
   line: Subtitle;
   ja: boolean;
   jaVersion: number; // re-splits when the dictionary or the AI cut points arrive
   kana: boolean;
   looked: Set<string>;
+  markLooked?: boolean; // underline the words looked up (reader: the「标出查过的词」switch; listening: always)
   playing: boolean;
   saved: boolean;
   hasTrans: boolean; // AI set up, or ready-made / cached translations exist
@@ -78,11 +91,10 @@ const ReaderLine: React.FC<{
   onAskTutor?: (line: Subtitle) => void;
   onEditLine?: (line: Subtitle) => void;
 }> = ({
-  line, ja, jaVersion, kana, looked, playing, saved, hasTrans, canTranslate, transOpen, transText, transPending,
+  line, ja, jaVersion, kana, looked, markLooked = true, playing, saved, hasTrans, canTranslate, transOpen, transText, transPending,
   onWord, onPhrase, onListen, onView, onTrans, onSave, onPick, marks,
   simplifyOpen, simplifiedText, simplifyPending, simplifyFailed, onSimplify, onAskTutor, onEditLine,
 }) => {
-  const isListen = Boolean(onPick);
   const showTrans = shouldShowLineTrans({
     hasTrans,
     transText,
@@ -104,10 +116,8 @@ const ReaderLine: React.FC<{
     });
   }, [line.text, ja, jaVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const rowRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLElement | null>(null);
   const draggedRef = useRef(false);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [hoverPhraseKey, setHoverPhraseKey] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuUp, setMenuUp] = useState(false);
@@ -199,59 +209,66 @@ const ReaderLine: React.FC<{
     setMenuUp(shouldOpenMenuUp(rect, top, bottom, estHeight));
   };
 
+  const items = groups.map((g, gi) => {
+    if (!g.word) return <span key={gi}>{piecesOf(g, Boolean(onPhrase))}</span>;
+    const hitMark = onPhrase ? findPhraseMarkAt(marks, g.from, g.to) : null;
+    const fullMark = hitMark && hitMark.from <= g.from && hitMark.to >= g.to ? hitMark : null;
+    const fullKey = fullMark ? phraseMarkKey(fullMark.from, fullMark.to) : undefined;
+    const pieces = piecesOf(g, Boolean(onPhrase) && !fullMark);
+    const seen = markLooked && !!g.key && looked.has(g.key);
+    const vMark = vocabMarksOn && g.word ? getVocabMarkKindAutoSync(g.word, ja, lineLang) : null;
+    const underlineCls = seen
+      ? 'border-b-2 border-dotted border-accent'
+      : vMark === 'listenMissed'
+        ? 'border-b border-dotted border-accent'
+        : vMark === 'learning'
+          ? 'border-b border-mute/45'
+          : '';
+    const tip = fullMark?.place && onPhrase
+      ? t('phrases.openTitle', { base: fullMark.place.base })
+      : vMark === 'listenMissed'
+        ? t('vocab.listenMissedHint')
+        : vMark === 'learning'
+          ? t('vocab.learningHint')
+          : t('common.lookup');
+    return (
+      <button
+        key={gi}
+        type="button"
+        {...bind(gi)}
+        data-phrase-mark={fullKey}
+        onMouseEnter={fullKey ? () => setHoverPhraseKey(fullKey) : undefined}
+        onMouseLeave={fullKey ? () => setHoverPhraseKey(k => (k === fullKey ? null : k)) : undefined}
+        onClick={e => {
+          e.currentTarget.blur();
+          if (draggedRef.current) return;
+          if (fullMark?.place && onPhrase && fullKey) {
+            onPhrase(fullMark.place, anchorRectOf(e.currentTarget, fullKey));
+            return;
+          }
+          onWord(g.word!, line);
+        }}
+        title={tip}
+        data-vocab-v={vocabMarksOn ? vocabVersion : undefined}
+        className={`inline rounded-md ${fullKey ? '' : 'hover:bg-accent-soft'} ${inSel(gi) ? 'bg-accent-soft' : ''} ${underlineCls}`}
+      >
+        {pieces}
+      </button>
+    );
+  });
+  // Reader: a word and the punctuation touching it (¿Qué, artificiales.) never wrap apart — word buttons are atomic
+  // inlines, so the browser would otherwise break right after one. Runs stop at spaces and CJK; listening is left as it was.
+  const tokens = onPick ? <>{items}</> : <>{glueRuns(groups.map(g => g.pieces.map(p => p.s).join(''))).map(([a, b]) => (
+    b - a === 1 ? items[a] : <span key={`r${a}`} className="whitespace-nowrap">{items.slice(a, b)}</span>
+  ))}</>;
+
   const lineBody = (
     <div className="min-w-0">
       <p
-        className={`font-serif break-words ${isListen ? 'text-2xl leading-[2.2]' : `text-[23px] ${ja && kana ? 'leading-[2.2]' : 'leading-[1.9]'}`}`}
+        className="font-serif break-words text-2xl leading-[2.2]"
         data-lookup-line
       >
-        {groups.map((g, gi) => {
-          if (!g.word) return <span key={gi}>{piecesOf(g, Boolean(onPhrase))}</span>;
-          const hitMark = onPhrase ? findPhraseMarkAt(marks, g.from, g.to) : null;
-          const fullMark = hitMark && hitMark.from <= g.from && hitMark.to >= g.to ? hitMark : null;
-          const fullKey = fullMark ? phraseMarkKey(fullMark.from, fullMark.to) : undefined;
-          const pieces = piecesOf(g, Boolean(onPhrase) && !fullMark);
-          const seen = !!g.key && looked.has(g.key);
-          const vMark = vocabMarksOn && g.word ? getVocabMarkKindAutoSync(g.word, ja, lineLang) : null;
-          const underlineCls = seen
-            ? 'border-b-2 border-dotted border-accent'
-            : vMark === 'listenMissed'
-              ? 'border-b border-dotted border-accent'
-              : vMark === 'learning'
-                ? 'border-b border-mute/45'
-                : '';
-          const tip = fullMark?.place && onPhrase
-            ? t('phrases.openTitle', { base: fullMark.place.base })
-            : vMark === 'listenMissed'
-              ? t('vocab.listenMissedHint')
-              : vMark === 'learning'
-                ? t('vocab.learningHint')
-                : t('common.lookup');
-          return (
-            <button
-              key={gi}
-              type="button"
-              {...bind(gi)}
-              data-phrase-mark={fullKey}
-              onMouseEnter={fullKey ? () => setHoverPhraseKey(fullKey) : undefined}
-              onMouseLeave={fullKey ? () => setHoverPhraseKey(k => (k === fullKey ? null : k)) : undefined}
-              onClick={e => {
-                e.currentTarget.blur();
-                if (draggedRef.current) return;
-                if (fullMark?.place && onPhrase && fullKey) {
-                  onPhrase(fullMark.place, anchorRectOf(e.currentTarget, fullKey));
-                  return;
-                }
-                onWord(g.word!, line);
-              }}
-              title={tip}
-              data-vocab-v={vocabMarksOn ? vocabVersion : undefined}
-              className={`inline rounded-md ${fullKey ? '' : 'hover:bg-accent-soft'} ${inSel(gi) ? 'bg-accent-soft' : ''} ${underlineCls}`}
-            >
-              {pieces}
-            </button>
-          );
-        })}
+        {tokens}
       </p>
       {simplifyOpen && (
         <div data-simplified-line className="mt-1.5 mb-2 px-3 py-2 rounded-lg bg-page border border-line flex items-start gap-2">
@@ -282,11 +299,11 @@ const ReaderLine: React.FC<{
   );
 
   // Listening page (onPick provided): keep left clickable timestamp button & right action column intact.
-  if (isListen && onPick) {
+  if (onPick) {
     const icon = 'w-9 h-9 rounded-lg inline-flex items-center justify-center text-mute hover:text-ink hover:bg-line';
     return (
       <div
-        ref={rowRef}
+        ref={el => { rowRef.current = el; }}
         data-line={line.id}
         data-playing={playing || undefined}
         style={menuOpen ? undefined : { contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}
@@ -330,92 +347,24 @@ const ReaderLine: React.FC<{
     );
   }
 
-  // Reader page (Scheme A): pure paper typography, no timestamp column, 0px reserved action space, floating frosted capsule.
-  const capsulePinned = playing || !!trans?.open || !!simplifyOpen || menuOpen;
-  const capsuleActive = capsulePinned || hovered || focused;
-  const capIcon = 'w-7 h-7 rounded-full inline-flex items-center justify-center text-mute hover:text-ink hover:bg-shade transition-colors';
-
+  // Reader page: one sentence inside a paragraph. Only this span is tinted while it plays; a saved line ends in a small ★.
+  // Its actions (save, replay, hear, translate…) live on the definition card's footer (ReaderLineActions).
+  // No data-lookup-line here: a sentence spans rows, so the card anchors to the clicked word's own row (below it, else above).
   return (
-    <div
-      ref={rowRef}
+    <span
+      ref={el => { rowRef.current = el; }}
       data-line={line.id}
       data-playing={playing || undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => { setHovered(false); setHoverPhraseKey(null); }}
-      onFocus={() => setFocused(true)}
-      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
-      className={`group relative rounded-xl pl-4 pr-7 py-2.5 mb-1 transition-colors
-        ${menuOpen ? 'z-30' : hovered || focused ? 'z-20' : capsulePinned ? 'z-10' : ''}
-        ${playing ? 'bg-accent-soft' : 'hover:bg-shade focus-within:bg-shade'}`}
+      onMouseLeave={() => setHoverPhraseKey(null)}
+      className={`rounded-[3px] box-decoration-clone transition-colors ${playing ? 'bg-accent-soft' : ''}`}
     >
+      {tokens}
       {saved && (
-        <span aria-hidden="true" data-saved-bar className="absolute left-0.5 top-3.5 bottom-3.5 w-[2.5px] rounded-full bg-accent pointer-events-none" />
-      )}
-      {saved && !capsuleActive && (
-        <span aria-hidden="true" data-saved-dot className="absolute top-3.5 right-2.5 text-accent pointer-events-none transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-          <Star size={14} fill="currentColor" />
+        <span data-saved-star title={t('reader.savedLine')} className="inline-block ml-0.5 align-[0.1em] text-accent pointer-events-none">
+          <Star size={13} fill="currentColor" />
         </span>
       )}
-
-      <div
-        data-line-capsule
-        className={`absolute -top-3.5 right-3 z-20 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-page/90 backdrop-blur-md border border-line shadow-card transition-all duration-150
-          ${capsuleActive
-            ? 'opacity-100 translate-y-0 pointer-events-auto'
-            : 'opacity-0 translate-y-0.5 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:translate-y-0 group-focus-within:pointer-events-auto'}`}
-      >
-        <button type="button" className={`${capIcon} ${playing ? '!bg-line !text-ink' : ''}`} onClick={e => { e.currentTarget.blur(); onListen(line); }} title={t('reader.listen')} aria-label={t('reader.listen')}>
-          <Volume2 size={15} />
-        </button>
-        {onView && (
-          <button type="button" className={capIcon} onClick={e => { e.currentTarget.blur(); onView(line); }} title={t('reader.view')} aria-label={t('reader.view')}>
-            <Clapperboard size={15} />
-          </button>
-        )}
-        {trans && (
-          <button
-            type="button"
-            onClick={e => { e.currentTarget.blur(); onTrans(line); }}
-            title={t(trans.open ? 'reader.transHide' : 'reader.transShow')}
-            aria-label={t(trans.open ? 'reader.transHide' : 'reader.transShow')}
-            aria-pressed={trans.open}
-            className={`${capIcon} text-[12.5px] font-semibold ${trans.open ? '!bg-line !text-ink' : ''}`}
-          >
-            {t('reader.transShort')}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={e => { e.currentTarget.blur(); onSave(line); }}
-          title={t(saved ? 'reader.unsave' : 'reader.save')}
-          aria-label={t('reader.save')}
-          aria-pressed={saved}
-          className={`${capIcon} ${saved ? '!text-accent' : ''}`}
-        >
-          <Star size={15} fill={saved ? 'currentColor' : 'none'} />
-        </button>
-        {hasMore && (
-          <Menu
-            items={moreItems}
-            up={menuUp}
-            onOpenChange={setMenuOpen}
-            trigger={(open, toggle) => (
-              <button
-                type="button"
-                onClick={e => { e.currentTarget.blur(); updateMenuDirection(e.currentTarget); toggle(); }}
-                title={t('reader.lineMore')}
-                aria-label={t('reader.lineMore')}
-                className={`${capIcon} ${open ? '!bg-line !text-ink' : ''}`}
-              >
-                <MoreHorizontal size={15} />
-              </button>
-            )}
-          />
-        )}
-      </div>
-
-      {lineBody}
-    </div>
+    </span>
   );
 };
 

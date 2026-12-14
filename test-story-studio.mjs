@@ -386,7 +386,7 @@ const makeRec = (overrides = {}) => ({
 {
   const mustGuard = [
     'App.tsx', 'utils/review.ts', 'hooks/useStudioReview.ts', 'hooks/useSavedLines.ts',
-    'pro/useListenWords.ts', 'pro/ListenPage.tsx', 'pro/ReaderPage.tsx', 'pro/ReaderPhrases.tsx',
+    'pro/useListenWords.ts', 'pro/ListenPage.tsx', 'pro/ReaderPage.tsx', 'pro/usePhraseCards.ts',
     'components/WatchPage.tsx', 'components/Studio.tsx', 'components/DefinitionPanel.tsx',
     'components/KeywordCard.tsx', 'components/ReviewSession.tsx',
     'mobile/useWordLookup.ts', 'mobile/listenMissed.ts', 'mobile/Listen.tsx',

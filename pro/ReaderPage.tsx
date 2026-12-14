@@ -1,16 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loose, matches } from '../utils/shortcuts';
-import { ArrowLeft, Loader2, Play, Volume2, X } from 'lucide-react';
+import { Loader2, Play, Volume2, X } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
-import { Btn, Seg, useToast } from '../components/ui';
+import { Btn, useToast } from '../components/ui';
 import BookTocModal, { BookChapterBar, BookHeaderControls, useBookChapters } from '../components/BookTocModal';
-import WayBar from '../components/WayBar';
-import type { StudyWay } from '../utils/studyWays';
+import { waysForRecord, type StudyWay } from '../utils/studyWays';
 import { requestOpenBookChapter } from '../utils/importEpub';
 import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import ReaderLine from './ReaderLine';
-import { usePhrases } from './ReaderPhrases';
-import PhrasePopover, { usePhrasePopover } from './PhrasePopover';
+import ReaderParagraph from './ReaderParagraph';
+import ReaderTopBar from './ReaderTopBar';
+import { useKeepTopLine } from './useKeepTopLine';
+import ReaderSettingsPanel, { READER_FONT, READER_WIDTH } from './ReaderSettingsPanel';
+import ReaderLineActions from './ReaderLineActions';
+import { ReaderPhraseNote, usePhrases } from './ReaderPhrases';
+import { usePhrasePopover } from './PhrasePopover';
+import ReaderPhraseCard from './ReaderPhraseCard';
+import { useTurnHost } from '../hooks/useTurnHost';
 import ReaderPip from './ReaderPip';
 import DefinitionPanel, { aiNoteOf } from '../components/DefinitionPanel';
 import WatchSummary from '../components/WatchSummary';
@@ -25,17 +31,18 @@ import { useReaderLookup, type ReaderWord } from './useReaderLookup';
 import { useDesktopReadTrans, useReaderLedger, useReaderTools } from './useReaderTools';
 import { lineAt, parseSRT } from '../utils/srtParser';
 import { buildSections, sectionLengthOf } from '../utils/sections';
+import { buildParagraphs } from '../utils/paragraphs';
+import { shouldShowLineTrans } from '../utils/transCache';
 import { resolveDictLang } from '../utils/resolveDictLang';
 import { useJaVersion } from '../utils/japanese';
 import { settleSplits } from '../utils/jaSegments';
 import { lineCardsFor, type ReviewCard } from '../utils/review';
 import { getReadPos } from '../utils/readLooked';
 import { aiRouter } from '../utils/aiConfig';
-import { formatTimeCode, getWatchPrefs, ReadBy, saveWatchPrefs } from '../utils/storage';
-import { IS_WINDOWS } from '../utils/platform';
+import { formatTimeCode, getWatchPrefs, ReadBy, ReaderSize, ReaderWidth, saveWatchPrefs } from '../utils/storage';
 import { useT } from '../utils/i18n';
 
-// Reading a video's subtitles before practising it: the lines as a page to read,
+// Reading a video's subtitles before practising it: the lines as an article (natural paragraphs, docs/reader.md),
 // words to look up (kept, so the watch page marks them later), furigana, a folded
 // translation, and any line heard or seen in a small player that stops by itself.
 // "All": every line on one page; "section": one practice section at a time, each
@@ -67,6 +74,7 @@ const ReaderPage: React.FC<{
   const lines = useMemo(() => [...parseSRT(liveSubText)].sort((a, b) => a.startTime - b.startTime), [liveSubText]);
   const sections = useMemo(() => buildSections(lines, sectionLengthOf(liveRecord)), [lines]); // eslint-disable-line react-hooks/exhaustive-deps
   const indexOf = useMemo(() => new Map(lines.map((l, i) => [l.id, i])), [lines]);
+  const paragraphs = useMemo(() => new Map(sections.map(s => [s.id, buildParagraphs(s.subtitles)])), [sections]);
   // Where reading stopped last time (or `startSec` when switched from another way): the line to scroll to, and (by section) its section.
   const [resumeAt] = useState(() => {
     if (startSec !== undefined) {
@@ -90,12 +98,18 @@ const ReaderPage: React.FC<{
   const jaVersion = useJaVersion();
   useEffect(() => { settleSplits(record.id, lines.map(l => l.text)).catch(() => {}); }, [record.id, lines]);
   const [kana, setKana] = useState(() => getWatchPrefs().kana);
+  const [font, setFont] = useState<ReaderSize>(() => getWatchPrefs().readerFont);
+  const [width, setWidth] = useState<ReaderWidth>(() => getWatchPrefs().readerWidth);
+  const [lookedMarks, setLookedMarks] = useState(() => getWatchPrefs().lookedMarks);
+  const [aaOpen, setAaOpen] = useState(false); // the「Aa 阅读」panel
   const {
     scroller, noteRef, video, clip, paused, done, playingId, status,
     autoClip, setAutoClipPref,
-    lineClip, onListen, onView, playOn, playSection, closePlayer, togglePause,
-    touched, onScroll, jumpTo, scrollToLine, scrollToSection, flushPlace, leaveForWay,
+    lineClip, onListen, onView, playOn, playSection, closePlayer, togglePause, holdForTurn,
+    touched, onScroll, jumpTo, scrollToLine, scrollToSection, flushPlace, leaveForWay, vref,
   } = useReaderClip({ recordId: record.id, videoPath: hasMedia ? record.videoPath : undefined, lines, sections, resumeAt, startSec, jaVersion, kana });
+
+  const keepTop = useKeepTopLine(scroller, width);
 
   // Offline click-to-read fallback for pure text articles & Edge TTS audio upgrade.
   const { ttsBusy, ttsProg, ttsMsg, setTtsMsg, listenLine, generateAudio } = useReaderAudio({
@@ -130,6 +144,8 @@ const ReaderPage: React.FC<{
   const { trans, transBusy, hasTrans, askTrans, onTransEdited } = useDesktopReadTrans(record.id, lines, hasAi);
   const [openT, setOpenT] = useState<Set<number>>(new Set());
   const [allT, setAllT] = useState(false);
+  const setAllTrans = (on: boolean) => { if (on) askTrans(); setAllT(on); setOpenT(new Set()); };
+  const transShown = (line: Subtitle) => shouldShowLineTrans({ hasTrans, transText: trans?.[indexOf.get(line.id)!] ?? null, transPending: transBusy, hasAi });
   // A line open with no translation (its batch failed): the click retries, it doesn't fold.
   const toggleTrans = useCallback((line: Subtitle) => {
     askTrans();
@@ -170,6 +186,8 @@ const ReaderPage: React.FC<{
 
   // A phrase picked on the side or clicked inline in the subtitles.
   const phrases = usePhrases(liveRecord, lines);
+  // 「轮到你说」from a phrase card: what was read / played here counts as seen (the picture never opens up from text).
+  const turn = useTurnHost({ record: liveRecord, data: phrases.ep.data, foreign: phrases.ep.foreign, lang: dictLang, where: 'reader', media: vref, onEnter: holdForTurn });
   const showLine = useCallback((line: Subtitle, instant = false) => {
     const i = sections.findIndex(s => s.subtitles.includes(line));
     if (by === 'section' && i >= 0 && i !== activeSec) setSec(i);
@@ -195,15 +213,18 @@ const ReaderPage: React.FC<{
     closeDef,
     showLine,
     dismissed: def.word !== null || summary || !!drill || !!tutorTarget || editIndex !== null || tocOpen,
+    onSeen: turn.noteText,
   });
   const onWordClick = useCallback((word: string, line: Subtitle) => {
     clearPopoverOnly();
+    turn.noteText(line);
     onWord(word, line);
-  }, [clearPopoverOnly, onWord]);
+  }, [clearPopoverOnly, onWord, turn]);
   const onSplitWord = useCallback((word: string, line: Subtitle) => {
     closePhrasePopover();
+    turn.noteText(line);
     onWord(word, line);
-  }, [closePhrasePopover, onWord]);
+  }, [closePhrasePopover, onWord, turn]);
   const hasPhrases = Array.isArray(phrases.state) && phrases.state.length > 0;
 
   // --- Keys: Space pauses / resumes the player; Esc closes the definition, phrase popover, summary, then player. ---
@@ -213,9 +234,10 @@ const ReaderPage: React.FC<{
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (drill || tutorTarget || editIndex !== null || tocOpen) return; // modal/drawer keeps every key to itself
     if (loose(e, 'reader.close')) {
-      if (def.word !== null || popoverRef.current || summary || clip) e.preventDefault();
+      if (def.word !== null || popoverRef.current || aaOpen || summary || clip) e.preventDefault();
       if (def.word !== null) closeDef();
       else if (popoverRef.current) closePhrasePopover();
+      else if (aaOpen) setAaOpen(false);
       else if (summary) setSummary(false);
       else if (clip) closePlayer();
       return;
@@ -255,6 +277,9 @@ const ReaderPage: React.FC<{
     if (cards.length) setDrill(cards); else setDrillMissing(true);
   };
   const setKanaPref = (on: boolean) => { setKana(on); saveWatchPrefs({ kana: on }); };
+  const setFontPref = (v: ReaderSize) => { setFont(v); saveWatchPrefs({ readerFont: v }); };
+  const setWidthPref = (v: ReaderWidth) => { keepTop(); setWidth(v); saveWatchPrefs({ readerWidth: v }); };
+  const setLookedPref = (on: boolean) => { setLookedMarks(on); saveWatchPrefs({ lookedMarks: on }); };
   const handleScroll = () => {
     markEngaged(scroller.current?.scrollTop ?? 0);
     onScroll();
@@ -268,48 +293,56 @@ const ReaderPage: React.FC<{
     scrollToSection(target);
   };
   const shown = by === 'section' ? (sections.length > 0 ? [sections[activeSec]] : []) : sections;
+  // One sentence of a paragraph; its translation / simplified version open under the paragraph.
+  const renderLine = (line: Subtitle) => (
+    <ReaderLine key={line.id} line={line} ja={ja} jaVersion={jaVersion} kana={kana} looked={looked} markLooked={lookedMarks}
+      playing={playingId === line.id} saved={savedIds.has(line.id)} hasTrans={false} canTranslate={hasAi} transOpen={false} transText={null} transPending={false}
+      onWord={onWordClick} onPhrase={onPhrase} onListen={listenLine} onTrans={toggleTrans} onSave={onSave} marks={phrases.marks.get(line.id)} />
+  );
+  const transOpenOf = (line: Subtitle) => allT !== openT.has(line.id);
+  const transOf = (line: Subtitle) => (transOpenOf(line) && transShown(line) ? { text: trans?.[indexOf.get(line.id)!] ?? null, pending: transBusy } : null);
+  const simpOf = (line: Subtitle) => (simpOpen.has(line.id) ? { text: simplifiedOf(line), pending: simpBusy.has(line.id), failed: simpFail.has(line.id) } : null);
+  // The definition card's / phrase card's footer: this line's actions (save, replay, more).
+  const lineActions = (line: Subtitle, close: () => void, askTutor?: () => void) => (
+    <ReaderLineActions key={line.id} line={line} saved={savedIds.has(line.id)} onSave={onSave} onView={hasMedia ? onView : undefined} onListen={listenLine}
+      transOpen={transShown(line) ? transOpenOf(line) : null} onTrans={toggleTrans}
+      simplifyOpen={simpOpen.has(line.id)} onSimplify={tutorReady ? onSimplifyLine : undefined}
+      onAskTutor={tutorReady ? askTutor : undefined} onEditLine={onEditLine} onLeave={close} />
+  );
 
   return (
     <div className="fixed inset-0 bg-paper flex flex-col" onWheelCapture={touched} onPointerDownCapture={touched} onKeyDownCapture={touched} onTouchStartCapture={touched}>
-      <header className={`h-16 shrink-0 ${IS_WINDOWS ? 'pl-4' : 'pl-24'} pr-6 flex items-center gap-3 bg-page border-b border-line`} data-tauri-drag-region>
-        <button type="button" onClick={leave} className="press h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[28%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade">
-          <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{record.displayName}</span>
-        </button>
-        {onSwitchWay && <WayBar current="read" record={liveRecord} hasReader hasListen={!!hasListen} variant="light" blocked={!!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || tocOpen} onSelect={switchWay} />}
-        {sections.length > 1 && (
-          <Seg<number> size="sm" className="min-w-0 overflow-x-auto" value={by === 'section' ? activeSec : -1} onChange={goSection}
-            options={sections.map((_, i) => ({ value: i, label: t('reader.sectionN', { n: i + 1 }) }))} />
-        )}
-        <div className="flex-1" />
-        <BookHeaderControls record={liveRecord} group={bookGroup} prevChapter={prevChapter} nextChapter={nextChapter} onOpenChapter={openChapter} onOpenToc={() => setTocOpen(true)} onStatus={setTtsMsg} />
-        {isArticle && !hasMedia && (
-          <Btn size="sm" tone="white" disabled={ttsBusy} onClick={() => { generateAudio().catch(console.error); }}>
-            {ttsBusy ? <Loader2 size={14} className="animate-spin" /> : <Volume2 size={14} />}
-            {ttsBusy && ttsProg ? t('reader.genAudioProgress', ttsProg) : t(audioMissing ? 'reader.regenAudio' : 'reader.genAudio')}
-          </Btn>
-        )}
-        {hasMedia && <Btn size="sm" tone={autoClip ? 'ink' : 'white'} aria-pressed={autoClip} onClick={() => setAutoClipPref(!autoClip)} title={t('reader.autoClipTitle')}>{t(autoClip ? 'reader.autoClipOn' : 'reader.autoClipOff')}</Btn>}
-        {hasPhrases && (
-          <Btn
-            size="sm"
-            tone="white"
-            aria-pressed={phrases.marksOn}
-            onClick={() => phrases.setMarks(!phrases.marksOn)}
-            title={t('phrases.marksTitle')}
-            className="gap-1.5"
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${phrases.marksOn ? 'bg-accent' : 'bg-mute/50'}`} aria-hidden="true" />
-            {t(phrases.marksOn ? 'phrases.marksOn' : 'phrases.marksOff')}
-          </Btn>
-        )}
-        {ja && <Btn size="sm" tone={kana ? 'ink' : 'white'} aria-pressed={kana} onClick={() => setKanaPref(!kana)}>{t(kana ? 'reader.kanaOn' : 'reader.kanaOff')}</Btn>}
-        {hasTrans && <Btn size="sm" tone={allT ? 'ink' : 'white'} aria-pressed={allT} onClick={() => { if (!allT) askTrans(); setAllT(!allT); setOpenT(new Set()); }}>{t(allT ? 'reader.transAllOn' : 'reader.transAll')}</Btn>}
-        <Btn tone="accent" onClick={leave}>{t('reader.done')}</Btn>
-      </header>
+      <ReaderTopBar
+        record={liveRecord}
+        hasListen={!!hasListen}
+        toWatch={hasMedia && !!onSwitchWay}
+        ways={onSwitchWay && waysForRecord(liveRecord, true).length > 1 ? switchWay : undefined}
+        blocked={!!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || tocOpen}
+        onBack={leave}
+        onWatch={() => switchWay('watch')}
+        onDone={leave}
+        right={<>
+          <BookHeaderControls record={liveRecord} group={bookGroup} prevChapter={prevChapter} nextChapter={nextChapter} onOpenChapter={openChapter} onOpenToc={() => setTocOpen(true)} onStatus={setTtsMsg} />
+          {isArticle && !hasMedia && (
+            <Btn size="sm" tone="white" disabled={ttsBusy} onClick={() => { generateAudio().catch(console.error); }}>
+              {ttsBusy ? <Loader2 size={14} className="animate-spin" /> : <Volume2 size={14} />}
+              {ttsBusy && ttsProg ? t('reader.genAudioProgress', ttsProg) : t(audioMissing ? 'reader.regenAudio' : 'reader.genAudio')}
+            </Btn>
+          )}
+          <ReaderSettingsPanel
+            open={aaOpen} onOpen={setAaOpen} font={font} onFont={setFontPref} width={width} onWidth={setWidthPref}
+            trans={hasTrans ? { on: allT, set: setAllTrans } : null}
+            looked={{ on: lookedMarks, set: setLookedPref }}
+            phrases={hasPhrases ? { on: phrases.marksOn, set: phrases.setMarks } : null} phraseNote={<ReaderPhraseNote ep={phrases.ep} />}
+            autoClip={hasMedia ? { on: autoClip, set: setAutoClipPref } : null}
+            kana={ja ? { on: kana, set: setKanaPref } : null}
+            sections={sections.length} activeSection={by === 'section' ? activeSec : -1} onSection={goSection} />
+        </>}
+      />
 
       <div className="flex-1 min-h-0 flex">
         <div ref={scroller} onScroll={handleScroll} className="flex-1 min-w-0 overflow-y-auto">
-          <div className="max-w-[740px] mx-auto px-8 pt-6 pb-10">
+          <div className={`${READER_WIDTH[width]} mx-auto px-8 pt-10 pb-16`}>
           {ja && <div className="mb-4"><JaBanner /></div>}
           {audioMissing && !ttsMsg && (
             <div className="mb-4 px-4 py-3 card !shadow-none flex items-center justify-between gap-3 text-[13px] text-mute">
@@ -325,12 +358,20 @@ const ReaderPage: React.FC<{
               <button type="button" onClick={() => setTtsMsg(null)} aria-label={t('common.close')} className="text-mute hover:text-ink"><X size={14} /></button>
             </div>
           )}
-          {resumeNote && resumeAt && (
-            <div ref={noteRef} className="sticky top-0 z-[15] -mt-6 pt-4 pb-3 bg-paper">
-              <div className="px-3.5 py-2 rounded-[10px] bg-shade flex items-center justify-between gap-3 text-[12.5px] text-mute">
-                <span>{hasMedia ? t('reader.resumed', { time: formatTimeCode(resumeAt.startTime) }) : t('reader.resumedLine', { n: (indexOf.get(resumeAt.id) ?? 0) + 1 })}</span>
-                <Btn size="sm" tone="white" className="!h-7 !bg-page border !border-line hover:!bg-paper" onClick={fromTop}>{t('reader.fromTop')}</Btn>
-              </div>
+          {((resumeNote && resumeAt) || hasTrans) && (
+            <div ref={resumeNote && resumeAt ? noteRef : undefined} className={`mb-6 flex items-center justify-between gap-3 text-[13px] text-mute ${resumeNote && resumeAt ? 'sticky top-0 z-[15] -mt-10 pt-4 pb-2 bg-paper' : ''}`}>
+              <span className="flex items-center gap-2 min-w-0">
+                {resumeNote && resumeAt && <>
+                  <span className="truncate">{hasMedia ? t('reader.lastAt', { time: formatTimeCode(resumeAt.startTime) }) : t('reader.lastLine', { n: (indexOf.get(resumeAt.id) ?? 0) + 1 })}</span>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" onClick={fromTop} className="shrink-0 text-ink hover:text-accent">{t('reader.fromTop')}</button>
+                </>}
+              </span>
+              {hasTrans && (
+                <button type="button" aria-pressed={allT} onClick={() => setAllTrans(!allT)} className="shrink-0 text-accent hover:text-accent-ink">
+                  {t(allT ? 'reader.hideTrans' : 'reader.showTrans')}
+                </button>
+              )}
             </div>
           )}
           {shown.map(s => {
@@ -339,18 +380,16 @@ const ReaderPage: React.FC<{
             return (
               <section key={s.id} data-section={i} className="mb-6">
                 {sections.length > 1 && (
-                  <h3 className="px-4 pb-2 text-xs text-mute">
+                  <div className="mb-5 flex items-center gap-3 text-xs text-mute" data-section-head>
+                    <span className="h-px flex-1 bg-line" aria-hidden="true" />
                     {t('reader.sectionHead', { n: i + 1, from: formatTimeCode(s.startTime), to: formatTimeCode(Math.min(s.endTime, s.subtitles[s.subtitles.length - 1]?.endTime ?? s.endTime)) })}
-                  </h3>
+                    <span className="h-px flex-1 bg-line" aria-hidden="true" />
+                  </div>
                 )}
-                {s.subtitles.map(line => (
-                  <ReaderLine key={line.id} line={line} ja={ja} jaVersion={jaVersion} kana={kana} looked={looked}
-                    playing={playingId === line.id} saved={savedIds.has(line.id)} hasTrans={hasTrans} canTranslate={hasAi} transOpen={allT !== openT.has(line.id)}
-                    transText={trans?.[indexOf.get(line.id)!] ?? null} transPending={transBusy}
-                    onWord={onWordClick} onPhrase={onPhrase} onListen={listenLine} onView={hasMedia ? onView : undefined} onTrans={toggleTrans} onSave={onSave} marks={phrases.marks.get(line.id)}
-                    simplifyOpen={simpOpen.has(line.id)} simplifiedText={simplifiedOf(line)}
-                    simplifyPending={simpBusy.has(line.id)} simplifyFailed={simpFail.has(line.id)}
-                    onSimplify={tutorReady ? onSimplifyLine : undefined} onAskTutor={tutorReady ? onAskTutorLine : undefined} onEditLine={onEditLine} />
+                {(paragraphs.get(s.id) ?? []).map(para => (
+                  <ReaderParagraph key={para[0].id} lines={para} ja={ja}
+                    textCls={`${READER_FONT[font]} ${ja && kana ? 'leading-[2.1]' : 'leading-[1.6]'}`}
+                    renderLine={renderLine} transOf={transOf} simpOf={simpOf} onSimplify={tutorReady ? onSimplifyLine : undefined} />
                 ))}
                 {by === 'section' && (
                   <div className="mt-8 p-6 card !shadow-none flex flex-col items-center gap-1.5 text-center">
@@ -423,29 +462,16 @@ const ReaderPage: React.FC<{
       )}
       {toast.view}
       {phrasePopover && activePopoverInfo && (
-        <PhrasePopover
-          place={phrasePopover.place}
-          anchor={phrasePopover.anchor}
-          nth={activePopoverInfo.nth}
-          total={activePopoverInfo.total}
-          kept={phrases.isKept(phrasePopover.place)}
-          canKeep={phrases.kept instanceof Set}
-          busy={phrases.isBusy(phrasePopover.place)}
-          cardsUnreadable={phrases.kept === 'error'}
-          failed={phrases.feedbackOf(phrasePopover.place) === 'fail'}
-          alreadyHint={phrases.feedbackOf(phrasePopover.place) === 'already'}
-          onKeep={() => phrases.keepPlace(phrasePopover.place)}
-          onNext={activePopoverInfo.total > 1
-            ? () => onNextPhrasePlace(activePopoverInfo.group.places[(activePopoverInfo.nth + 1) % activePopoverInfo.total])
-            : undefined}
-          onSplitWord={onSplitWord}
-          onClose={closePhrasePopover}
-        />
+        <ReaderPhraseCard phrases={phrases} popover={phrasePopover} info={activePopoverInfo} onNextPlace={onNextPhrasePlace}
+          onSplitWord={onSplitWord} onClose={closePhrasePopover}
+          footer={lineActions(phrasePopover.place.sub, closePhrasePopover, () => onAskTutorLine(phrasePopover.place.sub))}
+          onTry={turn.on ? p => { closePhrasePopover(); turn.noteText(p.sub); turn.tryPlace(p); } : undefined} exprBtn={turn.keepPhrase} />
       )}
+      {turn.view}
       {drill && <ReviewSession cards={drill} onClose={() => setDrill(null)} />}
       {def.word !== null && (
         <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={activeLookLine ? keepWord : undefined}
-          onAskTutor={tutorReady && activeLookLine ? onAskTutorFromDef : undefined}
+          footer={activeLookLine ? lineActions(activeLookLine, closeDef, onAskTutorFromDef) : undefined}
           at={activeLookLine ? { videoId: record.id, start: activeLookLine.startTime } : null}
           say={hasMedia && activeLookLine ? { videoId: record.id, text: activeLookLine.text, start: activeLookLine.startTime, end: activeLookLine.endTime } : null} />
       )}

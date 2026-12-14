@@ -120,6 +120,9 @@ await build({
             Image = Icon, ImageOff = Icon, CheckCircle2 = Icon, Pencil = Icon, RefreshCw = Icon, Settings = Icon, VolumeX = Icon;
         `,
       }));
+      // 「我的表达」 is its own lazy block (off by default); not what this test is about.
+      b.onResolve({ filter: /^\.\/MyExprSlot$/ }, () => ({ path: 'expr-slot', namespace: 'expr-slot' }));
+      b.onLoad({ filter: /.*/, namespace: 'expr-slot' }, () => ({ contents: 'export const MyExprSlot = () => null;' }));
       b.onResolve({ filter: /^\.\.\/utils\/speakOutput$/ }, a =>
         (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-speak-output', namespace: 'mock-so' }

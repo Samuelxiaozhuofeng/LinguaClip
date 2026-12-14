@@ -21,6 +21,13 @@ const when = (ms: number, lang: string) => {
 };
 
 // Settings' bottom row (docs/backup.md): last automatic backup, "Back up…", "Restore…".
+// 「我的表达」counts under the restore confirm: only when either side has some (or can't be read).
+const exprLine = (c: Candidate) => {
+  const { now, backup } = c.expr;
+  if (now === 0 && backup === 0) return '';
+  return now === null || backup === null ? tr('expr.restoreUnread') : tr('expr.restoreLine', { now, backup });
+};
+
 const BackupRow: React.FC = () => {
   const t = useT();
   const lang = useLang();
@@ -100,7 +107,7 @@ const BackupRow: React.FC = () => {
     }
     const ok = await dialog.confirm(t('restore.confirmTitle'), t('restore.confirmBody', {
       date: when(c.manifest.createdAt, lang), videos: c.manifest.videos, cards: c.manifest.cards, nowVideos: c.now.videos, nowCards: c.now.cards,
-    }), { ok: t('restore.confirmOk'), danger: true });
+    }) + (exprLine(c) ? `\n\n${exprLine(c)}` : ''), { ok: t('restore.confirmOk'), danger: true });
     if (!ok) { await cancelBackup(); return; }
     await proceedRestore(c);
   });
@@ -174,6 +181,7 @@ const BackupRow: React.FC = () => {
                   nowCards: picConfirm.c.now.cards,
                 })}
               </p>
+              {exprLine(picConfirm.c) && <p>{exprLine(picConfirm.c)}</p>}
               <div className="rounded-xl bg-shade px-3.5 py-2.5 text-xs text-mute flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {picConfirm.turnedOff

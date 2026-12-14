@@ -12,6 +12,7 @@ import { wordVoiceB64 } from '../utils/wordVoice';
 import { loadWords } from '../utils/wordTimes';
 import { desktopPictureAnkiBase64 } from '../utils/picture/ankiImage';
 import { isPictureId, langFromPictureId } from '../utils/picture/ids';
+import { exposureBreak } from '../utils/exposure';
 
 export type AnkiStatus = 'idle' | 'recording' | 'adding' | 'success' | 'error';
 
@@ -197,7 +198,8 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
             const reader = new FileReader();
             reader.readAsDataURL(blob);
             reader.onloadend = () => {
-                // Restore state
+                // Restore state (the jump back is never counted as watched: docs/sentence-mining.md「曝光」)
+                exposureBreak(video);
                 video.currentTime = originalTime;
                 if (!wasPlaying) video.pause();
 
@@ -214,6 +216,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
 
         // Start recording sequence with padded times
         try {
+            exposureBreak(video);
             video.currentTime = paddedStart;
             recorder.start();
         } catch (e) {
@@ -308,6 +311,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
 
     const isPic = !!videoId && isPictureId(videoId);
     const needsAudio = !isPic && Object.values(template.fieldMapping).includes('audio');
+    exposureBreak(videoRef.current); // what played up to now counts; the clip borrowing the player never does
     setStatus(needsAudio ? 'recording' : 'adding');
 
     let media: Awaited<ReturnType<typeof captureMedia>>;
@@ -340,7 +344,7 @@ export function useAnkiIntegration(params: UseAnkiIntegrationParams): UseAnkiInt
         dialog.alert(t('anki.refusedTitle'), e.message);
         scheduleIdle(3000);
     }
-  }, [ankiConfig, captureMedia, scheduleIdle, setStatus, videoFileName, videoId]);
+  }, [ankiConfig, captureMedia, scheduleIdle, setStatus, videoFileName, videoId, videoRef]);
 
   // Add word with definition to Anki
   const handleWordToAnki = useCallback(async (word: string, definition: string, subtitle: Subtitle, example?: string) => {

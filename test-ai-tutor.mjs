@@ -202,6 +202,7 @@ await build({
         contents: `
           export const readCacheText = async () => null;
           export const writeCacheText = async () => {};
+          export const removeCacheText = async () => {};
           export const streamAiChat = (...a) => globalThis.__B13_HOOKS__.streamAiChat(...a);
           export const abortAiChat = (...a) => globalThis.__B13_HOOKS__.abortAiChat(...a);
           export const jaDictStatus = async () => ({ installed: false, size: 0 });

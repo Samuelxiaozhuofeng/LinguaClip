@@ -314,6 +314,9 @@ await build({
       b.onLoad({ filter: /.*/, namespace: 'pro-stub' }, () => ({
         contents: 'export const HomeStarter = () => null; export const Listen = null; export const cancelTrans = async () => {};',
       }));
+      // 「我的表达」 is its own lazy block (off by default); these fixes test the line drill only.
+      b.onResolve({ filter: /^\.\/MyExprSlot$/ }, () => ({ path: 'expr-slot', namespace: 'expr-slot' }));
+      b.onLoad({ filter: /.*/, namespace: 'expr-slot' }, () => ({ contents: 'export const MyExprSlot = () => null;' }));
       b.onResolve({ filter: /^\.\/(SpeakDrillStage|SpeakDrillFlip)$/ }, a =>
         a.importer.endsWith('SpeakDrillCard.tsx') ? { path: a.path, namespace: 'sd-sub' } : null);
       b.onLoad({ filter: /.*/, namespace: 'sd-sub' }, () => ({

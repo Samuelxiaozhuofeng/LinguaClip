@@ -15,13 +15,14 @@ export interface WayBarProps {
   variant: 'cinema' | 'light' | 'compact';
   disabled?: boolean; // e.g. recording Anki clip
   blocked?: boolean;  // true while a modal/summary/drill owns keyboard input (disables ⌘1–⌘4)
+  title?: string;     // compact only: the trigger shows this (the reader's centred episode title) instead of the way's name
   onSelect: (way: StudyWay) => void;
 }
 
 // Shared in-place study-way switcher mounted in the top bar of all four practice views
 // (docs/watch.md「页内切换练法」). Also listens for ⌘1–⌘4 when not disabled/blocked.
 const WayBar: React.FC<WayBarProps> = ({
-  current, record, hasReader, hasListen, variant, disabled = false, blocked = false, onSelect,
+  current, record, hasReader, hasListen, variant, disabled = false, blocked = false, title, onSelect,
 }) => {
   const t = useT();
   const combos = useShortcuts();
@@ -48,6 +49,7 @@ const WayBar: React.FC<WayBarProps> = ({
     if (disabled || blocked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.repeat) return;
+      if (document.querySelector('[data-turn-drill]')) return; // 「轮到你说」is open over the page: no way switching
       const hit = wayForKey(e, record, hasReader);
       if (!hit) return;
       e.preventDefault();
@@ -72,23 +74,25 @@ const WayBar: React.FC<WayBarProps> = ({
 
   if (variant === 'compact') {
     return (
-      <div ref={wrapRef} className="relative shrink-0">
+      <div ref={wrapRef} className={title !== undefined ? 'relative min-w-0' : 'relative shrink-0'}>
         <button
           type="button"
           disabled={disabled}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={t('way.label')}
-          title={titleOf(current)}
+          title={title !== undefined ? title : titleOf(current)}
           onClick={e => { e.currentTarget.blur(); setOpen(o => !o); }}
-          className="press h-10 pl-3.5 pr-3 flex items-center gap-1.5 rounded-full bg-page border border-line text-ink text-[13px] font-medium hover:bg-shade disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+          className={title !== undefined
+            ? 'press h-9 max-w-full px-3 flex items-center gap-1.5 rounded-lg text-ink text-[14px] font-medium hover:bg-shade disabled:opacity-50 disabled:cursor-not-allowed'
+            : 'press h-10 pl-3.5 pr-3 flex items-center gap-1.5 rounded-full bg-page border border-line text-ink text-[13px] font-medium hover:bg-shade disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap'}
         >
-          <span>{labelOf(current)}</span>
-          <ChevronDown size={14} className={`text-mute transition-transform ${open ? 'rotate-180' : ''}`} />
+          <span className={title !== undefined ? 'truncate' : undefined}>{title !== undefined ? title : labelOf(current)}</span>
+          <ChevronDown size={14} className={`shrink-0 text-mute transition-transform ${open ? 'rotate-180' : ''}`} />
         </button>
         {open && (
           <div role="menu" aria-label={t('way.label')}
-            className="absolute left-0 top-[calc(100%+6px)] z-50 min-w-[168px] p-1.5 rounded-xl bg-page border border-line shadow-lift flex flex-col gap-0.5">
+            className={`absolute ${title !== undefined ? 'left-1/2 -translate-x-1/2' : 'left-0'} top-[calc(100%+6px)] z-50 min-w-[168px] p-1.5 rounded-xl bg-page border border-line shadow-lift flex flex-col gap-0.5`}>
             {ways.map(w => {
               const active = w === current;
               const k = keyOf(w);

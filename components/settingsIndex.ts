@@ -60,10 +60,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 通用 ---
   { id: 's-lang', page: 'general', cardKey: 'settings.page.general', titleKey: 'settings.language', anchorId: 's-lang', extra: '中文 English language' },
   { id: 's-theme', page: 'general', cardKey: 'settings.page.general', titleKey: 'theme.title', hintKey: 'theme.hint', anchorId: 's-theme', extra: 'dark light 深色 浅色 主题' },
-  { id: 's-home-layout', page: 'general', cardKey: 'settings.page.general', titleKey: 'settingsGeneral.homeLayout', hintKey: 'settingsGeneral.homeLayoutHint', anchorId: 's-home-layout' },
-  { id: 's-today-bar', page: 'general', cardKey: 'settings.card.homeShow', titleKey: 'settingsGeneral.todayBar', hintKey: 'settingsGeneral.todayBarHint', anchorId: 's-today-bar' },
   { id: 's-week-stats', page: 'general', cardKey: 'settings.card.homeShow', titleKey: 'settingsGeneral.weekStats', hintKey: 'settingsGeneral.weekStatsHint', anchorId: 's-week-stats' },
-  { id: 's-relisten', page: 'general', cardKey: 'settings.card.homeShow', titleKey: 'settingsGeneral.relistenOn', hintKey: 'settingsGeneral.relistenOnHint', anchorId: 's-relisten' },
   { id: 's-vocab-pct', page: 'general', cardKey: 'settings.card.homeShow', titleKey: 'settingsGeneral.vocabPct', hintKey: 'settingsGeneral.vocabPctHint', anchorId: 's-vocab-pct' },
   { id: 's-yt-entry', page: 'general', cardKey: 'settings.card.homeShow', titleKey: 'youtube.settingEntry', hintKey: 'youtube.settingEntryHint', anchorId: 's-yt-entry', extra: 'YouTube' },
 
@@ -83,6 +80,8 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   // --- 开口说 ---
   { id: 's-shadowing', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'settingsGeneral.shadowing', hintKey: 'settingsGeneral.shadowingHint', anchorId: 's-shadowing', extra: 'shadowing 录音' },
   { id: 's-speak-drill', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.settingTitle', hintKey: 'speakDrill.settingHint', anchorId: 's-speak-drill', extra: '口语' },
+  { id: 's-turn-drill', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'turn.settingTitle', hintKey: 'turn.settingHint', anchorId: 's-turn-drill', extra: '接话 问答 回答 暂停 sentence mining reply your turn' },
+  { id: 's-my-expr', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'expr.settingTitle', hintKey: 'expr.settingHint', anchorId: 's-my-expr', extra: '表达 说法 收藏 我也想这样说 排期 expressions phrases keep' },
   { id: 's-user-level', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelSettingTitle', hintKey: 'speakDrill.levelSettingHint', anchorId: 's-user-level', extra: 'CEFR A1 A2 B1 B2 C1 C2 难度 difficulty level' },
   {
     id: 's-speak-band', page: 'speak', cardKey: 'settings.page.speak', titleKey: 'speakDrill.levelBandTitle', hintKey: 'speakDrill.levelBandHint', anchorId: 's-speak-band', extra: '难度 difficulty',
@@ -129,7 +128,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-ai-auto-breakdown', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoBreakdown', foldIds: ['ai-import'], anchorId: 's-ai-auto-breakdown' },
   { id: 's-ai-auto-cloze', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoCloze', foldIds: ['ai-import'], anchorId: 's-ai-auto-cloze' },
   { id: 's-ai-auto-keywords', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoKeywords', foldIds: ['ai-import'], anchorId: 's-ai-auto-keywords' },
-  { id: 's-ai-auto-phrases', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoPhrases', hintKey: 'settingsAI.autoPhrasesHint', foldIds: ['ai-import'], anchorId: 's-ai-auto-phrases' },
+  { id: 's-ai-auto-phrases', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.phraseMode', hintKey: 'settingsAI.phraseModeHint', foldIds: ['ai-import'], anchorId: 's-ai-auto-phrases' },
   { id: 's-ai-breakdown-sounds', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.breakdownSounds', hintKey: 'settingsAI.breakdownSoundsHint', foldIds: ['ai-import'], anchorId: 's-ai-breakdown-sounds' },
   { id: 's-ai-ja-check', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.jaCheck', hintKey: 'settingsAI.jaCheckHint', foldIds: ['ai-import'], anchorId: 's-ai-ja-check' },
   { id: 's-picture-vision', page: 'ai', cardKey: 'picture.settingsTitle', titleKey: 'picture.visionSection', hintKey: 'picture.visionBoxFmtHint', foldIds: ['ai-picture'], anchorId: 's-picture-vision', extra: '看图学词 识图 picture vision' },

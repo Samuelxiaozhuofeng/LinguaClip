@@ -10,6 +10,7 @@ import { isImage } from './mediaKind';
 import { isPictureId } from './picture/ids';
 import { isRestorePending, withExclusiveRestoreLock } from './picture/localLocks';
 import { setClip, type ReviewCard } from './review';
+import { moveExprVideo, purgeExprVideos, reviseExprVideo } from './speakDrill/exprStore';
 import { srtHash } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
 import { mergeCard, type SyncMergeResult } from './syncMerge';
@@ -115,6 +116,9 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   const skippedMissingSubVideos: string[] = [];
   const skippedVideoSet = new Set<string>();
   const liveVideoIds = new Set<string>();
+  const goneVideoIds: string[] = []; // deleted here by a tombstone / gc floor (「我的表达」clears their sources after)
+  const movedVideos: { from: string; to: string; same: boolean }[] = []; // re-keyed: same subtitles → sources move
+  const revisedVideos: { id: string; text: string }[] = []; // subtitles replaced by the remote revision: sources found again
 
   // 3. Videos: single incremental readwrite transaction (never `clear()`).
   {
@@ -138,6 +142,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
           const localP = remapPathIfMoved(local.videoPath);
           const nextPath = localP !== undefined ? localP : (movedMediaByWinner.get(v.id) ?? verifiedPaths[v.id] ?? remapPathIfMoved(v.videoPath));
           const mergedRec = headerToVideoRecord(v, nextSub, nextPath);
+          if (nextSub && nextSub !== local.subtitleText) revisedVideos.push({ id: v.id, text: nextSub });
           if (subMissing) {
             mergedRec.subtitleText = local.subtitleText;
             mergedRec.totalSubtitles = local.totalSubtitles;
@@ -173,12 +178,21 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         if (mergedVideos.has(id) || local.importJob || isImage(local) || isPictureId(id)) { liveVideoIds.add(id); continue; }
         const tomb = vTombs[id], born = local.dateAdded || 0;
         const canRekeyDel = readyRekeyFromSet.has(id) && !skippedVideoSet.has(readyRekeys.find(r => r.from === id)?.to ?? '');
-        if (canRekeyDel || (tomb && tomb.at >= born) || (gcFloorAt > 0 && born > 0 && born <= gcFloorAt)) store.delete(id);
-        else liveVideoIds.add(id);
+        if (canRekeyDel || (tomb && tomb.at >= born) || (gcFloorAt > 0 && born > 0 && born <= gcFloorAt)) {
+          store.delete(id);
+          const to = canRekeyDel ? readyRekeys.find(r => r.from === id)?.to : undefined;
+          const toHash = to ? mergedVideos.get(to)?.srtHash ?? (existing.get(to)?.subtitleText ? srtHash(existing.get(to)!.subtitleText) : '') : '';
+          if (to) movedVideos.push({ from: id, to, same: !!local.subtitleText && srtHash(local.subtitleText) === toHash });
+          else goneVideoIds.push(id);
+        } else liveVideoIds.add(id);
       }
     };
     await settleIdbTx(tx, 'sync videos');
   }
+  // 「我的表达」(this device only, never synced): fire-and-forget, never blocks the merge. Runs after this restore lock is let go.
+  if (goneVideoIds.length) void purgeExprVideos(goneVideoIds).catch(e => console.error('[myExpr] purge after sync failed:', e));
+  for (const m of movedVideos) void moveExprVideo(m.from, m.to, m.same).catch(e => console.error('[myExpr] move after sync failed:', e));
+  for (const r of revisedVideos) void reviseExprVideo(r.id, r.text).catch(e => console.error('[myExpr] revise after sync failed:', e));
 
   // 4. Cards & sync metadata: single incremental readwrite transaction with concurrent re-merge.
   const neededClipMap = new Map<string, PendingClipEntry>(

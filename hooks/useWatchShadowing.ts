@@ -12,8 +12,9 @@ export function useWatchShadowing(args: {
   blocked: boolean;
   clearLoopGap: () => void;
   navRef: { current: { replay: () => void; next: () => void; playOriginal?: () => void } };
+  held?: () => boolean; // 「轮到你说」holds the main player: the countdown / original never move it meanwhile
 }): ShadowingState {
-  const { videoRef, target, lang, playing, blocked, clearLoopGap, navRef } = args;
+  const { videoRef, target, lang, playing, blocked, clearLoopGap, navRef, held } = args;
   return useShadowing({
     line: target,
     lang,
@@ -22,8 +23,8 @@ export function useWatchShadowing(args: {
     shortcutId: 'watch.shadow',
     gapShortcutId: 'watch.shadowGap',
     onPauseMain: () => { clearLoopGap(); videoRef.current?.pause(); },
-    onPlayOriginal: () => (navRef.current.playOriginal ?? navRef.current.replay)(),
-    onAdvance: () => navRef.current.next(),
+    onPlayOriginal: () => { if (!held?.()) (navRef.current.playOriginal ?? navRef.current.replay)(); },
+    onAdvance: () => { if (!held?.()) navRef.current.next(); },
     isAtLineEnd: () => !!target && !!videoRef.current && videoRef.current.currentTime >= target.endTime - 0.15,
   });
 }

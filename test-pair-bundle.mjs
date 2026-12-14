@@ -43,6 +43,15 @@ const desktopAi = {
 };
 const desktopTr = { mode: 'local', localModel: 'standard', gpu: true, gpuName: 'X', groqKey: 'gsk_' + 'g'.repeat(52), bailianKey: '', customUrl: '', customKey: 'orphan', customModel: 'whisper-1', splitLong: true };
 
+// 0. Pairing carries only the three settings; anything else handed in (e.g. 「我的表达」rows, practice config) is dropped.
+{
+  const exprRow = { id: 'speaking_expr', v: 1, items: { e1: { id: 'e1', text: 'Hello' } } };
+  const code = m.encodePairBundle({ sync, ai: desktopAi, tr: desktopTr, reviewMeta: [exprRow], practice: { myExpr: true }, speaking_expr: exprRow });
+  const b = m.decodePairBundle(code);
+  assert.deepEqual(Object.keys(b).sort(), ['ai', 'sync', 'tr'], 'the bundle has only sync / ai / tr');
+  assert.equal(/speaking_expr|myExpr/.test(JSON.stringify(b)), false, 'no expression data travels by pairing');
+}
+
 // 1. Round trip with everything.
 {
   const code = m.encodePairBundle({ sync, ai: desktopAi, tr: desktopTr });

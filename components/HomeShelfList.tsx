@@ -1,4 +1,4 @@
-// 首页白纸细线清单：分组列表样式的下方清单，与「一键续学」的「全部素材」共用；每行封面 + 标题 + 进度/导入状态 + 「…」。
+// 学习页白纸细线清单：首页导入中小清单与「全部素材」共用；每行封面 + 标题 + 进度/导入状态 + 「…」。
 import React from 'react';
 import { List } from 'lucide-react';
 import { CoverHoverPlay, CoverRing, EntryShell, ProgressTrack, type HomeLayoutProps, shelfOpenName } from './HomeLayoutParts';

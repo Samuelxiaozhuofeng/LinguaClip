@@ -4,8 +4,9 @@
 // 单测上限 120s：实测最慢单个文件远低于此（整轮约 77s）；超时即杀进程组、报「没过」并非零退出。
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const G = new URL('./guard.mjs', import.meta.url).pathname;
+const G = fileURLToPath(new URL('./guard.mjs', import.meta.url));
 const run = (sec, args, quiet) => spawnSync(process.execPath, [G, '--timeout', String(sec), '--', ...args],
   { stdio: quiet ? ['ignore', 'ignore', 'inherit'] : 'inherit' }).status;
 

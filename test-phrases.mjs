@@ -166,6 +166,7 @@ const ask = items => JSON.stringify({ items });
               globalThis.__phWrites.push({ id, kind, text });
               globalThis.__phCache.set(id + '.' + kind, text);
             };
+            export const removeCacheText = async (id, kind) => { globalThis.__phCache.delete(id + '.' + kind); };
             export const fetch = (...a) => globalThis.__phFetch(...a);
             export const jaDictStatus = async () => ({ installed: false, dir: '', bytes: 0 });
             export const installJaDict = async () => {};

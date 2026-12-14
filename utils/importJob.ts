@@ -15,6 +15,7 @@ import { getAIConfig } from './aiConfig';
 import { canCloze } from './aiDrills';
 import { prepareBreakdowns } from './breakdownPrep';
 import { keywordsOn, prepareKeywords } from './keywordPrep';
+import { phraseImportOn, preparePhrases } from './phrasePrep';
 import { linesOf, prepareCloze } from './clozePrep';
 import { jaCheckOn, prepareSegments } from './jaSegments';
 import { hasKana } from './japanese';
@@ -378,6 +379,10 @@ function startAutoPrep(finished: VideoRecord): void {
   const ai = getAIConfig();
   if (ai.autoBreakdown && canCloze()) prepareBreakdowns(id, subtitleText, getLang()).catch(err => console.error(err));
   if (keywordsOn() && canCloze()) prepareKeywords(id, subtitleText).catch(err => console.error(err));
+  // Phrases only where this machine agreed to "after import" (docs/phrases.md); under the daily cap.
+  if (phraseImportOn() && canCloze() && !finished.generated && finished.mediaKind !== 'image' && subtitleText.trim()) {
+    preparePhrases(id, subtitleText, { background: true }).catch(err => console.error(err));
+  }
   if (ai.autoCloze && canCloze()) prepareCloze(id, linesOf(subtitleText)).catch(err => console.error(err));
   // Japanese: the AI check of phrase splits (auto blanks above wait for it anyway).
   else if (jaCheckOn() && hasKana(subtitleText)) {

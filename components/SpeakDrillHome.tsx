@@ -18,6 +18,7 @@ import { langName, type DeckLang } from '../utils/deckLang';
 import { getLang, useT, type DictKey } from '../utils/i18n';
 import { IS_WINDOWS } from '../utils/platform';
 import { SpeakDrillWordsPick } from './SpeakDrillWordsPick';
+import { MyExprSlot } from './MyExprSlot'; // 「我的表达」: its own block, also on an empty library
 import VideoCover from './VideoCover';
 import { Btn, Card, Seg, inputCls } from './ui';
 
@@ -227,6 +228,7 @@ export const SpeakDrillHome: React.FC<{
             </div>
           )}
         </Card>
+        <MyExprSlot />
       </DrillShell>
     );
   }
@@ -384,6 +386,7 @@ export const SpeakDrillHome: React.FC<{
           {t('speakDrill.homeFooter', { asr: formatAsrStatus(asr, t) })}
         </p>
       </Card>
+      <MyExprSlot />
     </DrillShell>
   );
 };

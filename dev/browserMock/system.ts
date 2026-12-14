@@ -104,6 +104,9 @@ export async function handleSystem(cmd: string, args: Args): Promise<unknown> {
     case 'write_cache':
       cache.set(`${DEV_HOME}/Movies/LinguaClip/${args.id}.${args.kind}.json`, args.text);
       return null;
+    case 'remove_cache':
+      cache.delete(`${DEV_HOME}/Movies/LinguaClip/${args.id}.${args.kind}.json`);
+      return null;
     case 'plugin:opener|open_url':
       window.open(args.url, '_blank');
       return null;

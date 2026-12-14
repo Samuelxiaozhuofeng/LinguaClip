@@ -9,7 +9,7 @@ import { callAndroid, isAndroidNative } from './androidBridge';
 import type {
   CacheKind, DictCheck, DictProgress, JaDictStatus, LocalDict,
 } from '../../utils/desktop';
-import { deleteCache, getAudio, readCache, writeCache } from '../store';
+import { deleteCache, deleteCacheKind, getAudio, readCache, writeCache } from '../store';
 import { BackupProblem, blobId } from '../backup';
 import { MAX_JSON_BACKUP_BYTES } from './backupAndroid';
 import { cancelAndroidImport } from './importAndroid';
@@ -102,8 +102,13 @@ export async function writeCacheText(id: string, kind: CacheKind, text: string):
   await writeCache(id, kind, text).catch(() => {});
 }
 
+export async function removeCacheText(id: string, kind: CacheKind): Promise<void> {
+  try { await remove(await cacheFilePath(id, kind)); } catch { /* absent */ }
+  await deleteCacheKind(id, kind);
+}
+
 export async function deleteCacheTexts(id: string): Promise<void> {
-  const kinds: CacheKind[] = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'];
+  const kinds: CacheKind[] = ['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'phrasework', 'topics'];
   await Promise.all(kinds.map(async k => {
     try { await remove(await cacheFilePath(id, k)); } catch { /* absent */ }
   }));

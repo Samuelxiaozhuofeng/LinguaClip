@@ -19,7 +19,7 @@ interface HomeEmptyProps {
 }
 
 // The Learn page's empty states: whole library empty, filtered to videos / articles with none yet,
-// or filtered to podcasts with none yet (shows PodcastPicker inline below TodayBar & filter).
+// or filtered to podcasts with none yet (shows PodcastPicker inline; the filtered ones appear inside 「全部素材」).
 const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, onAddEpub, onAddPodcast, onAddPicture, podcastPicker, onOpenStarter }) => {
   const t = useT();
   const ytOn = useYouTubeEntry();

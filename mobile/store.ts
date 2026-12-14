@@ -47,6 +47,8 @@ export const readCache = async (id: string, kind: CacheKind) =>
   (await run<string | undefined>('cache', 'readonly', s => s.get(cacheKey(id, kind)))) ?? null;
 export const writeCache = (id: string, kind: CacheKind, text: string) =>
   run<void>('cache', 'readwrite', s => { s.put(text, cacheKey(id, kind)); });
+export const deleteCacheKind = (id: string, kind: CacheKind) =>
+  run<void>('cache', 'readwrite', s => { s.delete(cacheKey(id, kind)); });
 // Every cache of this one record ('|' sorts below every character a kind uses).
 export const deleteCache = (id: string) =>
   run<void>('cache', 'readwrite', s => { s.delete(IDBKeyRange.bound(`${id}|`, `${id}|￿`)); });

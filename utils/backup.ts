@@ -9,6 +9,7 @@ import { REMAP_PENDING_KEY } from './reviewRemap';
 import { DAYS_DEV_KEY, getSyncConfig, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY, type WebDavConfig } from './syncConfig';
 import { isPictureId } from './picture/ids';
 import { checkMobilePictureBackup, type MobilePictureBackup } from './picture/mobileBackup';
+import { EXPR_ROWS, exprRowProblem } from './speakDrill/exprModel';
 
 export const FORMAT = 1;
 export const STAGED = 'restore-staged.zip';
@@ -26,6 +27,7 @@ const LOCAL_ONLY = [
   'linguaclip_ai_usage', REMAP_PENDING_KEY, 'linguaclip_picture_sync',
   'linguaclip_picture_superseded', // phone cache of superseded desktops (utils/picture/supersededPeers.ts)
   'linguaclip_ai_models', // fetched model list: a cache tied to this machine's AI address ("拉取模型" refills it)
+  'linguaclip_phrase_import', // this machine agreed to paid phrase jobs after import (utils/phrasePrep.ts): never carried elsewhere
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
@@ -242,6 +244,11 @@ export const checkBackup = (
   if (videos.length !== manifest.videos || cards.length !== manifest.cards) return bad('counts');
   const listBad = listProblem(videos, 'videos', VIDEO) ?? listProblem(cards, 'cards', CARD) ?? listProblem(reviewMeta, 'reviewMeta', { id: str });
   if (listBad) return bad(listBad);
+  // 「我的表达」rows: a broken one fails the backup; one from a newer version passes as it is (the store never reads it as empty nor writes it).
+  for (const rid of EXPR_ROWS) {
+    const p = exprRowProblem(reviewMeta.find(r => isObj(r) && r.id === rid), rid);
+    if (p && p !== 'newer') return bad(`reviewMeta.${p}`);
+  }
   if (!isObj(ls) || !Object.values(ls).every(str)) return bad('localStorage');
   if (mobilePictures !== undefined) {
     const picBad = checkMobilePictureBackup(mobilePictures);

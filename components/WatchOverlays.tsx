@@ -140,8 +140,9 @@ export const WatchControls: React.FC<{
   maskItems: MenuItem[];
   keyOf: (id: string) => string;
   legend: [string, string][];
+  extra?: React.ReactNode; // a light entry beside the time (「轮到你说 · N」 after a pause by hand)
 }> = ({
-  showBottom, time, duration, playing, recording, isSaved, hasTarget, loopOn, loopTimes, full,
+  showBottom, time, duration, playing, recording, isSaved, hasTarget, loopOn, loopTimes, full, extra,
   onSeek, onSave, onReplay, onTogglePlay, onToggleLoop, onToggleFull,
   prefs, setPrefs, toggleAutoPause, toggleBilingual, speed, setSpeed,
   ankiReady, ankiIdle, toAnki, onAskTutor, maskItems, keyOf, legend,
@@ -169,6 +170,7 @@ export const WatchControls: React.FC<{
           <Btn square size="sm" flat onClick={onSave} disabled={recording || !hasTarget} title={withKey(isSaved ? t('transport.unsaveLine') : t('transport.saveLine'), keyOf('save'))} className={isSaved ? '!text-accent' : ''}>
             <Bookmark size={17} fill={isSaved ? 'currentColor' : 'none'} />
           </Btn>
+          {extra}
         </div>
         <div className="flex items-center gap-1.5 shrink-0 text-ink">
           <Btn square flat onClick={onReplay} disabled={recording || !hasTarget} title={withKey(t('transport.replayLine'), keyOf('replay'))} className="!text-ink"><RotateCcw size={18} /></Btn>
@@ -234,11 +236,13 @@ export const WatchOverlays: React.FC<{
   editIndex: number | null;
   onSavedEdit: (res: Extract<ApplyLineEditResult, { ok: true }>) => void;
   onCloseEdit: () => void;
+  summaryTop?: React.ReactNode; // 「轮到你说」's line at the top of the summary
+  defFooter?: React.ReactNode; // under a dragged phrase's definition:「试着说一句」
 }> = ({
   record, dictLang, lines, curAt, prefs, listPct, onJump, onResizeList, onCloseList, onEditLine,
   summary, mySaved, looked, onExit, onRestart, onCloseSummary, onSummaryJump, onSummaryWord, onStartDrill,
   def, lookLine, recording, ankiReady, onCloseLookup, onWordToAnki, onExplain, onKeepWord, onAskTutorFromDef,
-  drill, onCloseDrill, tutorTarget, onCloseTutor, editIndex, onSavedEdit, onCloseEdit,
+  drill, onCloseDrill, tutorTarget, onCloseTutor, editIndex, onSavedEdit, onCloseEdit, summaryTop, defFooter,
 }) => {
   const t = useT();
   return (
@@ -263,6 +267,7 @@ export const WatchOverlays: React.FC<{
           savedEmpty={t('watch.savedEmpty')}
           savedHead={t('watch.savedNow', { n: mySaved.length })}
           tick={5}
+          top={summaryTop}
           saved={mySaved}
           looked={looked}
           actions={
@@ -287,6 +292,7 @@ export const WatchOverlays: React.FC<{
           onExplain={onExplain}
           onKeepWord={onKeepWord}
           onAskTutor={onAskTutorFromDef}
+          footer={defFooter}
           say={lookLine ? { videoId: record.id, text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime, busy: recording } : null}
         />
       )}

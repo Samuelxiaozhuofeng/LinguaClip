@@ -1,11 +1,11 @@
-// 首页三种新样式（分组列表 / 双栏画廊 / 左右工作台）共用的条目适配与进度、按钮原语。
+// 「一键续学」首页与「全部素材」共用的条目适配（视频 / 播客 / 文章 / 图片 / 电子书 → 统一的标题、进度、封面、按钮）与进度、按钮原语。
 import React from 'react';
 import { Play } from 'lucide-react';
 import type { VideoRecord } from '../types';
 import type { BookGroup } from '../utils/bookChapters';
 import { isAudioRecord } from '../utils/desktop';
-import { useT, type DictKey } from '../utils/i18n';
-import { continueModeLabel, type ShelfPos } from '../utils/lastWayCard';
+import { useT } from '../utils/i18n';
+import { continueModeLabel } from '../utils/lastWayCard';
 import { isImage, mediaKindOf } from '../utils/mediaKind';
 import { podcastRate } from '@pro';
 import type { UnifiedShelfEntry } from './HomeShelfHelpers';
@@ -14,14 +14,8 @@ import { hasPictureJobFooter, isPictureGenActive, isPictureGenPending } from './
 import VideoCover from './VideoCover';
 
 export interface HomeLayoutProps {
-  filterSeg: React.ReactNode;
-  leadEntry: UnifiedShelfEntry | undefined;
-  shelfEntries: UnifiedShelfEntry[];
-  shelfHeading: DictKey;
-  onlyOneKey: DictKey;
   remembered: number;
   onOpenArchive: () => void;
-  shelfPosition: ReadonlyMap<string, ShelfPos>;
   deletingId: string | null;
   where: (v: VideoRecord) => { text: string; pct: number };
   finished: (v: VideoRecord) => boolean;
@@ -52,7 +46,6 @@ export interface ResolvedEntry {
   tocAction?: { label: string; onClick: () => void };
   more: React.ReactNode;
   errorFooter?: React.ReactNode;
-  leadPos?: ShelfPos;
 }
 
 export const clampPct = (pct: number) => Math.min(100, Math.max(0, Math.round(pct)));
@@ -68,27 +61,6 @@ export const ProgressTrack: React.FC<{
   return (
     <span className={`block rounded-full overflow-hidden ${track} ${className}`}>
       <span className={`block h-full rounded-full ${fill}`} style={tone === 'error' ? undefined : { width: `${safe}%` }} />
-    </span>
-  );
-};
-
-export const LeadTicks: React.FC<{
-  pos?: ShelfPos;
-  pct: number;
-  stretch?: boolean; // V3 vertical card fills full width; V1/V2 horizontal uses compact ticks
-}> = ({ pos, pct, stretch = false }) => {
-  const maxLines = stretch ? 20 : 12;
-  if (!pos || pos.customSec !== undefined || pos.listen || pos.lines <= 0 || pos.lines > maxLines) {
-    return <ProgressTrack pct={pct} className={stretch ? 'w-full h-[3.5px]' : 'w-[108px] h-[3.5px] shrink-0'} />;
-  }
-  return (
-    <span className={stretch ? 'flex w-full gap-1' : 'inline-flex items-center gap-[3px] shrink-0'} aria-hidden="true">
-      {Array.from({ length: pos.lines }, (_, i) => (
-        <span
-          key={i}
-          className={`${stretch ? 'flex-1' : 'w-[22px]'} h-[3.5px] rounded-full ${i < pos.line ? 'bg-ink' : i === pos.line ? 'bg-accent' : 'bg-line'}`}
-        />
-      ))}
     </span>
   );
 };
@@ -213,7 +185,6 @@ export const EntryShell: React.FC<{
         onOpen: () => props.onResume(v),
         more: props.more(v, 'sm'),
         errorFooter: importError || picErr ? props.jobStatus(v) : undefined,
-        leadPos: lead && !job && !pic ? props.shelfPosition.get(v.id) : undefined,
       })}
     </>
   );

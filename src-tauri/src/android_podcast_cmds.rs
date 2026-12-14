@@ -17,7 +17,7 @@ const MEDIA_ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const TMP_ORPHAN_AGE: Duration = Duration::from_secs(60 * 60);
 const EMIT_INTERVAL: Duration = Duration::from_secs(1);
 
-const CACHE_KINDS: [&str; 10] = [
+const CACHE_KINDS: [&str; 11] = [
   "srt",
   "words",
   "cloze",
@@ -27,6 +27,7 @@ const CACHE_KINDS: [&str; 10] = [
   "trans",
   "keywords",
   "phrases",
+  "phrasework",
   "topics",
 ];
 

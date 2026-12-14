@@ -45,6 +45,8 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+// Outside React: hear the interface language change (utils/phrasePrep.ts stops jobs asked in the old one).
+export const subscribeLang = (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 // Looks up `key` in the current language and substitutes `{name}`-style
 // placeholders from `vars`. Placeholders with no matching var (e.g. the

@@ -5,9 +5,9 @@ import { useLang, setLang, useT, type Lang } from '../utils/i18n';
 import { useThemePref, type ThemePref } from '../utils/theme';
 import { refreshShortcuts } from '../utils/shortcuts';
 import {
-  getHomeLayout, getRelistenOn, getShadowing, getSpeakDrill, getSpeakOutput, getStoryStudio,
-  getSpeakDrillBand, getTodayBar, getUserLevel, getVocabPct, getWeekStats, setHomeLayout, setPracticeFlag,
-  setSpeakDrill, setSpeakDrillBand, setUserLevel, type HomeLayout, type SpeakDrillBand,
+  getShadowing, getSpeakDrill, getSpeakOutput, getStoryStudio,
+  getSpeakDrillBand, getUserLevel, getVocabPct, getWeekStats, setPracticeFlag,
+  setSpeakDrill, setSpeakDrillBand, setUserLevel, type SpeakDrillBand, getTurnDrill, setTurnDrill, getMyExpr, setMyExpr,
 } from '../utils/storage';
 import { setYouTubeEntry, useYouTubeEntry } from '../utils/youtube';
 import { whisperDaemonStop } from '../utils/desktop';
@@ -30,10 +30,7 @@ export const SettingsGeneralPage: React.FC<{ onSaved: () => void; highlightId: s
   const t = useT();
   const lang = useLang();
   const [themePref, setThemePref] = useThemePref();
-  const [layout, setLayout] = useState(getHomeLayout);
-  const [today, setToday] = useState(getTodayBar);
   const [week, setWeek] = useState(getWeekStats);
-  const [relistenOn, setRelistenOn] = useState(getRelistenOn);
   const [vocabPct, setVocabPct] = useState(getVocabPct);
   const ytEntry = useYouTubeEntry();
 
@@ -59,35 +56,11 @@ export const SettingsGeneralPage: React.FC<{ onSaved: () => void; highlightId: s
               ]}
             />
           </SettingControlRow>
-
-          <SettingControlRow id="s-home-layout" label={t('settingsGeneral.homeLayout')} hint={t('settingsGeneral.homeLayoutHint')} highlighted={highlightId === 's-home-layout'}>
-            <Seg<HomeLayout>
-              size="sm"
-              className="flex-wrap"
-              value={layout}
-              onChange={v => { setLayout(v); setHomeLayout(v); onSaved(); }}
-              options={[
-                { value: 'focus', label: t('settingsGeneral.homeLayoutFocus') },
-                { value: 'grouped', label: t('settingsGeneral.homeLayoutGrouped') },
-                { value: 'gallery', label: t('settingsGeneral.homeLayoutGallery') },
-                { value: 'workbench', label: t('settingsGeneral.homeLayoutWorkbench') },
-                { value: 'cover', label: t('settingsGeneral.homeLayoutCover') },
-              ]}
-            />
-          </SettingControlRow>
         </div>
       </SettingsCard>
 
       <SettingsCard title={t('settings.card.homeShow')}>
         <div className="divide-y divide-line">
-          <SettingSwitchRow
-            id="s-today-bar"
-            label={t('settingsGeneral.todayBar')}
-            hint={t('settingsGeneral.todayBarHint')}
-            checked={today}
-            highlighted={highlightId === 's-today-bar'}
-            onChange={v => { setToday(v); setPracticeFlag('todayBar', v); onSaved(); }}
-          />
           <SettingSwitchRow
             id="s-week-stats"
             label={t('settingsGeneral.weekStats')}
@@ -95,14 +68,6 @@ export const SettingsGeneralPage: React.FC<{ onSaved: () => void; highlightId: s
             checked={week}
             highlighted={highlightId === 's-week-stats'}
             onChange={v => { setWeek(v); setPracticeFlag('weekStats', v); onSaved(); }}
-          />
-          <SettingSwitchRow
-            id="s-relisten"
-            label={t('settingsGeneral.relistenOn')}
-            hint={t('settingsGeneral.relistenOnHint')}
-            checked={relistenOn}
-            highlighted={highlightId === 's-relisten'}
-            onChange={v => { setRelistenOn(v); setPracticeFlag('relistenOn', v); onSaved(); }}
           />
           <SettingSwitchRow
             id="s-vocab-pct"
@@ -130,6 +95,8 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
   const t = useT();
   const [shadowing, setShadowing] = useState(getShadowing);
   const [speakDrill, setSpeakDrillState] = useState(getSpeakDrill);
+  const [turnDrill, setTurnDrillState] = useState(getTurnDrill); // 「轮到你说」: under「开口练」
+  const [myExpr, setMyExprState] = useState(getMyExpr); // 「我的表达」: under「轮到你说」, this computer only
   const [speakOutput, setSpeakOutput] = useState(getSpeakOutput);
   const [storyStudio, setStoryStudio] = useState(getStoryStudio);
   const [userLevel, setUserLevelState] = useState<Level | null>(getUserLevel);
@@ -156,6 +123,24 @@ export const SettingsSpeakPage: React.FC<{ onSaved: () => void; highlightId: str
             checked={speakDrill}
             highlighted={highlightId === 's-speak-drill'}
             onChange={v => { setSpeakDrillState(v); setSpeakDrill(v); stopWhisperDaemonIfUnused(shadowing, v); onSaved(); }}
+          />
+          <SettingSwitchRow
+            id="s-turn-drill"
+            label={t('turn.settingTitle')}
+            hint={t(speakDrill ? 'turn.settingHint' : 'turn.settingNeedsDrill')}
+            checked={speakDrill && turnDrill}
+            disabled={!speakDrill}
+            highlighted={highlightId === 's-turn-drill'}
+            onChange={v => { setTurnDrillState(v); setTurnDrill(v); onSaved(); }}
+          />
+          <SettingSwitchRow
+            id="s-my-expr"
+            label={t('expr.settingTitle')}
+            hint={t(speakDrill && turnDrill ? 'expr.settingHint' : 'expr.settingNeeds')}
+            checked={speakDrill && turnDrill && myExpr}
+            disabled={!speakDrill || !turnDrill}
+            highlighted={highlightId === 's-my-expr'}
+            onChange={v => { setMyExprState(v); setMyExpr(v); onSaved(); }}
           />
           <SettingControlRow
             id="s-user-level"

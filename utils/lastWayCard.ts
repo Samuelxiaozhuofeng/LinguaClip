@@ -21,7 +21,7 @@ export const lastWayName = (v: VideoRecord, way: LastWay | null, hasListen = tru
     : v.learningMode === LearningMode.BLUR ? 'home.blur' : 'home.dictate';
 };
 
-// Mode key used on Home cards / TodayBar / ReviewPage resume: picture records always resolve to picture mode.
+// Mode key used on Home cards / ReviewPage resume: picture records always resolve to picture mode.
 export const cardModeKey = (v: VideoRecord, way: LastWay | null, hasListen = true): DictKey =>
   isImage(v) ? 'picture.cardMode' : v.podcast && hasListen ? 'custom.listen' : lastWayName(v, way, hasListen);
 

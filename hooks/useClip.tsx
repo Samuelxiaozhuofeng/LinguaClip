@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ReviewCard } from '../utils/review';
 import { getAudioPaddingConfig } from '../utils/storage';
 import { videoSrcFromPath } from '../utils/desktop';
+import { exposureBreak } from '../utils/exposure';
 import type { Source } from '../utils/clips';
 import { isCustomTtsActive } from '../utils/tts/route';
 
@@ -37,6 +38,9 @@ export const useClip = () => {
     pending.current = null;
     ref.current?.pause();
   };
+  // Pause and drop a start still waiting for the video to load (it must not play later behind an overlay).
+  // true = one was waiting: the clip never started.
+  const hold = () => { const waiting = !!pending.current; pending.current = null; ref.current?.pause(); return waiting; };
   const watch = () => {
     raf.current = requestAnimationFrame(() => {
       const v = ref.current, s = stopAt.current;
@@ -54,6 +58,7 @@ export const useClip = () => {
       if (!v) return;
       const token = { end: to, then };
       stopAt.current = token;
+      exposureBreak(v); // a tracked player (the reader's): the jump is never counted as heard
       v.currentTime = from;
       // Blocked playback still moves on, so an auto-advance never hangs.
       v.play().then(watch, () => { if (stopAt.current === token) { stop(); then?.(); } });
@@ -96,5 +101,5 @@ export const useClip = () => {
   const video = (className: string) => (
     <video ref={ref} crossOrigin="anonymous" src={src ? videoSrcFromPath(src) : undefined} onLoadedMetadata={onLoadedMetadata} className={className} />
   );
-  return { play, playVoice, speakText, stop, video, ref };
+  return { play, playVoice, speakText, stop, hold, video, ref };
 };

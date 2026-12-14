@@ -13,7 +13,7 @@ import { join } from 'node:path';
 const out = join(tmpdir(), `backup-${process.pid}.mjs`);
 // review.ts too, so the cards checked here are the shape the app really writes (newCard).
 await build({
-  stdin: { contents: "export * from './utils/backup'; export { newCard, schedule } from './utils/review'; export { mergeSettings } from './utils/syncRekey';", resolveDir: '.', loader: 'ts' },
+  stdin: { contents: "export * from './utils/backup'; export { newCard, schedule } from './utils/review'; export { mergeSettings } from './utils/syncRekey'; export { exprCount, EXPR_ROWS } from './utils/speakDrill/exprModel';", resolveDir: '.', loader: 'ts' },
   bundle: true, format: 'esm', outfile: out, logLevel: 'error',
 });
 const B = await import(out);
@@ -311,6 +311,37 @@ assert.deepEqual(B.clipFiles([card(), card({ clip: { kind: 'audio', file: 'b.m4a
     { id: 'speaking_notes', notes: {} },
   );
   assert.equal(check(b), null, 'backup containing speaking_* meta rows passes checkBackup');
+}
+
+// --- 「我的表达」 rows (speaking_expr*): ride in the full backup, are checked, count as user assets ---
+{
+  const src = { videoId: 'v1', srt: 'h1', line: 0, at: 0, len: 2, start: 1, end: 2, text: 'Hi', addedAt: 5 };
+  const expr = { id: 'e1', key: 'en|hi|hello', lang: 'en', base: 'hi', text: 'Hi', meaning: 'hello', sources: [src], addedAt: 5, sched: { stage: 0, dueAt: 9 } };
+  const exprRow = { id: 'speaking_expr', v: 1, items: { e1: expr } };
+  const logRow = { id: 'speaking_expr_log', v: 1, items: { e1: { entries: [{ r: 'r1', a: 'a1', l: 'e1', at: 6, way: 'voice', hint: 0, saw: false, trans: false, use: 'used', by: 'me', again: false, alone: true, topic: { videoId: 'v1', line: 0 } }], alone: 1 } } };
+  const seenRow = { id: 'speaking_expr_seen', v: 1, items: { v1: { srt: 'h1', media: 'm1', at: 6, sound: [[0, 2, 6]] } } };
+  assert.equal(B.isEmpty({ videos: [], cards: [], reviewMeta: [exprRow] }), false, 'a library with only expressions is not empty');
+  assert.equal(B.isEmpty({ videos: [], cards: [], reviewMeta: [seenRow] }), false, 'expression exposure alone also counts');
+  const b = make();
+  b.data.reviewMeta.push(exprRow, logRow, seenRow);
+  assert.equal(check(b), null, 'a backup with all three expression rows passes');
+  assert.equal(check(make()), null, 'an old backup without the rows passes');
+  assert.equal(B.exprCount(make().data.reviewMeta), 0, 'old backup counts 0 expressions');
+  assert.equal(B.exprCount(b.data.reviewMeta), 1, 'counts the expressions');
+  const broken = (row, tag) => {
+    const x = make(); x.data.reviewMeta.push(row);
+    assert.ok(check(x), `broken ${tag} is rejected`);
+  };
+  broken({ id: 'speaking_expr', v: 1, items: { e1: { ...expr, sources: 'x' } } }, 'sources');
+  broken({ id: 'speaking_expr', v: 1, items: { e2: expr } }, 'id mismatch');
+  broken({ id: 'speaking_expr', v: 1, items: [] }, 'items array');
+  broken({ id: 'speaking_expr_log', v: 1, items: { e1: { entries: Array(11).fill(logRow.items.e1.entries[0]) } } }, 'log over cap');
+  broken({ id: 'speaking_expr_seen', v: 1, items: { v1: { srt: 'h1', media: 'm1', at: 1, sound: [[2, 1, 1]] } } }, 'empty span');
+  broken({ id: 'speaking_expr', v: 'x', items: {} }, 'version');
+  assert.equal(B.exprCount([{ id: 'speaking_expr', v: 1, items: { e2: expr } }]), null, 'an unreadable row counts as unknown, not 0');
+  const newer = make(); newer.data.reviewMeta.push({ id: 'speaking_expr', v: 9, items: 'whatever' });
+  assert.equal(check(newer), null, 'a row from a newer version passes (kept as is, never read as empty)');
+  assert.deepEqual([...B.EXPR_ROWS], ['speaking_expr', 'speaking_expr_log', 'speaking_expr_seen']);
 }
 
 // --- restore effective pictureToPhone preview and final override (#1) ---

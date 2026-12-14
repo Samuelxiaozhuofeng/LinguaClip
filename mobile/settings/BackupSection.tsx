@@ -21,10 +21,11 @@ import {
   type PreSnapshotInfo,
 } from '../restore';
 import { btnPlain, btnPrimary, sheet } from '../ui';
+import { exprCount } from '../../utils/speakDrill/exprModel';
 
 interface PendingRestoreDialog {
   backup: MobileBackup;
-  now: { videos: number; cards: number; photos: number | null };
+  now: { videos: number; cards: number; photos: number | null; expr?: number | null };
   zip?: string;
   cross?: boolean;
 }
@@ -265,6 +266,11 @@ export const BackupSection: React.FC = () => {
                   {t('pictureMobile.restorePhotos', { before, after })}
                 </p>
               );
+            })()}
+            {(() => { // 「我的表达」: now / in the backup (only when either side has some, or can't be read)
+              const now = pendingRestore.now.expr === undefined ? 0 : pendingRestore.now.expr, backup = exprCount(pendingRestore.backup.review.meta);
+              if (now === 0 && backup === 0) return null;
+              return <p className="text-[14px] text-mute tabular-nums">{now === null || backup === null ? t('expr.restoreUnread') : t('expr.restoreLine', { now, backup })}</p>;
             })()}
             <p className="text-[14px] text-mute leading-relaxed">{t('m.w3BkWarn')}</p>
             <div className="grid grid-cols-2 gap-2.5 pt-1">

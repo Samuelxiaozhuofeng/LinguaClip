@@ -23,6 +23,7 @@ import { langFromPictureId } from '../utils/picture/ids';
 import CrossAppearRow from './CrossAppearRow';
 import { useWordMarks, type LineAt } from '../hooks/useWordMarks';
 import { phraseHintSeen } from '../hooks/usePhraseDrag';
+import { placeBeside } from './cardPlace';
 
 // Single word-definition surface for both learning modes: a small card beside the
 // clicked word (below it, or above when there's more room there), closed by Esc, the X or a click outside. A dictionary entry is
@@ -53,18 +54,6 @@ export interface DefinitionState {
 }
 
 export const emptyDefinition: DefinitionState = { word: null, dict: null, data: null, loading: false, failed: false };
-
-// Beside the word: centred on it, on the side with more room, kept inside the window.
-const placeBeside = (a: DOMRect | undefined): React.CSSProperties => {
-  const vw = window.innerWidth, vh = window.innerHeight, gap = 8, edge = 16;
-  const width = Math.min(340, vw - 2 * edge);
-  if (!a) return { width, right: edge, top: 64, maxHeight: vh - 140 };
-  const left = Math.min(Math.max(a.left + a.width / 2 - width / 2, edge), vw - width - edge);
-  const below = vh - a.bottom - gap - edge, above = a.top - gap - edge;
-  return below >= 280 || below >= above
-    ? { width, left, top: a.bottom + gap, maxHeight: below }
-    : { width, left, bottom: vh - a.top + gap, maxHeight: above };
-};
 
 // AI text is plain text: escaped before it becomes card HTML.
 const aiHtml = (d: AI.WordDefinition) => `<b>${escHtml(d.word)}</b> <i>(${escHtml(d.partOfSpeech)})</i><br/>${escHtml(d.definition)}`;
@@ -153,7 +142,8 @@ const DefinitionPanel: React.FC<{
   say?: SayLine | null;
   at?: LineAt | null; // the line a kept word is filed under, when there is no `say` to tell it
   phraseTip?: boolean; // the line looked up from can be dragged across for a phrase
-}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true }) => {
+  footer?: React.ReactNode; // the reader's line actions (save / replay / more), a row under the meanings
+}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true, footer }) => {
   const t = useT();
   const [add, setAdd] = useState<AddState>({ busy: null, failed: null });
   const marks = useWordMarks(at !== undefined ? at : say ? { videoId: say.videoId, start: say.start } : null, def.word);
@@ -376,6 +366,7 @@ const DefinitionPanel: React.FC<{
         </Btn>
       </div>
     )}
+    {footer && <div data-def-footer className="shrink-0 border-t border-line px-2.5 py-2">{footer}</div>}
   </Card>
   </div>
   );

@@ -10,6 +10,7 @@ import { bumpTs } from './syncClock';
 import { getSyncDeviceId } from './syncConfig';
 import { sectionLengthOf } from './sections';
 import { invalidateWordsCache } from './wordTimes';
+import { cancelPhraseJob } from './phrasePrep';
 import { remapPosition, retranscribePairs } from './retranscribeMap';
 import * as VideoStorage from './videoStorage';
 
@@ -62,6 +63,7 @@ export async function finishRetranscribe(id: string, newText: string): Promise<V
     await VideoStorage.updateVideoWith(id, r => (r.importJob ? { ...r, importJob: { ...r.importJob, error: 'transcribe:empty' } } : null));
     return null;
   }
+  cancelPhraseJob(id); // phrases being found for the old subtitles: stop; import prep starts anew after
   const oldLines = parseSRT(cur.subtitleText);
   await remapVideoCards({
     videoId: id,

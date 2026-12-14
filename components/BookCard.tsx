@@ -1,6 +1,6 @@
-// 书架上的折叠电子书卡片（大封面样式的主推大卡与网格小卡；封面按需从本地 <ownDir>/covers/ 渲染，绝不存 base64）。
+// 首页电子书的共用部件：封面（按需从本地 <ownDir>/covers/ 渲染，绝不存 base64）、「…」菜单，以及导入 / 目录 / 整本删除的 useHomeBooks。
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, List, Loader2, MoreHorizontal, Play } from 'lucide-react';
+import { BookOpen, Loader2, MoreHorizontal } from 'lucide-react';
 import { LearningMode, type VideoRecord } from '../types';
 import type { BookGroup, ShelfEntry } from '../utils/bookChapters';
 import { resolveBookCoverSrc } from '../utils/desktop';
@@ -9,7 +9,7 @@ import { confirmAndDeleteBook, importEpubInteractive } from '../utils/importEpub
 import type { LibraryFilter } from '../utils/storage';
 import * as VideoStorage from '../utils/videoStorage';
 import { dialog } from './Dialog';
-import { Btn, Menu, Stamp, type MenuItem } from './ui';
+import { Btn, Menu, type MenuItem } from './ui';
 
 const coverCache = new Map<string, Promise<string | null>>();
 
@@ -81,87 +81,6 @@ export const BookMoreMenu: React.FC<{
   );
 };
 
-interface BookCardProps {
-  group: BookGroup;
-  variant: 'lead' | 'grid';
-  deleting?: boolean;
-  onOpenChapter: (chapter: VideoRecord) => void;
-  onOpenToc: (group: BookGroup) => void;
-  onDeleteBook: (group: BookGroup) => void;
-}
-
-const BookCard: React.FC<BookCardProps> = ({ group, variant, deleting, onOpenChapter, onOpenToc, onDeleteBook }) => {
-  const t = useT();
-  const chapterLabel = t('book.chapterProgress', { current: group.activeIndex + 1, total: group.total });
-  const vocabLabel = group.avgVocabPct !== null ? t('vocab.knownPct', { n: group.avgVocabPct }) : null;
-  const metaParts = [chapterLabel, ...(vocabLabel ? [vocabLabel] : [])];
-
-  const moreBtn = (size: 'sm' | 'lg' = 'sm') => (
-    <BookMoreMenu group={group} deleting={deleting} size={size} onOpenChapter={onOpenChapter} onOpenToc={onOpenToc} onDeleteBook={onDeleteBook} />
-  );
-
-  if (variant === 'lead') {
-    return (
-      <section className="relative" data-book-card={group.bookId}>
-        <button type="button" onClick={() => onOpenChapter(group.activeChapter)} className="block w-full" aria-label={t('book.continueChapter', { n: group.activeIndex + 1 })}>
-          <BookCoverBox bookId={group.bookId} title={group.title} className="h-[min(52vh,440px)] rounded-[20px]" />
-        </button>
-        <div className="absolute left-6 right-6 bottom-6 flex items-center gap-5 p-4 pl-5 bg-page rounded-2xl shadow-card">
-          <button
-            type="button"
-            onClick={() => onOpenChapter(group.activeChapter)}
-            title={t('book.continueChapter', { n: group.activeIndex + 1 })}
-            aria-label={t('book.continueChapter', { n: group.activeIndex + 1 })}
-            className="press shrink-0 w-[52px] h-[52px] rounded-full bg-accent text-white flex items-center justify-center"
-          >
-            <Play size={20} fill="currentColor" className="ml-1" />
-          </button>
-          <div className="min-w-0 flex-1">
-            {group.author && <p className="mb-0.5 text-xs text-mute truncate">{group.author}</p>}
-            <p className="text-xl font-semibold leading-snug truncate" title={group.title}>{group.title}</p>
-            <div className="mt-2 flex items-center gap-3 text-[13px] text-mute min-w-0">
-              <div className="h-[2px] w-[160px] bg-line shrink-0">
-                <div className="h-full bg-mute" style={{ width: `${group.progressPct}%` }} />
-              </div>
-              <span className="truncate">{metaParts.join(' · ')}</span>
-            </div>
-          </div>
-          <Btn size="sm" onClick={() => onOpenToc(group)}>
-            <List size={14} /> {t('book.toc')}
-          </Btn>
-          {moreBtn('lg')}
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <li className="group relative min-w-0 focus-within:z-10 hover:z-10" data-book-card={group.bookId}>
-      <button type="button" onClick={() => onOpenChapter(group.activeChapter)} className="block w-full text-left">
-        <BookCoverBox bookId={group.bookId} title={group.title}>
-          <Stamp tone="paper" className="absolute left-2.5 top-2.5 !bg-page/90 border border-line/70 tabular-nums">
-            {chapterLabel}
-          </Stamp>
-          <span className="absolute left-2.5 right-2.5 bottom-2 h-[3px] rounded-full bg-black/15 dark:bg-white/25">
-            <span className="block h-full rounded-full bg-accent" style={{ width: `${group.progressPct}%` }} />
-          </span>
-        </BookCoverBox>
-        {group.author && <p className="mt-2.5 -mb-2 text-xs text-mute truncate">{group.author}</p>}
-        <p className="mt-2.5 text-[13px] font-medium leading-snug truncate" title={group.title}>{group.title}</p>
-      </button>
-      <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-mute">
-        <span className="truncate">{metaParts.join(' · ')}</span>
-        <button type="button" onClick={() => onOpenToc(group)} className="shrink-0 text-mute hover:text-ink transition-colors">
-          {t('book.toc')}
-        </button>
-      </div>
-      <div className="absolute top-2 right-2 rounded-lg bg-page opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-        {moreBtn('sm')}
-      </div>
-    </li>
-  );
-};
-
 /** Encapsulates Home shelf EPUB import, TOC modal state, chapter open, and whole-book cascade delete. */
 export function useHomeBooks(args: {
   allRecords: VideoRecord[];
@@ -219,4 +138,3 @@ export function useHomeBooks(args: {
   return { tocBook, openToc: (g: BookGroup) => setTocBookId(g.bookId), closeToc: () => setTocBookId(null), openChapter, handleImportEpub, handleDeleteBook };
 }
 
-export default BookCard;

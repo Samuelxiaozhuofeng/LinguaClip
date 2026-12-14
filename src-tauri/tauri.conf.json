@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "LinguaClip",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "identifier": "com.linguaclip.app",
   "build": {
     "frontendDist": "../dist",
@@ -44,7 +44,8 @@
       "app"
     ],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
     },
     "resources": {
       "../public/picture-packs/*.jpg": "picture-packs/"

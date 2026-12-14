@@ -59,7 +59,7 @@ await build({
       export * from './utils/condensedPlay.ts';
       export * from './utils/opml.ts';
       export { groupBookshelf } from './utils/bookChapters.ts';
-      export { composeShelf, filterCounts, splitShelfLead } from './components/HomeShelfHelpers.ts';
+      export { composeShelf, filterCounts, pickHomeLead, splitShelfLead } from './components/HomeShelfHelpers.ts';
       export { isYouTubeUrl, isSupportedVideoUrl } from './utils/importJob.ts';
       export { getCondensedPlay, getRelistenOn, getSpeakOutput, setPracticeFlag } from './utils/storage.ts';
       export { zh } from './utils/i18n.zh.ts';
@@ -224,9 +224,9 @@ const M = await import(out);
   const tieSplit = M.splitShelfLead(M.composeShelf([{ kind: 'video', record: tieVid }, ...M.groupBookshelf([ch1, ch2])]));
   assert.equal(tieSplit.leadEntry?.kind, 'book', 'a book beats a single with the same lastPracticed');
 
-  const homeSrc = readFileSync('components/Home.tsx', 'utf8');
-  assert.ok(homeSrc.includes('composeShelf(bookEntries)'), 'Home.tsx must compose books before lead extraction');
-  assert.ok(homeSrc.includes('splitShelfLead(entries'), 'Home.tsx must extract leadEntry via splitShelfLead');
+  // The Learn home's lead (pickHomeLead) composes books before picking: a book leads as a whole.
+  assert.equal(M.pickHomeLead([ch1, ch2, b], () => false)?.kind, 'book', 'home lead keeps a book whole');
+  assert.equal(M.pickHomeLead([imp, solo], () => false)?.record.id, 'solo', 'home lead skips an importing item');
 
   const donePic = mk('img-en-done', {
     lastPracticed: 9999,

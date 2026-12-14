@@ -1,4 +1,4 @@
-// 首页样式「一键续学」（默认，docs/stats.md）：只摆「上次学习」一张大卡 + 朱红「继续…」+「…」，
+// 学习页首页「一键续学」（docs/stats.md）：只摆「上次学习」一张大卡 + 朱红「继续…」+「…」，
 // 导入 / 生图中的条目在下方小清单里看进度与重试，最下面一个低调的「全部素材 N ›」入口。
 import React from 'react';
 import { ChevronRight, List } from 'lucide-react';

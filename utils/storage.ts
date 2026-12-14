@@ -1,4 +1,4 @@
-import { Subtitle, PracticeConfig, AudioPaddingConfig, ClozeLevel, WordFront, HomeLayout } from '../types';
+import { Subtitle, PracticeConfig, AudioPaddingConfig, ClozeLevel, WordFront } from '../types';
 import { CustomConfig, Level, parseCustomConfig } from './customPick';
 import { forgetPosAt, notifySyncDirty, touchPosAt, touchSyncSetting } from './syncMeta';
 
@@ -100,12 +100,6 @@ export const getWordVoice = (): 'clip' | 'tts' => getPracticeConfig().wordVoice 
 export const getMasteredBtn = () => getPracticeConfig().masteredBtn !== false;
 export const getWeekStats = () => getPracticeConfig().weekStats !== false;
 export const getTodayBar = () => getPracticeConfig().todayBar !== false;
-export type { HomeLayout };
-// Unset / unknown → 'focus' (the default); the retired 'list' was replaced by 'grouped'.
-export const normalizeHomeLayout = (value: unknown): HomeLayout =>
-  value === 'focus' || value === 'grouped' || value === 'gallery' || value === 'workbench' || value === 'cover' ? value
-    : value === 'list' ? 'grouped' : 'focus';
-export const getHomeLayout = (): HomeLayout => normalizeHomeLayout(getPracticeConfig().homeLayout);
 // Local-only (LOCAL_PRACTICE_FIELDS): patch just this field in the raw stored config, never touch the sync
 // timestamp or fill in defaults — otherwise a local-only click could overwrite another device's practice settings.
 const patchLocalPracticeField = (field: string, value: unknown) => {
@@ -116,7 +110,6 @@ const patchLocalPracticeField = (field: string, value: unknown) => {
     notifyPracticeConfig();
   } catch { /* stays for this session only */ }
 };
-export const setHomeLayout = (layout: HomeLayout) => patchLocalPracticeField('homeLayout', layout);
 export const getLooseJudge = () => getPracticeConfig().looseJudge !== false;
 export const getSubtitleMaskOn = () => getPracticeConfig().subtitleMask !== false;
 export const getSlowReplay = () => getPracticeConfig().slowReplay !== false;
@@ -139,9 +132,19 @@ type SpeakDrillPracticeFields = PracticeConfig & {
   speakDrill?: boolean;
   speakDrillTyping?: boolean;
   speakDrillBand?: SpeakDrillBand;
+  turnDrill?: boolean; // 「轮到你说」（docs/sentence-mining.md），开口练旗下的子开关，缺省 = 开
+  myExpr?: boolean; // 「我的表达」（同上 C），本机字段（LOCAL_PRACTICE_FIELDS），缺省 = 关
 };
 export const getSpeakDrill = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrill !== false;
 export const setSpeakDrill = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrill: on } as PracticeConfig);
+export const getTurnDrill = () => (getPracticeConfig() as SpeakDrillPracticeFields).turnDrill !== false;
+export const setTurnDrill = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), turnDrill: on } as PracticeConfig);
+// 「轮到你说」真正可用：开口练开着且子开关开着；任一关 = 入口、快捷键、曝光记录全部没有。
+export const turnDrillOn = () => getSpeakDrill() && getTurnDrill();
+export const getMyExpr = () => (getPracticeConfig() as SpeakDrillPracticeFields).myExpr === true;
+export const setMyExpr = (on: boolean) => patchLocalPracticeField('myExpr', on);
+// 「我的表达」真正生效：开口练 + 轮到你说 + 我的表达都开。
+export const myExprOn = () => turnDrillOn() && getMyExpr();
 export const getSpeakDrillTyping = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrillTyping === true;
 export const setSpeakDrillTyping = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrillTyping: on } as PracticeConfig);
 export const getSpeakDrillBand = (): SpeakDrillBand => {
@@ -315,12 +318,16 @@ export const setLastWay = (videoId: string, way: LastWay | null) => {
 // is never kept as `chosen`.
 export type WatchSubs = 'show' | 'blur' | 'hide';
 export type ReadBy = 'all' | 'section';
-export type ReaderSize = 's' | 'm' | 'l'; // kept for legacy watchPrefs compatibility
+export type ReaderWidth = 'n' | 'm' | 'w'; // readerWidth: the desktop reader's text column (narrow ≈704px / medium ≈880 / wide ≈1080)
+export type ReaderSize = 's' | 'm' | 'l'; // readerSize: kept for legacy watchPrefs compatibility; readerFont: the reader page's text size
 export type ReaderPip = { x: number; y: number; w: number }; // saved floating PiP position and width in pro/ReaderPip.tsx
 // listenSubs / podLang / listenThrough: the podcast page's (docs/private/podcast.md) — how much text shows, which
 // language's shows are listed, whether a section's end plays on (free listening). listenIntro: the four-step card was seen.
 // listenTries: step 2 plays each hard line this many times blind before showing its text.
-export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; readerPip: ReaderPip | null; phraseMarks: boolean; watchTrans: boolean };
+// readerPhraseMarks / lookedMarks: the desktop reader underlines this episode's phrases / the words looked up (both off unless turned
+// on in「Aa 阅读」). phraseMarks is the phone reader's own switch (default on) — the desktop one is separate so its new default reaches everyone.
+// watchPhraseMarks / listenPhraseMarks: watch / listen underline one phrase per line (docs/sentence-mining.md「轻标注」; off unless turned on).
+export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; readerPip: ReaderPip | null; phraseMarks: boolean; watchTrans: boolean; lookedMarks: boolean; readerFont: ReaderSize; readerPhraseMarks: boolean; readerWidth: ReaderWidth; watchPhraseMarks: boolean; listenPhraseMarks: boolean };
 export const LISTEN_TRIES = [2, 3, 4, 5];
 export const LIST_PCT = { min: 20, max: 50, def: 30 };
 
@@ -339,10 +346,11 @@ export const getWatchPrefs = (): WatchPrefs => {
     return {
       subs: v.subs === 'blur' || v.subs === 'hide' ? v.subs : 'show', autoPause: v.autoPause === true, chosen: v.chosen !== false, pin: v.pin === true, list: v.list === true, listPct: pct, readBy: v.readBy === 'section' ? 'section' : 'all', kana: v.kana !== false, autoClip: v.autoClip === true,
       listenSubs: v.listenSubs === 'blur' || v.listenSubs === 'show' ? 'show' : 'hide', podLang: typeof v.podLang === 'string' ? v.podLang : '', listenThrough: v.listenThrough === true, listenIntro: v.listenIntro === true, listenTries: LISTEN_TRIES.includes(v.listenTries) ? v.listenTries : 3,
-      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', readerPip: parseReaderPip(v.readerPip), phraseMarks: v.phraseMarks !== false, watchTrans: v.watchTrans === true,
+      readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', readerPip: parseReaderPip(v.readerPip), phraseMarks: v.phraseMarks !== false, watchTrans: v.watchTrans === true, lookedMarks: v.lookedMarks === true, readerFont: v.readerFont === 's' || v.readerFont === 'l' ? v.readerFont : 'm', readerPhraseMarks: v.readerPhraseMarks === true, readerWidth: v.readerWidth === 'n' || v.readerWidth === 'w' ? v.readerWidth : 'm',
+      watchPhraseMarks: v.watchPhraseMarks === true, listenPhraseMarks: v.listenPhraseMarks === true,
     };
   } catch {
-    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', readerPip: null, phraseMarks: true, watchTrans: false };
+    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', readerPip: null, phraseMarks: true, watchTrans: false, lookedMarks: false, readerFont: 'm', readerPhraseMarks: false, readerWidth: 'm', watchPhraseMarks: false, listenPhraseMarks: false };
   }
 };
 

@@ -1,4 +1,4 @@
-// 读字幕「方案 A：纯净纸页 · 悬浮胶囊」与下划线词组浮卡自检（布局宽度、精听不回归、词组直点与拖选不冲突、浮卡避让、共享加卡与过期写拦截）。
+// 读字幕「文章」排版（每句是段落里的行内 span、查过的词默认不标、句尾 ★、标点不与词断开）与下划线词组浮卡自检（精听不回归、词组直点与拖选不冲突、浮卡避让、共享加卡与过期写拦截）。
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,8 @@ globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () =
 globalThis.document = { addEventListener: () => {}, removeEventListener: () => {} };
 globalThis.requestAnimationFrame = fn => globalThis.setTimeout(fn, 0);
 globalThis.cancelAnimationFrame = id => globalThis.clearTimeout(id);
+globalThis.__roCount = 0;
+globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; globalThis.__lastRo = this; } observe() { globalThis.__roCount++; } disconnect() {} };
 
 globalThis.__rpCache = new Map();
 globalThis.__rpSaveCalls = [];
@@ -57,8 +59,11 @@ await build({
   stdin: {
     contents: `
       export { default as PhrasePopover, findPhraseMarkAt, splitPhraseWords, computePopoverPos, usePhrasePopover, phraseMarkKey } from './pro/PhrasePopover.tsx';
-      export { default as ReaderLine } from './pro/ReaderLine.tsx';
-      export { usePhrases } from './pro/ReaderPhrases.tsx';
+      export { placeBeside } from './components/cardPlace.ts';
+      export { default as ReaderLine, glueRuns } from './pro/ReaderLine.tsx';
+      export { getWatchPrefs } from './utils/storage.ts';
+      export { usePhrases, phraseGroups } from './pro/ReaderPhrases.tsx';
+      export { default as WatchLine } from './components/WatchLine.tsx';
       export { hashSrt } from './utils/aiDrills.ts';
       export { __reset, __render } from 'react';
     `,
@@ -84,6 +89,7 @@ await build({
       stub(/\/desktop$|^@tauri-apps\//, 'desktop', `
         export const readCacheText = async (id, kind) => globalThis.__rpCache.get(id + '.' + kind) ?? null;
         export const writeCacheText = async (id, kind, text) => { globalThis.__rpCache.set(id + '.' + kind, text); };
+        export const removeCacheText = async (id, kind) => { globalThis.__rpCache.delete(id + '.' + kind); };
         export const fetch = async () => { throw new Error('unexpected AI fetch'); };
         export const jaDictStatus = async () => ({ installed: false, dir: '', bytes: 0 });
         export const readBinaryFile = async () => new Uint8Array();
@@ -178,6 +184,25 @@ function textOf(node) {
 
   const tinyViewport = M.computePopoverPos({ left: 100, right: 180, top: 100, bottom: 130 }, 332, 240, 1280, 260);
   assert.ok(tinyViewport.top >= 12, 'never overflows above top margin');
+
+  // Neither card ever covers the clicked row: top / middle / bottom of the window, short and tall cards
+  const apart = (row, top, h, what) => assert.ok(top >= row.bottom + 4 || top + h <= row.top - 4,
+    `${what}: card ${Math.round(top)}-${Math.round(top + h)} covers the row ${row.top}-${row.bottom}`);
+  for (const y of [70, 120, 400, 700, 750]) {
+    const row = { left: 400, right: 470, top: y, bottom: y + 36, width: 70 };
+    for (const h of [190, 250, 420, 700]) {
+      const p = M.computePopoverPos(row, 332, h, 1280, 800);
+      const shown = Math.min(h, p.maxHeight ?? h);
+      apart(row, p.top, shown, `phrase card h=${h} at y=${y}`);
+      assert.ok(p.top >= 12 && p.top + shown <= 788, `phrase card h=${h} at y=${y} stays in the window`);
+      const d = M.placeBeside(row, 1280, 800);
+      const dTop = d.top ?? 800 - d.bottom - Math.min(h, d.maxHeight);
+      apart(row, dTop, Math.min(h, d.maxHeight), `word card h=${h} at y=${y}`);
+    }
+  }
+  const tall = M.computePopoverPos({ left: 300, right: 420, top: 300, bottom: 330 }, 332, 500, 1280, 800);
+  assert.equal(tall.top, 340, 'too tall for both sides: the roomier side (below), not slid over the phrase');
+  assert.equal(tall.maxHeight, 800 - 12 - 340, 'and capped to scroll inside');
 }
 
 // 4. ReaderLine: Scheme A (no timestamp, floating capsule, saved indicators, phrase click vs word click vs drag) & ListenPage (timestamp preserved)
@@ -190,7 +215,7 @@ function textOf(node) {
 
   M.__reset();
   const readerTree = M.__render(() => M.ReaderLine({
-    line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(['tifones']),
+    line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(['tifones']), markLooked: false,
     playing: false, saved: true, hasTrans: true, canTranslate: true, transOpen: false, transText: '顺便说一句，台风', transPending: false,
     onWord: (w, l) => wordClicks.push({ w, id: l.id }),
     onPhrase: (p, rect) => phraseClicks.push({ base: p.base, rect }),
@@ -199,12 +224,14 @@ function textOf(node) {
   }));
   const readerDragCb = globalThis.__rpDragCb;
   const rNodes = walk(readerTree);
-  assert.ok(!textOf(readerTree).includes('01:00'), 'Reader mode hides timestamp column');
-  assert.ok(!String(readerTree.props.className).includes('grid-cols-[52px'), 'Reader mode has no fixed 3-column grid');
-  assert.ok(rNodes.some(n => n.props?.['data-line-capsule']), 'Reader mode renders floating capsule');
-  assert.ok(rNodes.some(n => n.props?.['data-saved-bar']), 'Saved line shows left vermilion bar');
-  assert.ok(rNodes.some(n => n.props?.['data-saved-dot']), 'Saved line shows quiet top-right star when unpinned');
-  assert.equal(readerTree.props.style?.contentVisibility, undefined, 'Reader line omits contentVisibility to prevent capsule clipping and hover-leave height jumps');
+  assert.equal(readerTree.type, 'span', 'Reader line is an inline span inside its paragraph');
+  assert.equal(readerTree.props['data-line'], 5, 'Reader span keeps data-line for locating / highlight / resume');
+  assert.ok(!textOf(readerTree).includes('01:00'), 'Reader mode hides timestamp');
+  assert.ok(!rNodes.some(n => n.props?.['data-line-capsule']), 'Reader line has no hover toolbar (actions moved to the definition card)');
+  assert.ok(!rNodes.some(n => n.props?.['data-saved-bar']), 'No left bar for a saved line');
+  assert.ok(rNodes.some(n => n.props?.['data-saved-star']), 'Saved line ends in a small star');
+  assert.ok(!String(readerTree.props.className).includes('bg-accent-soft'), 'Not playing: no tint');
+  assert.ok(!rNodes.some(n => String(n.props?.className ?? '').includes('border-dotted')), '「标出查过的词」off: looked-up word not underlined');
 
   // Word buttons inside phrase mark fire onPhrase; outside fire onWord; space inside phrase fires onPhrase
   const buttons = rNodes.filter(n => n.type === 'button' && n.props?.['data-phrase'] === 'p');
@@ -241,14 +268,16 @@ function textOf(node) {
   assert.equal(phraseClicks.length, 2, 'Stray click immediately after drag does NOT open PhrasePopover');
   await new Promise(r => setTimeout(r, 5));
 
-  // Playing line drops contentVisibility so floating capsule is never clipped by contain: paint
+  // Playing line: only its own span is tinted; 「标出查过的词」on: the looked-up word gets the dotted underline
   M.__reset();
   const playingTree = M.__render(() => M.ReaderLine({
-    line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(),
+    line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(['tifones']), markLooked: true,
     playing: true, saved: false, hasTrans: false, canTranslate: false, transOpen: false, transText: null, transPending: false,
     onWord: () => {}, onListen: () => {}, onTrans: () => {}, onSave: () => {},
   }));
-  assert.equal(playingTree.props.style, undefined, 'Playing line drops contentVisibility to prevent capsule clipping');
+  assert.ok(String(playingTree.props.className).includes('bg-accent-soft'), 'Playing sentence span is tinted');
+  const dotted = walk(playingTree).filter(n => String(n.props?.className ?? '').includes('border-dotted'));
+  assert.deepEqual(dotted.map(textOf), ['tifones'], 'Looked-up word underlined when the switch is on');
 
   // ListenPage (with onPick): preserves clickable timestamp button & grid layout, no floating capsule
   const picked = [];
@@ -266,13 +295,53 @@ function textOf(node) {
   assert.ok(timeBtn, 'ListenPage preserves clickable timestamp button');
   timeBtn.props.onClick(fakeEvent());
   assert.deepEqual(picked, [5], 'Clicking timestamp button in ListenPage triggers onPick');
+  M.__reset();
+  const listenLooked = M.__render(() => M.ReaderLine({
+    line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(['tifones']),
+    playing: false, saved: true, hasTrans: false, canTranslate: false, transOpen: false, transText: null, transPending: false,
+    onWord: () => {}, onListen: () => {}, onTrans: () => {}, onSave: () => {}, onPick: () => {},
+  }));
+  assert.ok(walk(listenLooked).some(n => String(n.props?.className ?? '').includes('border-dotted')), 'ListenPage still underlines looked-up words');
+  assert.ok(!walk(listenLooked).some(n => n.props?.['data-saved-star']), 'ListenPage keeps its own star button, no inline star');
+  assert.ok(!walk(listenLooked).some(n => n.props?.className === 'whitespace-nowrap'), 'ListenPage word wrapping untouched');
+
+  // Reader: a word and the punctuation touching it are glued (no orphan "." / "¿" on a new row); spaces and CJK split runs
+  assert.deepEqual(M.glueRuns(['¿', 'Qué', ' ', 'pasa', '?']), [[0, 2], [2, 3], [3, 5]]);
+  assert.deepEqual(M.glueRuns(['redes', ' ', 'artificiales', '.']), [[0, 1], [1, 2], [2, 4]]);
+  assert.deepEqual(M.glueRuns(['今日', 'は', 'いい', '天気', '。']), [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]], 'Japanese never glued (would stop wrapping)');
+}
+
+// 4b. Reader prefs: new switches default off, stored values still read (no migration)
+{
+  store.clear();
+  let p = M.getWatchPrefs();
+  assert.equal(p.lookedMarks, false, 'lookedMarks defaults off');
+  assert.equal(p.readerPhraseMarks, false, 'desktop reader phrase underline defaults off');
+  assert.equal(p.phraseMarks, true, 'the phone reader keeps its own default (on)');
+  assert.equal(p.readerFont, 'm');
+  assert.equal(p.readerWidth, 'm', 'column width defaults to medium');
+  store.set('linguaclip_watch_prefs', JSON.stringify({ phraseMarks: true, kana: false, autoClip: true, readerSize: 'l' }));
+  p = M.getWatchPrefs();
+  assert.equal(p.phraseMarks, true, 'the phone switch is read as stored');
+  assert.equal(p.readerPhraseMarks, false, 'an old user who stored phraseMarks=true still gets no phrase underline in the desktop reader');
+  assert.equal(p.kana, false); assert.equal(p.autoClip, true); assert.equal(p.readerSize, 'l');
+  assert.equal(p.readerFont, 'm', 'legacy readerSize (video size) is not reused as the text size');
+  store.set('linguaclip_watch_prefs', JSON.stringify({ lookedMarks: true, readerFont: 'l' }));
+  p = M.getWatchPrefs();
+  assert.equal(p.lookedMarks, true); assert.equal(p.readerFont, 'l');
+  assert.equal(p.readerWidth, 'm', 'old storage without readerWidth reads as medium');
+  store.set('linguaclip_watch_prefs', JSON.stringify({ readerWidth: 'n' }));
+  assert.equal(M.getWatchPrefs().readerWidth, 'n'); store.set('linguaclip_watch_prefs', JSON.stringify({ readerWidth: 'w' }));
+  assert.equal(M.getWatchPrefs().readerWidth, 'w'); store.set('linguaclip_watch_prefs', JSON.stringify({ readerWidth: 'x' }));
+  assert.equal(M.getWatchPrefs().readerWidth, 'm', 'junk falls back to medium');
+  store.clear();
 }
 
 // 5. usePhrases: shared kept sync, no duplicate writes, and stale async write guard across video switch
 {
   store.clear();
   store.set('linguaclip_ai_config', JSON.stringify({ autoPhrases: true }));
-  store.set('linguaclip_watch_prefs', JSON.stringify({ phraseMarks: true }));
+  store.set('linguaclip_watch_prefs', JSON.stringify({ readerPhraseMarks: true }));
   globalThis.__rpCache.clear();
   globalThis.__rpCards = [];
   globalThis.__rpSaveCalls = [];
@@ -299,6 +368,16 @@ function textOf(node) {
   const rec1 = mkRec('v1', srt1);
   const rec2 = mkRec('v2', srt2);
 
+  // An old user with the phone's phraseMarks:true stored: the desktop reader still draws no phrase underlines.
+  store.set('linguaclip_watch_prefs', JSON.stringify({ phraseMarks: true }));
+  M.__reset();
+  M.__render(() => M.usePhrases(rec1, lines1));
+  await new Promise(r => setTimeout(r, 20));
+  const oldUser = M.__render(() => M.usePhrases(rec1, lines1));
+  assert.equal(oldUser.marksOn, false, 'old phraseMarks:true does not turn on desktop reader underlines');
+  assert.equal(oldUser.marks.size, 0, 'no underlined phrase marks by default');
+  store.set('linguaclip_watch_prefs', JSON.stringify({ readerPhraseMarks: true }));
+
   M.__reset();
   M.__render(() => M.usePhrases(rec1, lines1));
   await new Promise(r => setTimeout(r, 20));
@@ -324,6 +403,13 @@ function textOf(node) {
   ph = M.__render(() => M.usePhrases(rec1, lines1));
   assert.equal(ph.isKept(place1), true, 'Shared kept state flips to true for both popover and sidebar');
   assert.equal(ph.marks.get(1)?.[0]?.kept, true, 'Mark reflects kept=true');
+  // A phrase already kept as a word card is no resident mark either: with the switch off, nothing is drawn
+  ph.setMarks(false);
+  ph = M.__render(() => M.usePhrases(rec1, lines1));
+  assert.equal(ph.marksOn, false);
+  assert.equal(ph.marks.size, 0, 'switch off: a kept phrase gets no underline');
+  ph.setMarks(true);
+  ph = M.__render(() => M.usePhrases(rec1, lines1));
   ph.keepPlace(place1); // second click after kept
   assert.equal(globalThis.__rpSaveCalls.length, 1, 'Already-kept phrase refuses duplicate write');
 
@@ -469,6 +555,60 @@ function textOf(node) {
   assert.ok(closeBtn, 'Renders close button');
   closeBtn.props.onClick(fakeClick);
   assert.equal(closeClicks, 1);
+}
+
+// Same base form, different meaning in context: two groups (pick up = collect someone / learn), never merged.
+{
+  const lines = [{ id: 1, startTime: 0, endTime: 1, text: 'I will pick up Ana.' }, { id: 2, startTime: 2, endTime: 3, text: 'Kids pick up words fast.' }, { id: 3, startTime: 4, endTime: 5, text: 'Pick up Ana at six.' }];
+  const srt = lines.map((l, i) => `${i + 1}\n00:00:0${l.startTime},000 --> 00:00:0${l.endTime},000\n${l.text}`).join('\n\n');
+  const P = (line, at, meaning) => ({ line, start: lines[line].startTime, text: line === 2 ? 'Pick up' : 'pick up', at, base: 'pick up', meaning, note: '' });
+  const groups = M.phraseGroups([P(0, 7, '接人'), P(1, 5, '学会'), P(2, 0, '接人')], lines, srt);
+  assert.equal(groups.length, 2, 'same form, different meaning: separate groups');
+  assert.deepEqual(groups.map(g => g.places.length), [2, 1], 'same meaning: one group with both places');
+}
+
+// Meanings written in another interface language: none shown, an offer to redo instead; no card from them.
+{
+  const place = { line: 0, start: 1, text: 'pick up', at: 0, base: 'pick up', meaning: '接人', note: '开车去接', sub: { id: 1, startTime: 1, endTime: 2, text: 'pick up Ana' } };
+  let relang = 0;
+  const tree = M.__render(() => M.PhrasePopover({ place, anchor: { left: 10, right: 60, top: 100, bottom: 120 }, nth: 0, total: 1, kept: false, canKeep: false, busy: false,
+    cardsUnreadable: false, failed: false, alreadyHint: false, onKeep: () => {}, onSplitWord: () => {}, onClose: () => {}, foreign: true, onRelang: () => { relang++; } }));
+  const text = textOf(tree);
+  assert.ok(!text.includes('接人') && !text.includes('开车去接'), 'foreign: meaning and note not shown');
+  const btns = walk(tree).filter(n => n.type === 'button');
+  const redo = btns.find(b => b.props.onClick && !b.props['aria-label'] && !b.props.disabled && textOf(b).length > 0 && !textOf(b).includes('pick'));
+  assert.ok(redo, 'foreign: a redo button');
+  redo.props.onClick({ detail: 0, currentTarget: { blur: () => {} } });
+  assert.equal(relang, 1);
+  const keep = btns.find(b => String(b.props['aria-label'] ?? '').includes('pick up'));
+  assert.equal(keep.props.disabled, true, 'foreign: the + is greyed out');
+}
+
+// Watch line hint: drawn and clickable on a shown line; on a hidden / blurred one, nothing (no mark, no hover text).
+{
+  const place = { line: 0, start: 1, text: 'picked it up', at: 2, base: 'pick up', meaning: '买', note: '', sub: { id: 1, startTime: 1, endTime: 2, text: 'I picked it up today.' } };
+  const opened = [];
+  const base = { videoId: 'w1', ja: false, text: place.sub.text, revealed: false, onReveal: () => {}, onWord: w => opened.push(['word', w]),
+    mark: { from: 2, to: 14, hot: false, place }, onPhrase: (p, a) => opened.push(['phrase', p.base, typeof a.left]) };
+  M.__reset();
+  const shown = M.__render(() => M.WatchLine({ ...base, subs: 'show' }));
+  const marked = walk(shown).filter(n => n.props?.['data-phrase-mark']);
+  assert.ok(marked.length >= 3, 'shown: the phrase stretch is marked (words and the spaces between)');
+  assert.equal(textOf(shown).replace(/\s+/g, ' ').trim(), 'I picked it up today.', 'the text is unchanged');
+  const pickedBtn = walk(shown).find(n => n.type === 'button' && textOf(n) === 'picked');
+  const fake = { stopPropagation: () => {}, currentTarget: { closest: () => null, blur: () => {}, getBoundingClientRect: () => ({ left: 1, right: 2, top: 3, bottom: 4 }) } };
+  pickedBtn.props.onClick(fake);
+  assert.deepEqual(opened.at(-1), ['phrase', 'pick up', 'number'], 'a click on the underline opens the phrase card');
+  const todayBtn = walk(shown).find(n => n.type === 'button' && textOf(n) === 'today');
+  todayBtn.props.onClick({ currentTarget: { blur: () => {} } });
+  assert.deepEqual(opened.at(-1), ['word', 'today'], 'other words still look up');
+  for (const subs of ['hide', 'blur']) {
+    M.__reset();
+    const tree = M.__render(() => M.WatchLine({ ...base, subs }));
+    const nodes = walk(tree);
+    assert.equal(nodes.some(n => n.props?.['data-phrase-mark']), false, `${subs}: no mark`);
+    assert.equal(nodes.some(n => String(n.props?.title ?? '').includes('pick up')), false, `${subs}: no hover text`);
+  }
 }
 
 console.log('reader-phrases: all checks passed');

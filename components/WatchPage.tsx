@@ -36,6 +36,10 @@ import { maskShowing, setPeek, togglePeek } from '../utils/subtitleMask';
 import { useWatchClock, useWatchLoop, watchLegend } from '../hooks/useWatchLoop';
 import { canAskTutor, surroundingLines } from '../utils/aiTutor';
 import { WatchShadowOverlay, useWatchShadowing } from './ShadowingBar';
+import { useWatchChrome } from '../hooks/useWatchChrome';
+import { lightMenuItems, useLightPhrases } from '../pro/useLightPhrases';
+import { useWatchTurn } from '../hooks/useWatchTurn';
+import { exposureBreak } from '../utils/exposure';
 
 // Watch mode: the whole window is the video, the subtitle sits on the picture.
 // Look words up, save lines (S), send them to Anki, and at the end dictate a few
@@ -43,9 +47,6 @@ import { WatchShadowOverlay, useWatchShadowing } from './ShadowingBar';
 // session, its sections and its progress are never touched.
 
 const SUBS: WatchSubs[] = ['show', 'blur', 'hide'];
-const IDLE_MS = 2500; // the pointer hides after this long still; both bars show this long on entry
-const TOP_ZONE = 88; // px from the top edge that bring the back button up
-const BOTTOM_ZONE = 44; // px from the bottom edge that bring the controls up: below the subtitle, so aiming at a word doesn't
 
 type WatchProps = {
   record: VideoRecord; startSec?: number; hasReader?: boolean; hasListen?: boolean;
@@ -78,9 +79,6 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const [tutorTarget, setTutorTarget] = useState<TutorTarget | null>(null);
   const [editIndex, setEditIndex] = useState<number | null>(null);
   const [looked, setLooked] = useState<Looked[]>([]);
-  const [awake, setAwake] = useState(true);
-  const [intro, setIntro] = useState(true);
-  const [near, setNear] = useState({ top: false, bottom: false });
   const { full, toggleFull } = useWatchFullscreen();
   const [mine, setMine] = useState<number[]>([]); // lines saved this time: the summary's
 
@@ -121,7 +119,8 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const onCur = useCallback((at: number, on: boolean) => setCur(c => (c.at === at && c.on === on ? c : { at, on })), []);
   const shadowNav = useRef({ replay: () => {}, next: () => {}, playOriginal: () => {} });
   const clearOneShotRef = useRef<(keepPin?: boolean) => void>(() => {});
-  const shadow = useWatchShadowing({
+  const turnHeld = useRef(false); // 「轮到你说」holds the player: nothing here moves it, saves it or ends the watch
+  const shadow = useWatchShadowing({ held: () => turnHeld.current,
     videoRef, target, lang: dictLang, playing,
     blocked: !!drill || summary || def.word !== null || recording || !!tutorTarget || editIndex !== null,
     clearLoopGap: () => { loop.clearGap(); clearOneShotRef.current(true); }, navRef: shadowNav,
@@ -143,13 +142,13 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     rawSeek(sec, play, keepPlays);
   }, [rawSeek]);
 
+  // Played / paused by hand (or the page held for「轮到你说」): closing the definition leaves it be.
+  const holdStill = () => { loop.clearGap(); clearOneShot(); resumeAfter.current = false; resumeLoopAt.current = -1; };
   const togglePlay = () => {
     const v = videoRef.current;
     if (!v || busy()) return;
-    loop.clearGap(); clearOneShot();
-    resumeAfter.current = false; // played / paused by hand: closing the definition leaves it be
-    resumeLoopAt.current = -1;
-    if (v.paused) v.play().catch(() => {}); else v.pause();
+    holdStill();
+    if (v.paused) v.play().catch(() => {}); else { v.pause(); turn.notePause(); } // only this pause offers「轮到你说」
   };
   const jump = (i: number) => { if (i >= 0 && i < lines.length) seek(lines[i].startTime, true); };
   // Previous = the line before the one on screen; in the gap after a line, that line itself.
@@ -179,6 +178,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   useEffect(() => { resetCondensedGuard(condensedGuard.current); }, [record.id]);
   const lastSaved = useRef(0);
   const onTime = () => {
+    if (turnHeld.current) return;
     checkClock();
     const v = videoRef.current;
     if (!v) return;
@@ -229,6 +229,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     pauseForLookup();
     lookLine.current = line;
     if (!fromList) {
+      turn.host.noteLooked(line, word);
       setLooked(l => (l.some(x => x.word.toLowerCase() === word.toLowerCase()) ? l : [...l, { word, line }]));
     }
     lookup(word, line.text, aroundOf(lines, lines.indexOf(line)));
@@ -275,6 +276,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const wordToAnki = async (word: string, definition: string, example?: string) => {
     if (!lookLine.current) return;
     loop.clearGap();
+    exposureBreak(videoRef.current); // what played up to here counts; the clip that borrows the player never does
     wordRecording.current = true;
     try { await handleWordToAnki(word, definition, lookLine.current, example); } finally { wordRecording.current = false; }
   };
@@ -320,7 +322,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     onSwitchWay?.(way, sec);
   };
   const onEnded = () => {
-    if (busy()) return; // an Anki clip ran to the very end: not a finished watch
+    if (busy() || turnHeld.current) return; // an Anki clip ran to the very end / the overlay holds it: not a finished watch
     if (tryEndLoop()) return;
     loop.clearGap();
     loop.resetPlays();
@@ -341,7 +343,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   // --- Keys (ReviewSession, while open, keeps every key to itself) ---
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229 || drill || tutorTarget || editIndex !== null) return;
+    if (e.isComposing || e.keyCode === 229 || drill || tutorTarget || editIndex !== null || turn.open) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (loose(e, 'watch.close')) {
       if (def.word !== null || summary || full) e.preventDefault(); // a rebound key mustn't also press a focused button
@@ -382,32 +384,17 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // The back button shows only with the pointer near the top, the controls only near the
-  // bottom (or on them, menus included); both show for a moment on entry so they can be found.
-  // The controls hold still while the pointer is on the subtitle band or a definition is open:
-  // they move the subtitle, and a subtitle that jumps away from the pointer can't be clicked.
-  // The pointer itself hides after a still moment while playing.
-  const idle = useRef(0);
-  const onMove = (e: React.MouseEvent) => {
-    const el = e.target as Element;
-    const inList = !!el.closest?.('[data-watch-list]'); // the list is beside the picture, not on it
-    const top = !inList && (e.clientY < TOP_ZONE || !!el.closest?.('header'));
-    const hold = def.word !== null || !!el.closest?.('[data-watch-line], [data-subtitle-mask]'); // the mask: reaching its lower edge mustn't bring the bar over it
-    setNear(n => {
-      const bottom = hold ? n.bottom : !inList && (e.clientY > window.innerHeight - BOTTOM_ZONE || !!el.closest?.('footer'));
-      return n.top === top && n.bottom === bottom ? n : { top, bottom };
-    });
-    setAwake(true);
-    window.clearTimeout(idle.current);
-    idle.current = window.setTimeout(() => setAwake(false), IDLE_MS);
-  };
-  useEffect(() => {
-    const id = window.setTimeout(() => setIntro(false), IDLE_MS);
-    return () => { window.clearTimeout(id); window.clearTimeout(idle.current); };
-  }, []);
-  const showTop = intro || near.top;
-  const showBottom = intro || near.bottom || prefs.pin;
-  const hideCursor = !awake && playing && !near.top && !near.bottom;
+  const light = useLightPhrases({
+    record: liveRecord, lines, pref: 'watchPhraseMarks', shown: prefs.subs === 'show', lineOnScreen: shown?.id ?? null,
+    pause: pauseForLookup, resume: unpause, onWord: (w, l) => onWord(w, l),
+    onTry: p => turn.host.tryPlace(p), onOpenPlace: p => turn.host.notePicked(p), exprBtn: p => turn.host.keepPhrase(p),
+  });
+  const turn = useWatchTurn({
+    record: liveRecord, lines, data: light.data, foreign: light.foreign, lang: dictLang, videoRef, busy, closeDef, summary, trans: cachedTrans, held: turnHeld,
+    holdStill: () => { holdStill(); shadow.clearGap(); shadow.stopMine(); },
+    blocked: !!drill || summary || def.word !== null || !!light.popover || recording || !!tutorTarget || editIndex !== null,
+  });
+  const { onMove, onLeave, showTop, showBottom, hideCursor } = useWatchChrome({ holding: def.word !== null || !!light.popover, pin: prefs.pin, playing, flash: turn.flash });
 
   const isSaved = !!target && savedIds.has(target.id);
   const mySaved = savedItems.filter(l => mine.includes(l.id));
@@ -415,7 +402,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const legend = watchLegend(key, t, ankiReady);
 
   return (
-    <div className={`fixed inset-0 bg-black select-none ${hideCursor ? 'cursor-none' : ''}`} onMouseMove={onMove} onMouseLeave={() => setNear(n => ({ top: false, bottom: def.word !== null && n.bottom }))}>
+    <div className={`fixed inset-0 bg-black select-none ${hideCursor ? 'cursor-none' : ''}`} onMouseMove={onMove} onMouseLeave={onLeave}>
       <div className="absolute inset-y-0 left-0" style={{ right: prefs.list ? `${listPct}%` : 0 }}>
       <video ref={videoRef} crossOrigin="anonymous" src={videoSrcFromPath(record.videoPath!)} className="absolute inset-0 w-full h-full object-contain"
         onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded}
@@ -436,12 +423,14 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
           className="h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[42%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade disabled:opacity-60">
           <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{record.displayName}</span>
         </button>
-        {onSwitchWay && <WayBar current="watch" record={liveRecord} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" disabled={recording} blocked={recording || wordRecording.current || !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null} onSelect={switchWay} />}
+        {onSwitchWay && <WayBar current="watch" record={liveRecord} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" disabled={recording} blocked={recording || wordRecording.current || !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || turn.open} onSelect={switchWay} />}
         {onSwitchWay && <span className="w-28 min-w-0 shrink-[99] pointer-events-none" />}
       </header>
 
       {toast.view}
       {snap.view}
+      {light.popover}
+      {turn.view}
       {recording && (
         <div className="absolute left-1/2 -translate-x-1/2 top-5 z-20 pointer-events-none">
           <Stamp tone="accent-soft" className="!px-3 !py-1.5 !text-sm blink">{t('transport.recordingBanner')}</Stamp>
@@ -454,19 +443,20 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
           <WatchLine key={shown.id} videoId={record.id} ja={dictLang === 'ja'} text={shown.text}
             trans={prefs.watchTrans ? cachedTrans?.[cur.at] ?? null : null}
             subs={prefs.subs} revealed={revealed === shown.id}
-            onReveal={() => setRevealed(shown.id)} onWord={w => onWord(w, shown)} onPress={pauseForLookup} onCancel={unpause} />
+            onReveal={() => setRevealed(shown.id)} onWord={(w, span) => { light.notePicked(shown, w); if (span) turn.noteDrag(shown, span[0], span[1]); onWord(w, shown); }} onPress={pauseForLookup} onCancel={unpause}
+            mark={light.markOf(shown)} onPhrase={light.onPhrase} />
         </div>
       )}
       <WatchShadowOverlay shadow={shadow} showBottom={showBottom} hasTarget={!!target} />
 
       <WatchControls
-        showBottom={showBottom} time={time} duration={duration} playing={playing} recording={recording}
+        showBottom={showBottom} time={time} duration={duration} playing={playing} recording={recording} extra={turn.entry}
         isSaved={isSaved} hasTarget={!!target} loopOn={loop.loopOn} loopTimes={loop.times} full={full}
         onSeek={sec => { resetCondensedGuard(condensedGuard.current); seek(sec); }} onSave={save} onReplay={replay} onTogglePlay={togglePlay}
         onToggleLoop={onToggleLoop} onToggleFull={toggleFull} prefs={prefs} setPrefs={setPrefs}
         toggleAutoPause={toggleAutoPause} toggleBilingual={toggleBilingual} speed={speed} setSpeed={setSpeed}
         ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
-        onAskTutor={tutorReady ? openWatchTutor : undefined} maskItems={[...snap.items, ...maskItems]} keyOf={key} legend={legend}
+        onAskTutor={tutorReady ? openWatchTutor : undefined} maskItems={[...lightMenuItems(light.toggle, t('phrases.hints')), ...snap.items, ...maskItems]} keyOf={key} legend={legend}
       />
       </div>
 
@@ -481,7 +471,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
         def={def} lookLine={lookLine.current} recording={recording} ankiReady={ankiReady}
         onCloseLookup={closeLookup} onWordToAnki={wordToAnki} onExplain={explain} onKeepWord={keepWord}
         onAskTutorFromDef={tutorReady ? openDefTutor : undefined}
-        drill={drill} onCloseDrill={() => setDrill(null)}
+        drill={drill} onCloseDrill={() => setDrill(null)} summaryTop={turn.summaryTop} defFooter={turn.defFooter(def.word)}
         tutorTarget={tutorTarget} onCloseTutor={closeTutor}
         editIndex={editIndex} onSavedEdit={onSavedEdit} onCloseEdit={closeEditLine}
       />

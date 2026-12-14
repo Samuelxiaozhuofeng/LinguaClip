@@ -10,7 +10,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) fn valid_kind(kind: &str) -> bool {
-  kind == "words" || kind == "cloze" || kind == "breakdown" || kind == "segments" || kind == "levels" || kind == "trans" || kind == "keywords" || kind == "phrases" || kind == "topics"
+  kind == "words" || kind == "cloze" || kind == "breakdown" || kind == "segments" || kind == "levels" || kind == "trans" || kind == "keywords" || kind == "phrases" || kind == "phrasework" || kind == "topics"
 }
 
 fn cache_path(id: &str, kind: &str) -> Result<PathBuf, String> {
@@ -41,6 +41,18 @@ pub fn write_cache(id: String, kind: String, text: String) -> Result<(), String>
   Ok(())
 }
 
+// One cache file deleted outright (the phrases' progress file once the whole file is written).
+// Already gone is fine.
+#[tauri::command]
+pub fn remove_cache(id: String, kind: String) -> Result<(), String> {
+  let dest = cache_path(&id, &kind)?;
+  match fs::remove_file(&dest) {
+    Ok(()) => Ok(()),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -66,10 +78,19 @@ mod tests {
     assert!(valid_kind("trans"));
     assert!(valid_kind("keywords"));
     assert!(valid_kind("phrases"));
+    assert!(valid_kind("phrasework"));
     assert!(valid_kind("topics"));
     assert!(!valid_kind("json"));
     assert!(!valid_kind("cloze.json"));
     assert!(!valid_kind("../cloze"));
+  }
+
+  // The phrases' progress file is a local cache: never a WebDAV path (docs/phrases.md).
+  #[test]
+  fn phrasework_never_syncs() {
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    assert!(crate::sync_webdav::validate_rel_path(&format!("caches/{id}.phrases.json.gz")).is_ok());
+    assert!(crate::sync_webdav::validate_rel_path(&format!("caches/{id}.phrasework.json.gz")).is_err());
   }
 
   #[test]

@@ -187,7 +187,8 @@ export async function listenDragDrop(handler: DragDropHandler): Promise<Unlisten
   });
 }
 
-export type CacheKind = 'words' | 'cloze' | 'breakdown' | 'segments' | 'levels' | 'trans' | 'keywords' | 'phrases' | 'topics';
+// phrasework: phrases found so far, batch by batch (utils/phrasePrep.ts); never synced.
+export type CacheKind = 'words' | 'cloze' | 'breakdown' | 'segments' | 'levels' | 'trans' | 'keywords' | 'phrases' | 'phrasework' | 'topics';
 
 // ~/Movies/LinguaClip on macOS, ~/Videos/LinguaClip on Windows; must match
 // own_dir() in src-tauri/src/paths.rs.
@@ -213,6 +214,11 @@ export async function writeCacheText(id: string, kind: CacheKind, text: string):
   await invoke('write_cache', { id, kind, text });
 }
 
+// One cache file gone for good (not to the Trash): a missing one is fine.
+export async function removeCacheText(id: string, kind: CacheKind): Promise<void> {
+  await invoke('remove_cache', { id, kind });
+}
+
 // Files that belong to a record besides the video: its .srt (generated ones sit
 // in ~/Movies/LinguaClip, hand-picked ones usually beside the video) and our
 // word/cloze/breakdown/segments/levels/trans/keywords/phrases caches. Only paths that exist.
@@ -230,7 +236,7 @@ export async function cacheFilePaths(id: string): Promise<string[]> {
   return existing(await cachePaths(id));
 }
 
-const cachePaths = (id: string) => Promise.all((['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'topics'] as const).map(k => cacheFilePath(id, k)));
+const cachePaths = (id: string) => Promise.all((['words', 'cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases', 'phrasework', 'topics'] as const).map(k => cacheFilePath(id, k)));
 
 async function existing(paths: string[]): Promise<string[]> {
   const unique = [...new Set(paths)];

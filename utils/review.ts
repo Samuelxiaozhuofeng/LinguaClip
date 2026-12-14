@@ -359,6 +359,8 @@ export const deleteVideoCards = async (videoId: string, keep = false): Promise<s
   };
   await finished(t);
   void purgeSpeakDrillVideo(videoId).catch(console.error);
+  // 「我的表达」: this material's sources / exposure / log references go, the expressions stay (loaded late: no import cycle).
+  void import('./speakDrill/exprStore').then(m => m.purgeExprVideos([videoId])).catch(console.error);
   changed();
   SM.notifySyncDirty();
   return kept;

@@ -92,12 +92,14 @@ await build({
       // Re-transcription has its own test (test-retranscribe.mjs, dev/e2e/checks/retranscribe.mjs).
       b.onResolve({ filter: /\.\/retranscribe$/ }, a => ({ path: a.path, namespace: 'redo' }));
       b.onLoad({ filter: /.*/, namespace: 'redo' }, () => ({ contents: 'export const finishRetranscribe = async () => null;' }));
-      b.onResolve({ filter: /\.\/(breakdownPrep|keywordPrep|clozePrep|jaSegments|syncAudio)$/ }, a => ({ path: a.path, namespace: 'prep' }));
+      b.onResolve({ filter: /\.\/(breakdownPrep|keywordPrep|phrasePrep|clozePrep|jaSegments|syncAudio)$/ }, a => ({ path: a.path, namespace: 'prep' }));
       b.onLoad({ filter: /.*/, namespace: 'prep' }, () => ({
         contents: `
           export const prepareBreakdowns = async () => { globalThis.__preps.push('breakdown'); };
           export const keywordsOn = () => false;
           export const prepareKeywords = async () => { globalThis.__preps.push('keywords'); };
+          export const phraseImportOn = () => false; // test-phrase-import.mjs checks this path
+          export const preparePhrases = async () => { globalThis.__preps.push('phrases'); };
           export const linesOf = () => [];
           export const prepareCloze = async () => { globalThis.__preps.push('cloze'); };
           export const jaCheckOn = () => false;

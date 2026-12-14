@@ -11,6 +11,8 @@ import { enSettings } from './i18n/en/settings';
 import { enKeybindings } from './i18n/en/keybindings';
 import { enSyncBackup } from './i18n/en/syncBackup';
 import { enSpeak } from './i18n/en/speak';
+import { enTurn } from './i18n/en/turn';
+import { enExpr } from './i18n/en/expr';
 import { enPicture } from './i18n/en/picture';
 import { enPictureSync } from './i18n/en/pictureSync';
 import { enMobileStudy } from './i18n/en/mobileStudy';
@@ -27,6 +29,8 @@ export const en = {
   ...enKeybindings,
   ...enSyncBackup,
   ...enSpeak,
+  ...enTurn,
+  ...enExpr,
   ...enPicture,
   ...enPictureSync,
   ...enMobileStudy,

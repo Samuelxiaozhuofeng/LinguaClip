@@ -193,6 +193,7 @@ export function useSpeakDrillKeys(opts: {
 
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (document.querySelector('[data-turn-drill]')) return; // 「我的表达」的接话浮层开着：按键全归它（Esc 不退出首页）
       const cur = ref.current;
       const inside = cur.rootRef.current?.contains(e.target as Node) ?? false;
 

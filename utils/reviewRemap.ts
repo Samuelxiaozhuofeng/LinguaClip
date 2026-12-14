@@ -358,6 +358,9 @@ export async function remapVideoCards(
     committedSubsAt = written.subsAt ?? committedSubsAt;
   }
 
+  // 「我的表达」: the old version's exposure is void and its sources are found again (or disabled) — only once really committed.
+  if (written) void import('./speakDrill/exprStore').then(m => m.reviseExprVideo(videoId, committedText)).catch(console.error);
+
   // Phase 4: only clear pending after both IDB writes have committed.
   clearPending();
   notifyReviewChanged();

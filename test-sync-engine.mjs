@@ -373,9 +373,11 @@ await build({
       export * from './utils/syncClock';
       export * from './utils/syncMeta';
       export { saveVideoToDB, getAllVideosFromDB, getVideoFromDB } from './utils/fileSystemAccess';
-      export { addLine, recordOutcome, deleteCards, getAllCards, setClip, readAll, subscribeCards, lineCardId } from './utils/review';
+      export { addLine, recordOutcome, deleteCards, getAllCards, setClip, readAll, subscribeCards, lineCardId, deleteVideoCards } from './utils/review';
+      export { deleteVideoFromDB } from './utils/fileSystemAccess';
       export { setWatchPos, getWatchPos, saveWatchPrefs, getWatchPrefs, savePracticeConfig, getPracticeConfig } from './utils/storage';
       export { countLine, getDays, readDaysDev } from './utils/today';
+      export { resolveSource } from './utils/speakDrill/exprEdit';
     `,
     resolveDir: '.',
     loader: 'ts',
@@ -1500,4 +1502,127 @@ const runOptsFor = (dev, over = {}) => ({
   }
 }
 
-console.log('test-sync-engine: all 14 scenarios passed (including L2b audio relay A/B/C & R2 race/protocol regressions)');
+// =========================================================================
+// 「我的表达」: the three rows stay on this device (never in a snapshot), and a delete that
+// arrives by sync clears that material's sources, exposure and log references here.
+// =========================================================================
+{
+  cloud.reset();
+  const devA = makeDeviceEnv('EA', 'mac', '/Users/amy/Movies/LinguaClip');
+  const devB = makeDeviceEnv('EB', 'mac', '/Users/bob/Movies/LinguaClip');
+  const metaOf = dev => dev.dbs.get('linguaclip_review')?.get('meta');
+  const exprRows = () => {
+    const src = { videoId: 've', srt: M.srtHash(SRT_1), line: 0, at: 0, len: 5, start: 1, end: 3, text: 'Hello world.', addedAt: 5 };
+    const keepSrc = { ...src, videoId: 'other', srt: 'x' };
+    return [
+      { id: 'speaking_expr', v: 1, items: {
+        e1: { id: 'e1', key: 'en|hello|hi', lang: 'en', base: 'hello', text: 'Hello', meaning: 'hi', sources: [src], addedAt: 5, sched: { stage: 1, dueAt: 9 } },
+        e2: { id: 'e2', key: 'en|world|w', lang: 'en', base: 'world', text: 'world', meaning: 'w', sources: [src, keepSrc], addedAt: 5, sched: { stage: 0, dueAt: 9 } },
+      } },
+      { id: 'speaking_expr_log', v: 1, items: { e1: { entries: [{ r: 'r1', a: 'a1', l: 'e1', at: 6, way: 'voice', hint: 0, saw: false, trans: false, use: 'used', by: 'me', again: false, alone: true, topic: { videoId: 've', line: 0 } }], alone: 1 } } },
+      { id: 'speaking_expr_seen', v: 1, items: { ve: { srt: M.srtHash(SRT_1), media: 'm', at: 6, sound: [[0, 3, 6]] }, other: { srt: 'x', media: 'm', at: 6, text: [[0, 1, 6]] } } },
+    ];
+  };
+
+  activeDev = devA;
+  await M.testAndEnableSync(DAV_CFG);
+  await M.saveVideoToDB(makeVideoRec('ve', SRT_1, { videoPath: '/Users/amy/Movies/LinguaClip/ve.mp4' }));
+  await M.addLine({ videoId: 've', videoName: 've.mp4', text: 'Hello world.', start: 1, end: 3 }, 'saved');
+  for (const r of exprRows()) metaOf(devA).set(r.id, r);
+  M.savePracticeConfig({ ...M.getPracticeConfig(), speakDrill: true, turnDrill: true, myExpr: true }); // the switch is this computer's own
+  assert.equal((await M.runWebDavSync(runOptsFor(devA, { manual: true }))).status, 'ok');
+  const up = [...cloud.files.values()].map(f => String(f.content)).join('\n');
+  assert.ok(up.includes('Hello world.'), 'the snapshot was written');
+  assert.equal(/speaking_expr|en\|hello\|hi/.test(up), false, 'expression rows never go into the WebDAV snapshot');
+  // The offline pack is built from the same local snapshot: nothing of theirs in it either.
+  const snapA = await M.buildLocalSnapshot({ platform: 'mac', ownDir: devA.ownDir, clipPacks: [], lastMergedAt: 0 });
+  assert.equal(/speaking_expr|en\|hello\|hi/.test(JSON.stringify(snapA)), false, 'expression rows never go into a local snapshot (offline pack)');
+
+  activeDev = devB;
+  await M.testAndEnableSync(DAV_CFG);
+  assert.equal((await M.runWebDavSync(runOptsFor(devB, { manual: true }))).status, 'ok');
+  assert.ok(await M.getVideoFromDB('ve'), 'B got the material');
+  assert.equal([...(metaOf(devB)?.keys() ?? [])].some(k => String(k).startsWith('speaking_expr')), false, 'B received no expression rows');
+  assert.equal(M.getPracticeConfig().speakDrill, true, 'practice settings do travel (so the next check means something)');
+  assert.equal(M.getPracticeConfig().myExpr, undefined, 'the 「我的表达」 switch does not travel');
+  for (const r of exprRows()) metaOf(devB).set(r.id, r); // B collected its own expressions from the same material
+
+  activeDev = devA;
+  await M.deleteVideoFromDB('ve');
+  await M.deleteVideoCards('ve');
+  await new Promise(r => setTimeout(r, 20)); // A's own purge (fire-and-forget) settles before we switch devices
+  assert.equal((await M.runWebDavSync(runOptsFor(devA, { manual: true }))).status, 'ok');
+
+  activeDev = devB;
+  assert.equal((await M.runWebDavSync(runOptsFor(devB, { manual: true }))).status, 'ok');
+  assert.equal(await M.getVideoFromDB('ve') ?? null, null, 'the delete reached B');
+  await new Promise(r => setTimeout(r, 20)); // the purge is fire-and-forget after the merge
+  const ex = metaOf(devB).get('speaking_expr').items;
+  assert.ok(ex.e1 && ex.e2, 'expressions stay after their material is deleted');
+  assert.deepEqual(ex.e1.sources, [], 'sources of the deleted material are gone');
+  assert.equal(ex.e1.lost, true, 'with no source left it is marked 原声不可用');
+  assert.deepEqual(ex.e2.sources.map(x => x.videoId), ['other'], 'sources from other materials stay');
+  assert.equal(ex.e2.lost, undefined, 'still has a source, not lost');
+  assert.equal(metaOf(devB).get('speaking_expr_log').items.e1.entries[0].topic, undefined, 'log reference to the deleted material is cleared');
+  assert.deepEqual(Object.keys(metaOf(devB).get('speaking_expr_seen').items), ['other'], 'exposure of the deleted material is cleared');
+  // A purged its own on the local delete as well.
+  assert.deepEqual(metaOf(devA).get('speaking_expr').items.e1.sources, [], 'local delete clears sources too');
+  console.log('PASS 「我的表达」 rows stay local; a synced delete clears their sources');
+}
+
+// =========================================================================
+// 「我的表达」: a subtitle revision that arrives by sync is handled like a local one — old exposure
+// void, log line numbers dropped, sources found again in the new version (S1 → S2 → S3, +6 s each).
+// =========================================================================
+{
+  cloud.reset();
+  const devA = makeDeviceEnv('RA', 'mac', '/Users/amy/Movies/LinguaClip');
+  const devB = makeDeviceEnv('RB', 'mac', '/Users/bob/Movies/LinguaClip');
+  const metaOf = dev => dev.dbs.get('linguaclip_review')?.get('meta');
+  const ts = s => `00:00:${String(Math.floor(s)).padStart(2, '0')},000`;
+  const srt = shift => `1\n${ts(1 + shift)} --> ${ts(3 + shift)}\nHello world.\n\n2\n${ts(4 + shift)} --> ${ts(6 + shift)}\nSecond line.\n`;
+  const S1 = srt(0), S2 = srt(6), S3 = srt(12);
+  const linesOf = shift => [{ text: 'Hello world.', start: 1 + shift, end: 3 + shift }, { text: 'Second line.', start: 4 + shift, end: 6 + shift }];
+  const syncAs = async dev => { activeDev = dev; assert.equal((await M.runWebDavSync(runOptsFor(dev, { manual: true }))).status, 'ok'); };
+  const settle = () => new Promise(r => setTimeout(r, 20)); // the 「我的表达」 follow-up is fire-and-forget after the merge
+
+  activeDev = devA;
+  await M.testAndEnableSync(DAV_CFG);
+  await M.saveVideoToDB(makeVideoRec('vr', S1, { videoPath: '/Users/amy/Movies/LinguaClip/vr.mp4' }));
+  await syncAs(devA);
+  activeDev = devB;
+  await M.testAndEnableSync(DAV_CFG);
+  await syncAs(devB);
+  assert.ok(await M.getVideoFromDB('vr'), 'B got the material');
+  const src = { videoId: 'vr', srt: M.srtHash(S1), line: 0, at: 0, len: 5, start: 1, end: 3, text: 'Hello world.', addedAt: 5 };
+  metaOf(devB).set('speaking_expr', { id: 'speaking_expr', v: 1, items: { e1: { id: 'e1', key: 'en|hello|hi', lang: 'en', base: 'hello', text: 'Hello', meaning: 'hi', sources: [src], addedAt: 5, sched: { stage: 1, dueAt: 9 } } } });
+  metaOf(devB).set('speaking_expr_log', { id: 'speaking_expr_log', v: 1, items: { e1: { entries: [{ r: 'r1', a: 'a1', l: 'a1', at: 6, way: 'spoken', hint: 0, saw: false, trans: false, use: 'used', by: 'user', again: false, alone: true, topic: { videoId: 'vr', line: 1 } }], alone: 1 } } });
+  metaOf(devB).set('speaking_expr_seen', { id: 'speaking_expr_seen', v: 1, items: { vr: { srt: M.srtHash(S1), media: 'm', at: 6, sound: [[0, 6, 6]] } } });
+
+  activeDev = devA;
+  await M.saveVideoToDB(makeVideoRec('vr', S2, { videoPath: '/Users/amy/Movies/LinguaClip/vr.mp4', lastPracticed: Date.now() + 1000 }));
+  await syncAs(devA);
+  await syncAs(devB);
+  assert.equal((await M.getVideoFromDB('vr')).subtitleText, S2, 'B took the revised subtitles');
+  await settle();
+  let e1 = metaOf(devB).get('speaking_expr').items.e1;
+  assert.equal(e1.sources[0].srt, M.srtHash(S2), 'the source follows the synced revision');
+  assert.equal(e1.sources[0].start, 7, 'its line times are the new version\'s');
+  assert.equal(e1.sources[0].off, undefined, 'found again, not disabled');
+  assert.equal(metaOf(devB).get('speaking_expr_seen'), undefined, 'the old version\'s exposure is void');
+  assert.equal(metaOf(devB).get('speaking_expr_log').items.e1.entries[0].topic, undefined, 'the log\'s line number (old version) is dropped');
+
+  activeDev = devA;
+  await M.saveVideoToDB(makeVideoRec('vr', S3, { videoPath: '/Users/amy/Movies/LinguaClip/vr.mp4', lastPracticed: Date.now() + 2000 }));
+  await syncAs(devA);
+  await syncAs(devB);
+  await settle();
+  e1 = metaOf(devB).get('speaking_expr').items.e1;
+  assert.equal(e1.sources[0].srt, M.srtHash(S3));
+  assert.equal(e1.sources[0].start, 13, 'step by step it keeps up (S1 → S3 at once would be 12 s away: never found)');
+  assert.deepEqual(M.resolveSource(e1.sources[0], { srt: M.srtHash(S3), lines: linesOf(12) }), { line: 0, at: 0 });
+  assert.equal(M.resolveSource(src, { srt: M.srtHash(S3), lines: linesOf(12) }), null, 'without the S2 step the source would be lost');
+  console.log('PASS 「我的表达」 a synced subtitle revision moves sources and voids old exposure');
+}
+
+console.log('test-sync-engine: all 15 scenarios passed (including L2b audio relay A/B/C & R2 race/protocol regressions)');

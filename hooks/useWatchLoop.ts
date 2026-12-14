@@ -4,6 +4,7 @@ import type { Subtitle } from '../types';
 import { lineAt, lineEnded } from '../utils/srtParser';
 import { LOOP_GAP_MS, type LoopTimes, pageLoopHeld, useLoop } from '../utils/loop';
 import type { DictKey } from '../utils/i18n';
+import { exposureBreak } from '../utils/exposure';
 
 // Watch page single-line loop and playback clock: page-local on/off (always defaults to off on
 // entry, never writes global linguaclip_loop.on), shared repeat count from utils/loop, plus
@@ -41,6 +42,9 @@ export function shouldLoopAtVideoEnd(p: WatchLineEndInput & {
   if (!stillInLastLine) return false;
   return decideWatchLineEnd(p) === 'loop';
 }
+
+// Every programmatic jump of the main player: what played up to here counts as seen, the jump never does.
+const setTime = (v: HTMLMediaElement, sec: number) => { exposureBreak(v); v.currentTime = sec; };
 
 export function useWatchLoop() {
   const [loopOn, setLoopOn] = useState(false);
@@ -172,7 +176,7 @@ export function useWatchClock(opts: {
     heldAt.current = -1;
     completedAt.current = -1;
     const to = Math.max(0, Math.min(sec, Number.isFinite(v.duration) ? v.duration - 0.05 : sec));
-    v.currentTime = to;
+    setTime(v, to);
     prevT.current = to;
     lastPlayT.current = to;
     if (play) v.play().catch(() => {});
@@ -193,7 +197,7 @@ export function useWatchClock(opts: {
     oneShotRef.current = { lineId: line.id, index, startTime: line.startTime, endTime: line.endTime };
     pinnedRef.current = null;
     const to = Math.max(0, Math.min(line.startTime, Number.isFinite(v.duration) ? v.duration - 0.05 : line.startTime));
-    v.currentTime = to;
+    setTime(v, to);
     prevT.current = to;
     lastPlayT.current = to;
     if (index >= 0) o.onCur(index, true);
@@ -221,7 +225,7 @@ export function useWatchClock(opts: {
         oneShotRef.current = null;
         const back = Math.max(oneShot.startTime, oneShot.endTime - 0.02);
         v.pause();
-        v.currentTime = back;
+        setTime(v, back);
         prevT.current = back;
         lastPlayT.current = back;
         const atBack = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, back);
@@ -267,7 +271,7 @@ export function useWatchClock(opts: {
         const line = o.lines[was];
         const back = Math.max(line.startTime, line.endTime - 0.02);
         v.pause();
-        v.currentTime = back;
+        setTime(v, back);
         prevT.current = back;
         lastPlayT.current = back;
         heldAt.current = was;
@@ -283,7 +287,7 @@ export function useWatchClock(opts: {
           const back = Math.max(o.lines[was].startTime, o.lines[was].endTime - 0.02);
           v.pause();
           heldAt.current = was;
-          v.currentTime = back;
+          setTime(v, back);
           prevT.current = back;
           lastPlayT.current = back;
         } else {
@@ -311,7 +315,7 @@ export function useWatchClock(opts: {
       oneShotRef.current = null;
       const endCap = Number.isFinite(v.duration) ? Math.min(oneShot.endTime, v.duration) : oneShot.endTime;
       const back = Math.max(oneShot.startTime, endCap - 0.05);
-      v.currentTime = back;
+      setTime(v, back);
       prevT.current = back;
       lastPlayT.current = back;
       const atBack = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, back);
@@ -352,7 +356,7 @@ export function useWatchClock(opts: {
     // Step slightly off `duration` so manual Space / lookup unpause during the gap doesn't restart at 0:00.
     const endCap = Number.isFinite(v.duration) ? Math.min(line.endTime, v.duration) : line.endTime;
     const back = Math.max(line.startTime, endCap - 0.05);
-    v.currentTime = back;
+    setTime(v, back);
     prevT.current = back;
     lastPlayT.current = back;
     heldAt.current = lastIdx;

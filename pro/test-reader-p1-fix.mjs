@@ -164,7 +164,7 @@ runCase('P1-1 partial mark dispatch', () => {
   assert.equal(phraseClicks[0].base, '打退堂鼓');
 });
 
-// P1-2: Tall multi-line subtitle scrolled to top of scroll container:
+// P1-2 (listening page rows, the only ones with a `···` menu now): tall multi-line subtitle scrolled to top of scroll container:
 // `···` trigger is at the top of the row (lots of space below, almost none above) -> menu MUST open downward (up=false), NOT upward!
 runCase('P1-2 tall row top menu direction', () => {
   const sub = { id: 2, startTime: 5, endTime: 15, text: 'A very long subtitle wrapping across many lines.' };
@@ -187,7 +187,7 @@ runCase('P1-2 tall row top menu direction', () => {
     line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(),
     playing: true, saved: false, hasTrans: false, canTranslate: false, transOpen: false, transText: null, transPending: false,
     onWord: () => {}, onListen: () => {}, onTrans: () => {}, onSave: () => {},
-    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {},
+    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {}, onPick: () => {},
   }));
   // Attach mock rowRef (tall row whose bottom=820 > 900-190=710)
   if (tree.props.ref) tree.props.ref.current = fakeRow;
@@ -200,7 +200,7 @@ runCase('P1-2 tall row top menu direction', () => {
     line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(),
     playing: true, saved: false, hasTrans: false, canTranslate: false, transOpen: false, transText: null, transPending: false,
     onWord: () => {}, onListen: () => {}, onTrans: () => {}, onSave: () => {},
-    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {},
+    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {}, onPick: () => {},
   }));
   menuNode = walk(tree).find(n => n.type?.name === 'Menu');
   assert.equal(menuNode.props.up, false, 'Tall row at top of scroll container must open Menu downward (not clipped at top)');
@@ -216,7 +216,7 @@ runCase('P1-2 tall row top menu direction', () => {
     line: sub, ja: false, jaVersion: 0, kana: false, looked: new Set(),
     playing: true, saved: false, hasTrans: false, canTranslate: false, transOpen: false, transText: null, transPending: false,
     onWord: () => {}, onListen: () => {}, onTrans: () => {}, onSave: () => {},
-    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {},
+    onAskTutor: () => {}, onSimplify: () => {}, onEditLine: () => {}, onPick: () => {},
   }));
   menuNode = walk(tree).find(n => n.type?.name === 'Menu');
   assert.equal(menuNode.props.up, true, 'Trigger near bottom of scroll container must flip Menu upward');

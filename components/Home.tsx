@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { MoreHorizontal, Loader2 } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
-import { getHomeLayout, getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, type LibraryFilter } from '../utils/storage';
+import { getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, type LibraryFilter } from '../utils/storage';
 import { cardFinished, cardModeKey, cardWhere } from '../utils/lastWayCard';
 import { isImage, isTextOnly } from '../utils/mediaKind';
 import { epubSupported, fileNameFromPath, isPictureFile, isVideoFile, listenDragDrop } from '../utils/desktop';
@@ -28,17 +28,12 @@ import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { audioSyncBadgeText, audioSyncMenuItem } from './SyncAudioMenu';
 import { KeepOldSubtitles, retranscribeMenuItem } from './RetranscribeMenu';
-import { STAGE_KEYS, buildShelfPositions, composeShelf, entryRecord, filterCounts, matchesLibraryFilter, onlyOneKeyFor, pickHomeLead, shelfHeadingKey, splitShelfLead } from './HomeShelfHelpers';
+import { STAGE_KEYS, buildShelfPositions, composeShelf, entryRecord, filterCounts, matchesLibraryFilter, pickHomeLead } from './HomeShelfHelpers';
 import { deleteRecordFlow } from './homeDelete';
-import TodayBar from './TodayBar';
 import GrowthArchiveModal from './GrowthArchiveModal';
 import HomeEmpty from './HomeEmpty';
 import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
-import HomeCoverView from './HomeCoverView';
-import HomeGroupedView from './HomeGroupedView';
-import HomeGalleryView from './HomeGalleryView';
-import HomeWorkbenchView from './HomeWorkbenchView';
 import HomeFocusView from './HomeFocusView';
 import HomeLibraryView from './HomeLibraryView';
 import type { HomeLayoutProps } from './HomeLayoutParts';
@@ -123,7 +118,6 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
   }, [pictureAsked, pictureWordsOn, onPictureHandled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasAi = canCloze();
-  const homeLayout = getHomeLayout(); // Settings unmounts Home, so reading once per render is enough
   const sectionLength = getPracticeConfig().sectionLength;
   const vocabPcts = useRecordsVocabPct(videos);
   const shelfPosition = useMemo(() => buildShelfPositions(videos, !!Listen), [videos, sectionLength]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -336,12 +330,6 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     );
   };
 
-  const { leadEntry, restEntries: shelfEntries } = useMemo(
-    () => splitShelfLead(entries, e => e.kind === 'single' && isImage(e.record) && finished(e.record)),
-    [entries, homePic.picCardSlots],
-  );
-  const shelfHeading = shelfHeadingKey(activeFilter, !!leadEntry);
-  const onlyOneKey = onlyOneKeyFor(activeFilter);
   const filterTabs: [LibraryFilter, DictKey, number][] = [
     ['all', 'home.filterAll', counts.all],
     ['video', 'home.filterVideo', counts.video],
@@ -355,22 +343,12 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     }))} />
   ) : null;
 
-  // One lead for the focus card and the "Today" bar's after-review resume: never depends on the filter.
+  // The one lead (「上次学习」): never depends on the filter.
   const homeLead = useMemo(() => pickHomeLead(allRecords, finished, vocabPcts), [allRecords, vocabPcts, shelfPosition, homePic.picCardSlots]); // eslint-disable-line react-hooks/exhaustive-deps
   const homeLeadRecord = homeLead && entryRecord(homeLead);
-  const todayBarWith = (right?: React.ReactNode) => (
-    <TodayBar lead={homeLeadRecord && !finished(homeLeadRecord) ? homeLeadRecord : undefined} records={allRecords} vocabPcts={vocabPcts} mode={cardMode} onResume={v => onResume(v, lastMode(v))} onChanged={loadVideos} right={right} />
-  );
-
   const layoutProps: HomeLayoutProps = {
-    filterSeg,
-    leadEntry,
-    shelfEntries,
-    shelfHeading,
-    onlyOneKey,
     remembered,
     onOpenArchive: () => setArchiveOpen(true),
-    shelfPosition,
     deletingId,
     where,
     finished,
@@ -384,14 +362,6 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     onOpenToc: openToc,
     onDeleteBook: handleDeleteBook,
   };
-
-  const LayoutView = homeLayout === 'grouped'
-    ? HomeGroupedView
-    : homeLayout === 'gallery'
-      ? HomeGalleryView
-      : homeLayout === 'workbench'
-        ? HomeWorkbenchView
-        : HomeCoverView;
 
   return (
     <div>
@@ -415,29 +385,16 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
         <div className="pt-24 flex justify-center text-mute"><Loader2 className="animate-spin" size={20} /></div>
       ) : allEmpty ? (
         <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
-      ) : homeLayout === 'focus' ? (
-        libraryOpen ? (
-          <HomeLibraryView entries={entries} allEntries={allEntries} records={allRecords} filterSeg={filterSeg} props={layoutProps}
-            onBack={() => setLibraryOpen(false)} onShowAll={() => setFilter('all')} />
-        ) : (
-          <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)}
-            pending={allEntries.filter(e => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)))}
-            thumbs={allEntries.filter(e => entryRecord(e).id !== homeLeadRecord?.id && !(e.kind === 'single' && (e.record.importJob || isPictureGenPending(e.record)))).slice(0, 3)} />
-        )
-      ) : (
-        <>
-          {/* One stable mount for every layout and the empty-filter state: a review started from it must survive a sync that changes what is shown. */}
-          <div className={homeLayout === 'grouped' ? 'max-w-[920px] mx-auto' : ''}>
-            {todayBarWith(homeLayout === 'workbench' && entries.length > 0 ? undefined : filterSeg)}
-          </div>
-          {entries.length === 0 ? (
-          <HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : activeFilter === 'image' ? 'picture' : 'video'}
+      ) : libraryOpen ? (
+        <HomeLibraryView entries={entries} allEntries={allEntries} records={allRecords} filterSeg={filterSeg} props={layoutProps}
+          onBack={() => setLibraryOpen(false)} onShowAll={() => setFilter('all')}
+          typeEmpty={<HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : activeFilter === 'image' ? 'picture' : 'video'}
             onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
-            podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />
-          ) : (
-            <LayoutView {...layoutProps} />
-          )}
-        </>
+            podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />} />
+      ) : (
+        <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)}
+          pending={allEntries.filter(e => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)))}
+          thumbs={allEntries.filter(e => entryRecord(e).id !== homeLeadRecord?.id && !(e.kind === 'single' && (e.record.importJob || isPictureGenPending(e.record)))).slice(0, 3)} />
       )}
       {tocBook && <BookTocModal group={tocBook} vocabPcts={vocabPcts} deleting={deletingId === tocBook.bookId} onSelect={openChapter} onDeleteBook={handleDeleteBook} onClose={closeToc} />}
       {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}

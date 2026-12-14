@@ -105,7 +105,7 @@ try {
   assert.equal(shrunk.x, start.x);
   assert.equal(shrunk.y, start.y);
 
-  // 4. WatchPrefs persists readerPip, rejects malformed values, and defaults phraseMarks to true
+  // 4. WatchPrefs persists readerPip, rejects malformed values, and defaults phraseMarks (the phone reader's) to true
   store.clear();
   assert.equal(M.getWatchPrefs().readerPip, null);
   assert.equal(M.getWatchPrefs().phraseMarks, true);
