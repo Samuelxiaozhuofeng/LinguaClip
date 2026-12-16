@@ -4,7 +4,7 @@ import type { VideoRecord } from '../../types';
 import { DECK_LANGS, type DeckLang } from '../../utils/deckLang';
 import { type MediaRecordLike } from '../../utils/mediaKind';
 import { isCardListPlayable } from '../../utils/picture/crossModule';
-import { inReview, isDue, type Deck, type ReviewCard } from '../../utils/review';
+import { inReviewIfResumed, isDue, type Deck, type ReviewCard } from '../../utils/review';
 import type { ExportResult } from '../../utils/ankiExport';
 import { blobId } from '../backup';
 import type { AnkiDroidStatus } from '../platform/ankiDroid';
@@ -26,13 +26,17 @@ export interface LibraryFilter {
 
 export type AnkiSetupState = 'loading' | 'not_installed' | 'no_permission' | 'not_initialized' | 'ready';
 
+// What the phone card library shows at all: stopped cards are left out (no 「已停止」 tab on the phone this phase,
+// docs/relisten.md「手机端」). Counts, language pills and the list all start from this one set.
+export const listableCards = (cards: ReviewCard[]): ReviewCard[] => cards.filter(c => !c.stopped);
+
 // Language pills for the active deck: "All" + present languages in DECK_LANGS order (including 'other').
 export function buildLangPills(
   cards: ReviewCard[],
   langs: Map<string, DeckLang> | null,
   deck: Deck,
 ): LangPill[] {
-  const inDeck = cards.filter(c => c.deck === deck);
+  const inDeck = listableCards(cards).filter(c => c.deck === deck);
   const pills: LangPill[] = [{ lang: 'all', count: inDeck.length }];
   if (!langs || inDeck.length === 0) return pills;
   for (const l of DECK_LANGS) {
@@ -54,9 +58,9 @@ export function filterLibraryCards(cards: ReviewCard[], filter: LibraryFilter): 
   const audioOf = (c: ReviewCard) => (
     filter.recordById
       ? isCardListPlayable(c, filter.recordById.get(c.videoId) ?? null)
-      : (!!c.clip || inReview(c) || !!c.mastered)
+      : (!!c.clip || inReviewIfResumed(c) || !!c.mastered)
   );
-  return cards
+  return listableCards(cards)
     .filter(c => c.deck === filter.deck)
     .filter(c => filter.lang === 'all' || !filter.langs || filter.langs.get(c.id) === filter.lang)
     .filter(c => !q || [c.text, c.word, c.videoName].some(s => s?.toLowerCase().includes(q)))
@@ -181,7 +185,7 @@ export type ScheduleLabel =
   | { kind: 'inDays'; days: number; dueMs: number };
 
 export function cardScheduleLabel(c: ReviewCard, now = Date.now()): ScheduleLabel {
-  if (!inReview(c) && !c.mastered) return { kind: 'noAudio' };
+  if (!inReviewIfResumed(c) && !c.mastered) return { kind: 'noAudio' };
   if (c.mastered) return { kind: 'mastered' };
   if (isDue(c, now)) return { kind: 'dueNow' };
   const days = Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY_MS);

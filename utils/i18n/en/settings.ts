@@ -179,6 +179,8 @@ export const enSettings = {
   'settingsCards.mastered': 'Got it',
   'settingsCards.masteredLabel': 'Show “Got it” fast-pass on sentence cards',
   'settingsCards.masteredHint': 'Skip typing ({key:blank.reveal}) and press “Got it” ({key:review.master}) to stop reviewing a line.',
+  'settingsCards.markReviewLabel': 'Also add marked lines to sentence review',
+  'settingsCards.markReviewHint': 'When off, marks stay in this episode; when on, marked lines also join sentence review.',
   'settingsGeneral.weekStats': 'Show the week',
   'settingsGeneral.weekStatsHint': 'A small chart of minutes practised on each of the last 7 days, at the top right of “All materials”.',
   'settingsGeneral.looseJudge': 'Lenient checking',

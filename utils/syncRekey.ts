@@ -9,6 +9,7 @@ import { parseSRT } from './srtParser';
 import { compareStamp, epNormKey, episodeUuid } from './syncClock';
 import { DAYS_DEV_KEY, POS_AT_KEY, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE_KEY } from './syncConfig';
 import { mergeCard } from './syncCardMerge';
+import { moveFocusState, shiftFocusTimes } from './reviewFocusMove';
 import { mergeRelistenState } from './relisten';
 import {
   DAYS_DEV_KEEP,
@@ -153,7 +154,35 @@ export function alignCardToWinner(
   const newId = card.videoId && start >= 0
     ? (card.deck === 'word' && card.word ? wordCardId(winnerId, start, card.word) : lineCardId(winnerId, start))
     : card.id;
-  return { ...card, id: newId, videoId: winnerId, start, end };
+  // Focus spans follow the line to its new start (times only, pure, no clock: every device computes the same).
+  return shiftFocusTimes({ ...card, id: newId, videoId: winnerId, start, end }, start - card.start);
+}
+
+// Per card id, across every snapshot of this round: the latest resetAt and the latest card tombstone. A card moved onto
+// another id (rekeyFocusState) is cut against its own previous life and stamped past the target's (docs/relisten.md).
+export interface RekeyBounds { resetAt: Map<string, number>; tomb: Map<string, number> }
+export function rekeyBounds(snapshots: DeviceSnapshot[]): RekeyBounds {
+  const resetAt = new Map<string, number>(), tomb = new Map<string, number>();
+  const up = (m: Map<string, number>, id: string, v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v) && v > (m.get(id) ?? 0)) m.set(id, v);
+  };
+  for (const s of snapshots) {
+    for (const [id, meta] of Object.entries(s.cardMeta ?? {})) up(resetAt, id, meta?.resetAt);
+    for (const [id, at] of Object.entries(s.tombstones?.cards ?? {})) up(tomb, id, at);
+  }
+  return { resetAt, tomb };
+}
+
+// A card that changed id in this round: its focus / stop state minus its own previous life (resetAt, or a tombstone it
+// was re-born over), stamped past the target id's boundary (resetAt / tombstone) with boundary + 1: deterministic.
+// A version its own tombstone already killed (tombstone ≥ its birth) brings no focus / stop state at all: it must not
+// be re-stamped past the target's boundary and come back. Intentional: only focus / stop are withheld — the card itself
+// and its other fields still move under the old sync rules, which this phase does not change (no whole-card skip).
+export function rekeyFocusState(raw: ReviewCard, moved: ReviewCard, meta: CardSyncMeta, b: RekeyBounds): { card: ReviewCard; meta: CardSyncMeta } {
+  const born = meta.bornAt || raw.createdAt || 0, t = b.tomb.get(raw.id) ?? 0;
+  const src = t > 0 && t >= born ? Infinity : Math.max(b.resetAt.get(raw.id) ?? 0, t);
+  const dst = Math.max(b.resetAt.get(moved.id) ?? 0, b.tomb.get(moved.id) ?? 0);
+  return moveFocusState(moved, meta, src, dst);
 }
 
 export function remapCardIdString(cardId: string, redirects: Record<string, string>): string {
@@ -281,6 +310,7 @@ export function remapSnapshot(
   s: DeviceSnapshot,
   redirects: Record<string, string>,
   alignIndex: Map<string, AlignLine[]>,
+  bounds: RekeyBounds = rekeyBounds([s]),
 ): RemappedSnapshot {
   const resolveId = (id: string) => redirects[id] ?? id;
   const videos = new Map<string, SyncVideoHeader>();
@@ -298,9 +328,10 @@ export function remapSnapshot(
   const cardIdMap = new Map<string, string>();
   for (const rawC of s.cards) {
     const targetVid = rawC.videoId ? resolveId(rawC.videoId) : '';
-    const c = targetVid && targetVid !== rawC.videoId ? alignCardToWinner(rawC, targetVid, alignIndex) : rawC;
+    let c = targetVid && targetVid !== rawC.videoId ? alignCardToWinner(rawC, targetVid, alignIndex) : rawC;
     cardIdMap.set(rawC.id, c.id);
-    const rawMeta = s.cardMeta[rawC.id] ?? { bornAt: rawC.createdAt || 0 };
+    let rawMeta = s.cardMeta[rawC.id] ?? { bornAt: rawC.createdAt || 0 };
+    if (c.id !== rawC.id) ({ card: c, meta: rawMeta } = rekeyFocusState(rawC, c, rawMeta, bounds));
     const prev = cards.get(c.id);
     if (prev) {
       const merged = mergeCard(prev, cardMeta[c.id], s.devId, c, rawMeta, s.devId);

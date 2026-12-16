@@ -17,6 +17,7 @@ import { enPicture } from './i18n/en/picture';
 import { enPictureSync } from './i18n/en/pictureSync';
 import { enMobileStudy } from './i18n/en/mobileStudy';
 import { enMobileSettings } from './i18n/en/mobileSettings';
+import { enListenReview } from './i18n/en/listenReview';
 
 export const en = {
   ...enCore,
@@ -35,4 +36,5 @@ export const en = {
   ...enPictureSync,
   ...enMobileStudy,
   ...enMobileSettings,
+  ...enListenReview,
 } as const;

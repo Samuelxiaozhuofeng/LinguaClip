@@ -17,7 +17,7 @@ export const clipCutName = (key: string, from: number, to: number) =>
 
 const SPAN_RE = /_(\d+\.\d{2})-(\d+\.\d{2})\.[^.]+$/;
 
-const parseClipSpanFromFile = (file: string): { from: number; to: number } | null => {
+export const parseClipSpanFromFile = (file: string): { from: number; to: number } | null => {
   const m = SPAN_RE.exec(file);
   if (!m) return null;
   const from = Number(m[1]);

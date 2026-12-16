@@ -17,6 +17,7 @@ import { zhPicture } from './i18n/zh/picture';
 import { zhPictureSync } from './i18n/zh/pictureSync';
 import { zhMobileStudy } from './i18n/zh/mobileStudy';
 import { zhMobileSettings } from './i18n/zh/mobileSettings';
+import { zhListenReview } from './i18n/zh/listenReview';
 
 export const zh: Record<keyof typeof en, string> = {
   ...zhCore,
@@ -35,4 +36,5 @@ export const zh: Record<keyof typeof en, string> = {
   ...zhPictureSync,
   ...zhMobileStudy,
   ...zhMobileSettings,
+  ...zhListenReview,
 } as const;

@@ -1,58 +1,57 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Play } from 'lucide-react';
+import { Play } from 'lucide-react';
 import { Subtitle, VideoRecord } from '../types';
 import { Stamp, useToast } from './ui';
 import WatchLine from './WatchLine';
-import { type Looked } from './WatchSummary';
-import { aiNoteOf } from './DefinitionPanel';
+import WatchMarkToast from './WatchMarkToast';
+import MarkReplayBar, { WatchVideoPane } from './MarkReplayBar';
 import SubtitleMask, { useMaskMenu } from './SubtitleMask';
 import { useFrameSnap } from './FrameSnap';
 import { snapLineAt } from '../utils/picture/frameSnap';
-import WayBar from './WayBar';
-import { useWatchFullscreen, WatchControls, WatchOverlays } from './WatchOverlays';
+import { useWatchFullscreen, WatchControls, WatchHeader, WatchOverlays } from './WatchOverlays';
 import type { TutorTarget } from './AiTutorDrawer';
-import type { ApplyLineEditResult } from './SubtitleEditModal';
 import type { StudyWay } from '../utils/studyWays';
-import { useLookup, aroundOf } from '../hooks/useLookup';
-import { useSavedLines } from '../hooks/useSavedLines';
+import { useLookup } from '../hooks/useLookup';
+import { useWatchMarks } from '../hooks/useWatchMarks';
+import { useMarkReplay, type WatchInitialReplay } from '../hooks/useMarkReplay';
+import { useWatchKeys } from '../hooks/useWatchKeys';
+import { useWatchSidePanels } from '../hooks/useWatchSidePanels';
 import { useAnkiIntegration } from '../hooks/useAnkiIntegration';
-import { useCachedTrans, useWatchTransHint } from '../hooks/useCachedTrans';
-import { parseSRT } from '../utils/srtParser';
+import { lineAt, parseSRT } from '../utils/srtParser';
 import { videoSrcFromPath } from '../utils/desktop';
 import { resolveDictLang } from '../utils/resolveDictLang';
 import { settleSplits } from '../utils/jaSegments';
-import { lineCardsFor, ReviewCard } from '../utils/review';
-import { getCondensedPlay, getWatchPos, getWatchPrefs, saveWatchPrefs, setWatchPos, WatchPrefs, WatchSubs } from '../utils/storage';
+import { type ReviewCard } from '../utils/review';
+import { formatTimeCode, getCondensedPlay, getWatchPos, getWatchPrefs, saveWatchPrefs, setWatchPos, WatchPrefs, WatchSubs } from '../utils/storage';
 import { createCondensedGuard, guardedCondensedSeek, resetCondensedGuard } from '../utils/condensedPlay';
-import { saveWordGuarded } from '../utils/storyStudio';
-import { formatCombo, lineKey, loose, matches, useShortcuts } from '../utils/shortcuts';
-import { IS_WINDOWS } from '../utils/platform';
+import { formatCombo, useShortcuts } from '../utils/shortcuts';
 import { useSpeed } from '../utils/speedPref';
 import { DictKey, useT } from '../utils/i18n';
 import { usePracticeClock } from '../utils/today';
 import { computeWatchRelistenMissed, persistEpisodeListenDone } from '../utils/relisten';
-import { patchTransCacheOnTextEdit } from '../pro/transPrep';
-import { maskShowing, setPeek, togglePeek } from '../utils/subtitleMask';
+import { restoreHoldAfterPlay, settleVideoForWatchRestore } from '../utils/markReplayPure';
+import { setPeek } from '../utils/subtitleMask';
 import { useWatchClock, useWatchLoop, watchLegend } from '../hooks/useWatchLoop';
-import { canAskTutor, surroundingLines } from '../utils/aiTutor';
+import { canAskTutor } from '../utils/aiTutor';
 import { WatchShadowOverlay, useWatchShadowing } from './ShadowingBar';
 import { useWatchChrome } from '../hooks/useWatchChrome';
 import { lightMenuItems, useLightPhrases } from '../pro/useLightPhrases';
 import { useWatchTurn } from '../hooks/useWatchTurn';
-import { exposureBreak } from '../utils/exposure';
+import { markIdOf } from '../utils/watchMarksPure';
 
-// Watch mode: the whole window is the video, the subtitle sits on the picture.
-// Look words up, save lines (S), send them to Anki, and at the end dictate a few
-// of the lines saved this time; leaving midway just leaves. Its own page: the practice
-// session, its sections and its progress are never touched.
+// Watch mode: full-window video with overlay subtitles, mark & mark-replay, lookup, Anki,
+// and end-of-episode summary. Its own page: the practice session and its progress are untouched.
 
 const SUBS: WatchSubs[] = ['show', 'blur', 'hide'];
 
+export type WatchExitInfo = { newMarks: number; session: number };
+
 type WatchProps = {
-  record: VideoRecord; startSec?: number; hasReader?: boolean; hasListen?: boolean;
-  onSwitchWay?: (way: StudyWay, sec: number) => void; onExit: () => void;
+  record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay;
+  hasReader?: boolean; hasListen?: boolean;
+  onSwitchWay?: (way: StudyWay, sec: number) => void; onExit: (info?: WatchExitInfo) => void;
 };
-const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListen, onSwitchWay, onExit }) => {
+const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasReader, hasListen, onSwitchWay, onExit }) => {
   const t = useT();
   const combos = useShortcuts();
   const [liveSubText, setLiveSubText] = useState(record.subtitleText);
@@ -78,11 +77,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const [drill, setDrill] = useState<ReviewCard[] | null>(null);
   const [tutorTarget, setTutorTarget] = useState<TutorTarget | null>(null);
   const [editIndex, setEditIndex] = useState<number | null>(null);
-  const [looked, setLooked] = useState<Looked[]>([]);
   const { full, toggleFull } = useWatchFullscreen();
-  const [mine, setMine] = useState<number[]>([]); // lines saved this time: the summary's
-
-  const { lines: cachedTrans, loaded: transLoaded } = useCachedTrans(record.id, lineTexts, prefs.watchTrans);
   const tutorReady = canAskTutor();
 
   const shown = cur.on ? lines[cur.at] : null;
@@ -100,7 +95,10 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const maskItems = useMaskMenu(record.id, 'watch.peek', true);
   const say = (key: DictKey) => toast.say(t(key));
 
-  const { savedIds, savedItems, toggleSave } = useSavedLines({ videoId: record.id, fullSubtitles: lines, videoFileName: record.videoFileName, generated: record.generated });
+  const watchMarks = useWatchMarks({
+    videoId: record.id, videoFileName: record.videoFileName, videoPath: record.videoPath,
+    subtitleText: liveSubText, lines, generated: record.generated,
+  });
   const { ankiConfig, ankiStatus, handleAddToAnki, handleWordToAnki } = useAnkiIntegration({ videoRef, videoFileName: record.videoFileName, videoId: record.id });
   const recording = ankiStatus === 'recording';
   // An Anki clip (a line's, or a word's from the definition card) seeks and plays the video
@@ -120,9 +118,13 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   const shadowNav = useRef({ replay: () => {}, next: () => {}, playOriginal: () => {} });
   const clearOneShotRef = useRef<(keepPin?: boolean) => void>(() => {});
   const turnHeld = useRef(false); // 「轮到你说」holds the player: nothing here moves it, saves it or ends the watch
-  const shadow = useWatchShadowing({ held: () => turnHeld.current,
+  const markReplayActiveRef = useRef(false);
+  const replayRestoreHold = useRef(false); // 退出回听停在 W：这次程序性暂停不算句尾，跟读留白不起倒计时，直到再开播
+  const watchPosDirtyRef = useRef(!initialReplay);
+  const [loaded, setLoaded] = useState(false);
+  const shadow = useWatchShadowing({ held: () => turnHeld.current || markReplayActiveRef.current,
     videoRef, target, lang: dictLang, playing,
-    blocked: !!drill || summary || def.word !== null || recording || !!tutorTarget || editIndex !== null,
+    blocked: !!drill || summary || def.word !== null || recording || !!tutorTarget || editIndex !== null || markReplayActiveRef.current, gapBlocked: replayRestoreHold.current,
     clearLoopGap: () => { loop.clearGap(); clearOneShotRef.current(true); }, navRef: shadowNav,
   });
   usePracticeClock('watch', dictLang, shadow.phase === 'recording');
@@ -132,13 +134,15 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   useEffect(() => { relistenRecorded.current = false; relistenBase.current = { mine: 0, looked: 0 }; }, [record.id]);
   const { seek: rawSeek, playLineOnce, clearOneShot, checkClock, tryEndLoop, gapLine } = useWatchClock({
     videoRef, lines, loop, autoPause: prefs.autoPause || (shadow.enabled && shadow.gapOn), busy,
-    blocked: !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null, onCur,
+    blocked: !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null,
+    suspended: () => markReplayActiveRef.current, onCur,
   });
   clearOneShotRef.current = clearOneShot;
   const resumeAfter = useRef(false);
   const resumeLoopAt = useRef(-1);
   const seek = useCallback((sec: number, play = false, keepPlays = false) => {
     if (!keepPlays) { resumeAfter.current = false; resumeLoopAt.current = -1; }
+    if (!markReplayActiveRef.current) watchPosDirtyRef.current = true;
     rawSeek(sec, play, keepPlays);
   }, [rawSeek]);
 
@@ -148,7 +152,8 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     const v = videoRef.current;
     if (!v || busy()) return;
     holdStill();
-    if (v.paused) v.play().catch(() => {}); else { v.pause(); turn.notePause(); } // only this pause offers「轮到你说」
+    if (v.paused) { watchPosDirtyRef.current = true; v.play().catch(() => {}); }
+    else { v.pause(); turn.notePause(); } // only this pause offers「轮到你说」
   };
   const jump = (i: number) => { if (i >= 0 && i < lines.length) seek(lines[i].startTime, true); };
   // Previous = the line before the one on screen; in the gap after a line, that line itself.
@@ -160,34 +165,94 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
 
   // Resume where the last watch stopped (or `startSec` when switched from another way; the end counts as the start on normal resume).
   const loadedRef = useRef(false);
+  const startNormalPlayback = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    watchPosDirtyRef.current = true;
+    if (startSec !== undefined) {
+      if (startSec > 0) rawSeek(Math.min(startSec, Math.max(0, v.duration - 0.1)));
+    } else {
+      const pos = getWatchPos(record.id);
+      if (pos > 0 && pos < v.duration - 3) rawSeek(pos);
+    }
+    v.play().catch(() => {});
+  }, [rawSeek, record.id, startSec]);
   const onLoaded = () => {
     const v = videoRef.current;
     if (!v) return;
     loadedRef.current = true;
+    setLoaded(true);
     setDuration(v.duration);
-    if (startSec !== undefined) {
-      if (startSec > 0) seek(Math.min(startSec, Math.max(0, v.duration - 0.1)));
-    } else {
-      const pos = getWatchPos(record.id);
-      if (pos > 0 && pos < v.duration - 3) seek(pos);
-    }
-    v.play().catch(() => {});
+    if (!initialReplay) startNormalPlayback();
   };
   const condensedOn = useMemo(getCondensedPlay, []);
   const condensedGuard = useRef(createCondensedGuard());
   useEffect(() => { resetCondensedGuard(condensedGuard.current); }, [record.id]);
   const lastSaved = useRef(0);
+  const shadowRecordingRef = useRef(false);
+  shadowRecordingRef.current = shadow.phase === 'recording';
+  const defOpenRef = useRef(false);
+  defOpenRef.current = def.word !== null;
+  const key = (id: string) => formatCombo(combos[`watch.${id}`]);
+
+  const markReplay = useMarkReplay({
+    videoId: record.id,
+    videoRef,
+    lines,
+    subtitleText: liveSubText,
+    marks: watchMarks.marks,
+    markStatus: watchMarks.status,
+    markSession: watchMarks.session,
+    markReplaySubs: prefs.markReplaySubs,
+    setMarkReplaySubs: markReplaySubs => setPrefs({ markReplaySubs }),
+    busy,
+    blockedStart: () => busy() || shadowRecordingRef.current || turnHeld.current,
+    lookupOpen: () => defOpenRef.current,
+    onPrepareEnter: () => {
+      watchPosDirtyRef.current = false; markReplayActiveRef.current = true;
+      holdStill();
+      shadow.clearGap();
+      shadow.stopMine();
+      closeDef();
+      setSummary(false);
+      if (prefs.list) setPrefs({ list: false });
+    },
+    onRestoreWatch: (w, fromSum) => {
+      const v = videoRef.current;
+      replayRestoreHold.current = true; markReplayActiveRef.current = false; // 同步改镜像，退出后第一次渲染就不挡 M / G
+      if (v) settleVideoForWatchRestore(v, speed);
+      rawSeek(w, false);
+      setTime(w);
+      lastSaved.current = w;
+      const at = lineAt(lines, w);
+      onCur(at, at >= 0 && w < lines[at].endTime);
+      watchPosDirtyRef.current = false;
+      if (fromSum) setSummary(true);
+      else toast.say(t('watch.replayBackToast', { time: formatTimeCode(w), key: key('play') }));
+    },
+    onToast: msg => toast.say(msg),
+    initialReplay,
+    loaded,
+    onInitialFallback: startNormalPlayback,
+  });
+  markReplayActiveRef.current = markReplay.active;
+
   const onTime = () => {
     if (turnHeld.current) return;
-    checkClock();
     const v = videoRef.current;
     if (!v) return;
+    if (markReplay.activeRef.current) {
+      markReplay.checkTick();
+      setTime(v.currentTime);
+      return;
+    }
+    checkClock();
     if (condensedOn && !v.paused && !busy() && !loop.loopOnRef.current && !prefs.autoPause && !(shadow.enabled && shadow.gapOn) && !summary && def.word === null && !tutorTarget && editIndex === null) {
       const jumpTo = guardedCondensedSeek({ timeSec: v.currentTime, durationSec: v.duration, seeking: v.seeking, subtitles: lines, guard: condensedGuard.current });
       if (jumpTo !== null) { seek(jumpTo, true); return; }
     }
     setTime(v.currentTime);
-    if (!busy() && Math.abs(v.currentTime - lastSaved.current) > 5) {
+    if (!busy() && watchPosDirtyRef.current && Math.abs(v.currentTime - lastSaved.current) > 5) {
       lastSaved.current = v.currentTime;
       setWatchPos(record.id, v.currentTime);
     }
@@ -195,101 +260,36 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   useEffect(() => {
     const v = videoRef.current;
     return () => {
-      if (!v || v.ended) return;
+      if (!v || v.ended || markReplay.activeRef.current || !watchPosDirtyRef.current) return;
       const pos = loadedRef.current ? v.currentTime : startSec;
       if (pos !== undefined && (pos > 0 || startSec !== undefined)) setWatchPos(record.id, pos);
     };
-  }, [record.id, startSec]);
-  useEffect(() => { if (videoRef.current) videoRef.current.defaultPlaybackRate = videoRef.current.playbackRate = speed; }, [speed]);
-
-  // --- Lookup: pauses the video; closing the card resumes it if it was playing ---
-  const lookLine = useRef<Subtitle | null>(null);
-  // Pressing a word pauses already: dragging across a phrase, the line must not move on.
-  const pauseForLookup = () => {
-    const loopIdx = gapLine();
-    const inGap = loopIdx >= 0;
-    loop.clearGap();
-    const v = videoRef.current;
-    if (v && (!v.paused || inGap) && !busy()) {
-      resumeAfter.current = true;
-      if (inGap) resumeLoopAt.current = loopIdx;
-      v.pause();
+  }, [record.id, startSec]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (videoRef.current && !markReplay.activeRef.current) {
+      videoRef.current.defaultPlaybackRate = videoRef.current.playbackRate = speed;
     }
-  };
-  const unpause = () => {
-    const loopIdx = resumeLoopAt.current;
-    resumeLoopAt.current = -1;
-    const shouldResume = resumeAfter.current;
-    resumeAfter.current = false;
-    if (!shouldResume || summary) return;
-    if (loopIdx >= 0 && loop.loopOnRef.current && lines[loopIdx]) seek(lines[loopIdx].startTime, true, true);
-    else videoRef.current?.play().catch(() => {});
-  };
-  const onWord = (word: string, line: Subtitle, fromList = false) => {
-    pauseForLookup();
-    lookLine.current = line;
-    if (!fromList) {
-      turn.host.noteLooked(line, word);
-      setLooked(l => (l.some(x => x.word.toLowerCase() === word.toLowerCase()) ? l : [...l, { word, line }]));
-    }
-    lookup(word, line.text, aroundOf(lines, lines.indexOf(line)));
-  };
-  const closeLookup = () => { closeDef(); unpause(); };
-  const makeTutorTarget = (line: Subtitle, word?: string, extra?: string): TutorTarget => {
-    const { before, after } = surroundingLines(lines, lines.findIndex(l => l.id === line.id));
-    return {
-      recordId: record.id, videoName: record.videoFileName, videoPath: record.videoPath,
-      title: record.displayName, lang: dictLang, generated: record.generated, line, before, after, word, extra,
-    };
-  };
-  const openWatchTutor = () => { if (target && !busy()) { pauseForLookup(); setTutorTarget(makeTutorTarget(target)); } };
-  const openDefTutor = () => {
-    const line = lookLine.current ?? target;
-    if (!line || !def.word) return;
-    const extra = aiNoteOf(def), word = def.word;
-    closeDef(); // keep resumeAfter so closing the tutor resumes playback if it was playing
-    setTutorTarget(makeTutorTarget(line, word, extra || undefined));
-  };
-  const closeTutor = () => { setTutorTarget(null); unpause(); };
-  const openEditLine = (idx: number) => { if (!busy()) { pauseForLookup(); setEditIndex(idx); } };
-  const closeEditLine = () => { setEditIndex(null); unpause(); };
-  const onSavedEdit = (res: Extract<ApplyLineEditResult, { ok: true }>) => {
-    void patchTransCacheOnTextEdit(record.id, lineTexts, res.lines.map(l => l.text)).catch(() => {});
-    setLiveSubText(res.subtitleText); setLiveSubsAt(res.subsAt); setEditIndex(null); say('subEdit.saved'); unpause();
-  };
-  const { arm: armTransHint } = useWatchTransHint({ recordId: record.id, enabled: prefs.watchTrans, loaded: transLoaded, cachedTrans, totalLines: lineTexts.length, say });
-  const toggleBilingual = () => {
-    const next = !prefs.watchTrans;
-    if (next) armTransHint();
-    setPrefs({ watchTrans: next });
-  };
-  const keepWord = async (word: string, definition: string, example: string, ai: string) => {
-    const l = lookLine.current;
-    if (!l) return 'saved' as const;
-    const outcome = await saveWordGuarded({
-      ref: { videoId: record.id, videoName: record.videoFileName, text: l.text, start: l.startTime, end: l.endTime },
-      word, definition, example, ai, generated: record.generated, lang: dictLang,
-    }).catch(e => { console.error(e); return 'saved' as const; });
-    if (outcome === 'already_exists') toast.say(t('story.alreadyInDeck'));
-    return outcome;
-  };
-  const wordToAnki = async (word: string, definition: string, example?: string) => {
-    if (!lookLine.current) return;
-    loop.clearGap();
-    exposureBreak(videoRef.current); // what played up to here counts; the clip that borrows the player never does
-    wordRecording.current = true;
-    try { await handleWordToAnki(word, definition, lookLine.current, example); } finally { wordRecording.current = false; }
-  };
+  }, [speed]);
 
-  // --- Save / Anki ---
-  const save = () => {
-    if (!target) return;
-    if (record.generated) { toast.say(t('story.noReviewSave')); return; }
-    say(savedIds.has(target.id) ? 'watch.unsaved' : 'watch.saved');
-    const id = target.id;
-    setMine(m => (savedIds.has(id) ? m.filter(x => x !== id) : [...m, id]));
-    toggleSave(target);
-  };
+  // --- Lookup, AI tutor, subtitle edit & word Anki ---
+  const noteLookedRef = useRef<(line: Subtitle, word: string) => void>(() => {});
+  const panels = useWatchSidePanels({
+    record, dictLang, lines, lineTexts, target, videoRef, busy, summary,
+    gapLine, clearLoopGap: loop.clearGap, loopOnRef: loop.loopOnRef, seek,
+    resumeAfter, resumeLoopAt, markReplayActiveRef: markReplay.activeRef,
+    onMarkReplayHelped: markReplay.noteHelped,
+    onNoteLooked: (l, w) => noteLookedRef.current(l, w),
+    def, lookup, closeDef, handleWordToAnki, wordRecording,
+    tutorTarget, setTutorTarget, editIndex, setEditIndex,
+    watchTrans: prefs.watchTrans, setWatchTrans: watchTrans => setPrefs({ watchTrans }),
+    onSavedSubEdit: (subtitleText, subsAt) => { setLiveSubText(subtitleText); setLiveSubsAt(subsAt); },
+    say, sayText: toast.say, alreadyInDeckMsg: t('story.alreadyInDeck'),
+  });
+
+  // --- Mark / Anki ---
+  const markCurrent = () => { if (!busy()) watchMarks.toggleCurrent(cur.at); };
+  const markPrevious = () => { if (!busy()) watchMarks.markPrev(cur.at); };
+  const toggleList = () => setPrefs({ list: !prefs.list });
   const toAnki = () => { if (target && !busy()) { loop.clearGap(); handleAddToAnki(target); } };
   const ankiReady = !!ankiConfig?.card;
   // The Anki button lives in "…": how it went shows as a note.
@@ -312,10 +312,16 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     toast.say(on ? t('watch.loopOn', { times }) : t('watch.loopOff'));
   };
 
-  // --- Summary: only at the end; leaving midway never asks (the saved lines are review cards already) ---
-  const leave = () => { if (!busy()) onExit(); };
-  const switchWay = (way: StudyWay) => {
+  // --- Summary & Exit ---
+  const exitInfo = (): WatchExitInfo | undefined =>
+    watchMarks.sessionMarks.length > 0 ? { newMarks: watchMarks.sessionMarks.length, session: watchMarks.session } : undefined;
+  const leave = () => {
     if (busy()) return;
+    if (markReplay.activeRef.current) markReplay.exit();
+    onExit(exitInfo());
+  };
+  const switchWay = (way: StudyWay) => {
+    if (busy() || markReplay.activeRef.current) return;
     loop.clearGap();
     videoRef.current?.pause();
     const sec = !loadedRef.current ? (startSec ?? getWatchPos(record.id)) : (target?.startTime ?? videoRef.current?.currentTime ?? 0);
@@ -323,6 +329,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
   };
   const onEnded = () => {
     if (busy() || turnHeld.current) return; // an Anki clip ran to the very end / the overlay holds it: not a finished watch
+    if (markReplay.activeRef.current) { markReplay.onVideoEnded(); return; }
     if (tryEndLoop()) return;
     loop.clearGap();
     loop.resetPlays();
@@ -330,104 +337,85 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
     setSummary(true);
     if (!relistenRecorded.current) {
       relistenRecorded.current = true;
-      void persistEpisodeListenDone(record.id, computeWatchRelistenMissed(mine.length, looked.length, relistenBase.current)).then(res => {
+      void persistEpisodeListenDone(record.id, computeWatchRelistenMissed(watchMarks.sessionMarkIds.size, panels.looked.length, relistenBase.current)).then(res => {
         if (res?.comparison) toast.say(t('relisten.compare', { prev: res.comparison.prevMissed, now: res.comparison.lastMissed }));
       }).catch(() => {});
     }
   };
-  const startDrill = async (picked: Subtitle[]) => {
-    const cards = await lineCardsFor(record.id, picked).catch(() => [] as ReviewCard[]);
-    if (cards.length) setDrill(cards); else say('watch.drillMissing');
-  };
-
-  // --- Keys (ReviewSession, while open, keeps every key to itself) ---
-  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
-  keys.current = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229 || drill || tutorTarget || editIndex !== null || turn.open) return;
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    if (loose(e, 'watch.close')) {
-      if (def.word !== null || summary || full) e.preventDefault(); // a rebound key mustn't also press a focused button
-      if (def.word !== null) closeLookup();
-      else if (summary) setSummary(false);
-      else if (full) toggleFull();
-      return;
-    }
-    if (summary || recording) return;
-    let act: (() => void) | null = null;
-    if (matches(e, 'watch.replay')) act = replay;
-    else if (matches(e, 'watch.loop') && def.word === null) act = onToggleLoop;
-    else if (matches(e, 'watch.play')) act = togglePlay;
-    // A learner's jump is by line, not by seconds.
-    else if (lineKey(e, 'prev')) act = prev;
-    else if (lineKey(e, 'next')) act = next;
-    else if (matches(e, 'watch.save')) act = save;
-    else if (matches(e, 'watch.autoPause')) act = toggleAutoPause;
-    else if (matches(e, 'watch.subs')) act = cycleSubs;
-    // = the ··· / blurred line's click, which also lifts the hard-subtitle mask for this line; with the
-    // subtitle showing anyway, V lifts / restores the mask (docs/subtitle-mask.md「临时掀开」)
-    else if (matches(e, 'watch.peek') && (prefs.subs !== 'show' ? !!shown : maskShowing(record.id, true))) act = () => {
-      if (prefs.subs === 'show') return togglePeek();
-      setRevealed(shown!.id);
-      if (maskShowing(record.id, true)) setPeek(true);
-    };
-    else if (matches(e, 'watch.full')) act = toggleFull;
-    else if (matches(e, 'watch.anki') && ankiReady) act = toAnki;
-    else if (matches(e, 'watch.snap') && snap.items.length && def.word === null && !e.repeat) act = snap.run;
-    else if (matches(e, 'watch.tutor') && tutorReady && target && def.word === null) act = openWatchTutor;
-    if (!act) return;
-    e.preventDefault();
-    act();
-  };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => keys.current(e);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   const light = useLightPhrases({
-    record: liveRecord, lines, pref: 'watchPhraseMarks', shown: prefs.subs === 'show', lineOnScreen: shown?.id ?? null,
-    pause: pauseForLookup, resume: unpause, onWord: (w, l) => onWord(w, l),
+    record: liveRecord, lines, pref: 'watchPhraseMarks', shown: !markReplay.active && prefs.subs === 'show', lineOnScreen: markReplay.active ? null : (shown?.id ?? null),
+    pause: panels.pauseForLookup, resume: panels.unpause, onWord: (w, l) => panels.onWord(w, l),
     onTry: p => turn.host.tryPlace(p), onOpenPlace: p => turn.host.notePicked(p), exprBtn: p => turn.host.keepPhrase(p),
   });
   const turn = useWatchTurn({
-    record: liveRecord, lines, data: light.data, foreign: light.foreign, lang: dictLang, videoRef, busy, closeDef, summary, trans: cachedTrans, held: turnHeld,
+    record: liveRecord, lines, data: light.data, foreign: light.foreign, lang: dictLang, videoRef, busy, closeDef, summary, trans: panels.cachedTrans, held: turnHeld,
     holdStill: () => { holdStill(); shadow.clearGap(); shadow.stopMine(); },
-    blocked: !!drill || summary || def.word !== null || !!light.popover || recording || !!tutorTarget || editIndex !== null,
+    blocked: !!drill || summary || def.word !== null || !!light.popover || recording || !!tutorTarget || editIndex !== null || markReplay.active,
   });
-  const { onMove, onLeave, showTop, showBottom, hideCursor } = useWatchChrome({ holding: def.word !== null || !!light.popover, pin: prefs.pin, playing, flash: turn.flash });
+  noteLookedRef.current = turn.host.noteLooked;
+  const { onMove, onLeave, showTop, showBottom, hideCursor } = useWatchChrome({ holding: def.word !== null || !!light.popover, pin: prefs.pin, playing: playing && !markReplay.active, flash: turn.flash });
 
-  const isSaved = !!target && savedIds.has(target.id);
-  const mySaved = savedItems.filter(l => mine.includes(l.id));
-  const key = (id: string) => formatCombo(combos[`watch.${id}`]);
+  useWatchKeys({
+    blocked: !!drill || !!tutorTarget || editIndex !== null || turn.open,
+    recording, summary, defOpen: def.word !== null, listOpen: prefs.list, full, videoId: record.id,
+    subs: prefs.subs, shown, target, ankiReady, tutorReady, hasSnap: snap.items.length > 0,
+    hasMarks: watchMarks.marks.length > 0,
+    markReplayActive: markReplay.active, markReplayEnded: markReplay.ended, markReplayCanUnaid: markReplay.canUnaid,
+    onCloseLookup: panels.closeLookup, onCloseReplayEnd: markReplay.closeEnd, onCloseList: () => setPrefs({ list: false }),
+    onExitMarkReplay: markReplay.exit, onCloseSummary: () => setSummary(false), onToggleFull: toggleFull,
+    onReplay: replay, onToggleLoop, onTogglePlay: togglePlay, onPrev: prev, onNext: next,
+    onMarkCurrent: markCurrent, onMarkPrev: markPrevious, onToggleList: toggleList,
+    onStartMarkReplay: () => markReplay.start(watchMarks.marks),
+    onToggleAutoPause: toggleAutoPause, onCycleSubs: cycleSubs, onRevealWatchLine: setRevealed,
+    onToAnki: toAnki, onSnap: snap.run, onOpenTutor: panels.openWatchTutor,
+    onReplayPlay: markReplay.togglePlay, onReplayAgain: markReplay.replay,
+    onReplayPrev: markReplay.prev, onReplayNext: markReplay.next,
+    onReplayUnderstood: markReplay.toggleUnderstood, onReplayReveal: markReplay.revealSubs,
+    onReplayUnaid: markReplay.unaidedReplay, onReplayLoop: markReplay.toggleLoop,
+  });
+
+  const isMarked = watchMarks.isTargetMarked(target);
+  const isSessionMarked = watchMarks.isTargetSessionMarked(target);
+  const mySaved = useMemo(() => lines.filter(l => watchMarks.sessionMarkIds.has(markIdOf(l.startTime))), [lines, watchMarks.sessionMarkIds]);
   const legend = watchLegend(key, t, ankiReady);
+  const replayDisabled = recording || shadow.phase === 'recording' || turn.open;
+  const tapVideo = () => (markReplay.active ? markReplay.togglePlay() : togglePlay());
 
   return (
-    <div className={`fixed inset-0 bg-black select-none ${hideCursor ? 'cursor-none' : ''}`} onMouseMove={onMove} onMouseLeave={onLeave}>
-      <div className="absolute inset-y-0 left-0" style={{ right: prefs.list ? `${listPct}%` : 0 }}>
+    <div className={`fixed inset-0 bg-black select-none ${hideCursor && !markReplay.active ? 'cursor-none' : ''}`} onMouseMove={onMove} onMouseLeave={onLeave}>
+      <WatchVideoPane list={prefs.list} pct={listPct} onCloseList={() => setPrefs({ list: false })}>
       <video ref={videoRef} crossOrigin="anonymous" src={videoSrcFromPath(record.videoPath!)} className="absolute inset-0 w-full h-full object-contain"
-        onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded}
-        onError={() => setFailed(true)} onClick={togglePlay} />
-      <SubtitleMask videoId={record.id} media={videoRef} onTap={togglePlay} />
+        onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onPlay={e => { replayRestoreHold.current = restoreHoldAfterPlay(replayRestoreHold.current, e.currentTarget.paused); setPlaying(true); }} onPause={() => setPlaying(false)} onEnded={onEnded}
+        onError={() => setFailed(true)} onClick={tapVideo} />
+      <SubtitleMask videoId={record.id} media={videoRef} onTap={tapVideo} />
 
       {failed && <p className="absolute inset-0 flex items-center justify-center px-8 text-center text-white/80 text-sm pointer-events-none">{t('watch.videoFailed')}</p>}
-      {!failed && !playing && !recording && !summary && def.word === null && !tutorTarget && editIndex === null && (
+      {!markReplay.active && !failed && !playing && !recording && !summary && def.word === null && !tutorTarget && editIndex === null && (
         <button type="button" onClick={togglePlay} aria-label={t('transport.playSpace')}
           className="press absolute z-20 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent text-white w-16 h-16 flex items-center justify-center">
           <Play size={26} fill="currentColor" className="ml-1" />
         </button>
       )}
 
-      {/* Back, on the traffic lights' centre line like the practice page */}
-      <header className={`absolute inset-x-0 top-0 h-16 ${IS_WINDOWS ? 'pl-4' : 'pl-24'} pr-4 flex items-center justify-between gap-2 [&>*]:relative [&>*]:z-20 transition-opacity [&:focus-within]:opacity-100 [&:focus-within]:pointer-events-auto ${showTop ? 'opacity-100' : 'opacity-0 pointer-events-none'}`} data-tauri-drag-region="deep">
-        <button type="button" onClick={leave} disabled={recording} title={t('studio.backToVideos')} aria-label={t('studio.backToVideos')}
-          className="h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[42%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade disabled:opacity-60">
-          <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{record.displayName}</span>
-        </button>
-        {onSwitchWay && <WayBar current="watch" record={liveRecord} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" disabled={recording} blocked={recording || wordRecording.current || !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || turn.open} onSelect={switchWay} />}
-        {onSwitchWay && <span className="w-28 min-w-0 shrink-[99] pointer-events-none" />}
-      </header>
+      {!markReplay.active && (
+        <WatchHeader
+          showTop={showTop} displayName={record.displayName} recording={recording} record={liveRecord}
+          hasReader={hasReader} hasListen={hasListen} onLeave={leave} onSwitchWay={onSwitchWay ? switchWay : undefined}
+          wayBlocked={recording || wordRecording.current || !!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || turn.open}
+        />
+      )}
 
-      {toast.view}
+      {!watchMarks.toast && toast.view}
+      <WatchMarkToast
+        toast={watchMarks.toast}
+        subs={prefs.subs}
+        belowTopBar={showTop || markReplay.active}
+        onSwitchPrev={watchMarks.shiftToPrev}
+        onDeclineReview={watchMarks.declineReview}
+        onUndo={watchMarks.undoToast}
+        onHoverChange={watchMarks.setToastHovered}
+      />
       {snap.view}
       {light.popover}
       {turn.view}
@@ -437,43 +425,72 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, hasReader, hasListe
         </div>
       )}
 
-      {/* The subtitle rides above the controls (and shadowing bar when enabled) */}
-      {shown && (
-        <div data-watch-line className="absolute z-20 inset-x-0 px-6 flex justify-center pointer-events-none [&>*]:pointer-events-auto text-center transition-[bottom] duration-200" style={{ bottom: showBottom ? (shadow.enabled ? 196 : 132) : (shadow.enabled ? 108 : 44) }}>
-          <WatchLine key={shown.id} videoId={record.id} ja={dictLang === 'ja'} text={shown.text}
-            trans={prefs.watchTrans ? cachedTrans?.[cur.at] ?? null : null}
-            subs={prefs.subs} revealed={revealed === shown.id}
-            onReveal={() => setRevealed(shown.id)} onWord={(w, span) => { light.notePicked(shown, w); if (span) turn.noteDrag(shown, span[0], span[1]); onWord(w, shown); }} onPress={pauseForLookup} onCancel={unpause}
-            mark={light.markOf(shown)} onPhrase={light.onPhrase} />
-        </div>
-      )}
-      <WatchShadowOverlay shadow={shadow} showBottom={showBottom} hasTarget={!!target} />
+      {markReplay.active && markReplay.currentItem ? (
+        <MarkReplayBar
+          videoId={record.id} record={liveRecord} helper={markReplay} ja={dictLang === 'ja'} lang={dictLang} queue={markReplay.queue} index={markReplay.index} current={markReplay.currentItem}
+          savedW={markReplay.savedW} fromSummary={markReplay.fromSummary} playing={playing} busy={replayDisabled}
+          subsPref={prefs.markReplaySubs} showingSubs={markReplay.showingSubs} effectiveRate={markReplay.effectiveRate}
+          slowed={markReplay.slowed} loopOn={markReplay.loopOn} canUnaid={markReplay.canUnaid}
+          contextLine={markReplay.contextLine} hasPrevNeighbor={markReplay.hasPrevNeighbor} hasNextNeighbor={markReplay.hasNextNeighbor}
+          keyOf={key} onExit={markReplay.exit} onLeaveHome={leave} onJumpDot={markReplay.jumpToDot}
+          onChangeSubsPref={markReplay.changeSubsPref} onRevealSubs={markReplay.revealSubs}
+          onWord={(w, l) => panels.onWord(w, l)} onPressWord={panels.pressReplayWord}
+          onPrev={markReplay.prev} onReplay={markReplay.replay} onTogglePlay={markReplay.togglePlay} onNext={markReplay.next}
+          onSetRate={markReplay.setReplayRate} onToggleLoop={markReplay.toggleLoop} onToggleUnderstood={markReplay.toggleUnderstood}
+          onUnaidedReplay={markReplay.unaidedReplay} onPlayNeighbor={markReplay.playNeighbor}
+          onCloseContext={markReplay.closeContextLine} onReplaceMark={markReplay.replaceWithNeighbor}
+        />
+      ) : (
+        <>
+          {shown && (
+            <div data-watch-line className="absolute z-20 inset-x-0 px-6 flex justify-center pointer-events-none [&>*]:pointer-events-auto text-center transition-[bottom] duration-200" style={{ bottom: showBottom ? (shadow.enabled ? 196 : 132) : (shadow.enabled ? 108 : 44) }}>
+              <WatchLine key={shown.id} videoId={record.id} ja={dictLang === 'ja'} text={shown.text}
+                trans={prefs.watchTrans ? panels.cachedTrans?.[cur.at] ?? null : null}
+                subs={prefs.subs} revealed={revealed === shown.id}
+                onReveal={() => setRevealed(shown.id)} onWord={(w, span) => { light.notePicked(shown, w); if (span) turn.noteDrag(shown, span[0], span[1]); panels.onWord(w, shown); }} onPress={panels.pauseForLookup} onCancel={panels.cancelPress}
+                mark={light.markOf(shown)} onPhrase={light.onPhrase} />
+            </div>
+          )}
+          <WatchShadowOverlay shadow={shadow} showBottom={showBottom} hasTarget={!!target} />
 
-      <WatchControls
-        showBottom={showBottom} time={time} duration={duration} playing={playing} recording={recording} extra={turn.entry}
-        isSaved={isSaved} hasTarget={!!target} loopOn={loop.loopOn} loopTimes={loop.times} full={full}
-        onSeek={sec => { resetCondensedGuard(condensedGuard.current); seek(sec); }} onSave={save} onReplay={replay} onTogglePlay={togglePlay}
-        onToggleLoop={onToggleLoop} onToggleFull={toggleFull} prefs={prefs} setPrefs={setPrefs}
-        toggleAutoPause={toggleAutoPause} toggleBilingual={toggleBilingual} speed={speed} setSpeed={setSpeed}
-        ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
-        onAskTutor={tutorReady ? openWatchTutor : undefined} maskItems={[...lightMenuItems(light.toggle, t('phrases.hints')), ...snap.items, ...maskItems]} keyOf={key} legend={legend}
-      />
-      </div>
+          <WatchControls
+            showBottom={showBottom} time={time} duration={duration} playing={playing} recording={recording} extra={turn.entry}
+            isMarked={isMarked} isSessionMarked={isSessionMarked} marks={watchMarks.marks} hasTarget={!!target} loopOn={loop.loopOn} loopTimes={loop.times} full={full}
+            onSeek={sec => { resetCondensedGuard(condensedGuard.current); seek(sec); }} onMark={markCurrent} onReplay={replay} onTogglePlay={togglePlay}
+            onToggleLoop={onToggleLoop} onToggleList={toggleList} onToggleFull={toggleFull} prefs={prefs} setPrefs={setPrefs}
+            toggleAutoPause={toggleAutoPause} toggleBilingual={panels.toggleBilingual} speed={speed} setSpeed={setSpeed}
+            ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
+            onAskTutor={tutorReady ? panels.openWatchTutor : undefined} maskItems={[...lightMenuItems(light.toggle, t('phrases.hints')), ...snap.items, ...maskItems]} keyOf={key} legend={legend}
+          />
+        </>
+      )}
+      </WatchVideoPane>
 
       <WatchOverlays
         record={liveRecord} dictLang={dictLang} lines={lines} curAt={cur.at} prefs={prefs} listPct={listPct}
-        onJump={jump} onResizeList={(pct, done) => { setListPct(pct); if (done) setPrefs({ listPct: pct }); }}
-        onCloseList={() => setPrefs({ list: false })} onEditLine={openEditLine}
-        summary={summary} mySaved={mySaved} looked={looked} onExit={onExit}
-        onRestart={() => { relistenRecorded.current = false; relistenBase.current = { mine: mine.length, looked: looked.length }; setSummary(false); seek(0, true); }} onCloseSummary={() => setSummary(false)}
+        onJump={i => { if (markReplay.activeRef.current) markReplay.exit(); jump(i); }}
+        onResizeList={(pct, done) => { setListPct(pct); if (done) setPrefs({ listPct: pct }); }}
+        onCloseList={() => setPrefs({ list: false })} onEditLine={panels.openEditLine}
+        marks={watchMarks.marks} markStatus={watchMarks.status} markSession={watchMarks.session}
+        markedIdSet={watchMarks.markedIdSet} inReviewIds={watchMarks.inReviewIds}
+        replayDisabled={replayDisabled}
+        onRemoveMark={watchMarks.removeMark}
+        onClearUnderstood={watchMarks.clearUnderstood}
+        onReplayMarks={(q, fromId, opts) => markReplay.start(q, fromId, opts)}
+        markReplayEnd={markReplay.active && markReplay.ended ? {
+          queue: markReplay.queue, savedW: markReplay.savedW, fromSummary: markReplay.fromSummary,
+          onClose: markReplay.closeEnd, onExit: markReplay.exit, onReplayRest: markReplay.replayRemaining,
+        } : null}
+        summary={summary} mySaved={mySaved} looked={panels.looked} onExit={leave}
+        onRestart={() => { relistenRecorded.current = false; relistenBase.current = { mine: watchMarks.sessionMarkIds.size, looked: panels.looked.length }; setSummary(false); seek(0, true); }} onCloseSummary={() => setSummary(false)}
         onSummaryJump={line => { setSummary(false); seek(line.startTime, true); }}
-        onSummaryWord={w => onWord(w.word, w.line, true)} onStartDrill={picked => { startDrill(picked).catch(console.error); }}
-        def={def} lookLine={lookLine.current} recording={recording} ankiReady={ankiReady}
-        onCloseLookup={closeLookup} onWordToAnki={wordToAnki} onExplain={explain} onKeepWord={keepWord}
-        onAskTutorFromDef={tutorReady ? openDefTutor : undefined}
+        onSummaryWord={w => panels.onWord(w.word, w.line, true)} onStartDrillCards={cards => setDrill(cards)}
+        def={def} lookLine={panels.lookLine.current} recording={recording} ankiReady={ankiReady}
+        onCloseLookup={panels.closeLookup} onWordToAnki={panels.wordToAnki} onExplain={explain} onKeepWord={panels.keepWord}
+        onAskTutorFromDef={tutorReady ? panels.openDefTutor : undefined}
         drill={drill} onCloseDrill={() => setDrill(null)} summaryTop={turn.summaryTop} defFooter={turn.defFooter(def.word)}
-        tutorTarget={tutorTarget} onCloseTutor={closeTutor}
-        editIndex={editIndex} onSavedEdit={onSavedEdit} onCloseEdit={closeEditLine}
+        tutorTarget={tutorTarget} onCloseTutor={panels.closeTutor}
+        editIndex={editIndex} onSavedEdit={panels.onSavedEdit} onCloseEdit={panels.closeEditLine}
       />
     </div>
   );

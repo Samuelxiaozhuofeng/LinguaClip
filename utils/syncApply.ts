@@ -117,7 +117,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   const skippedVideoSet = new Set<string>();
   const liveVideoIds = new Set<string>();
   const goneVideoIds: string[] = []; // deleted here by a tombstone / gc floor (「我的表达」clears their sources after)
-  const movedVideos: { from: string; to: string; same: boolean }[] = []; // re-keyed: same subtitles → sources move
+  const movedVideos: { from: string; to: string; same: boolean; subtitleText?: string }[] = []; // re-keyed: same subtitles → sources move
   const revisedVideos: { id: string; text: string }[] = []; // subtitles replaced by the remote revision: sources found again
 
   // 3. Videos: single incremental readwrite transaction (never `clear()`).
@@ -182,7 +182,8 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
           store.delete(id);
           const to = canRekeyDel ? readyRekeys.find(r => r.from === id)?.to : undefined;
           const toHash = to ? mergedVideos.get(to)?.srtHash ?? (existing.get(to)?.subtitleText ? srtHash(existing.get(to)!.subtitleText) : '') : '';
-          if (to) movedVideos.push({ from: id, to, same: !!local.subtitleText && srtHash(local.subtitleText) === toHash });
+          const toSubText = to ? ((mergedVideos.get(to)?.srtHash ? downloadedSubs[mergedVideos.get(to)!.srtHash!] : undefined) ?? existing.get(to)?.subtitleText) : undefined;
+          if (to) movedVideos.push({ from: id, to, same: !!local.subtitleText && srtHash(local.subtitleText) === toHash, ...(toSubText ? { subtitleText: toSubText } : {}) });
           else goneVideoIds.push(id);
         } else liveVideoIds.add(id);
       }
@@ -193,6 +194,10 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   if (goneVideoIds.length) void purgeExprVideos(goneVideoIds).catch(e => console.error('[myExpr] purge after sync failed:', e));
   for (const m of movedVideos) void moveExprVideo(m.from, m.to, m.same).catch(e => console.error('[myExpr] move after sync failed:', e));
   for (const r of revisedVideos) void reviseExprVideo(r.id, r.text).catch(e => console.error('[myExpr] revise after sync failed:', e));
+  // 看剧标记（仅本机、不同步）：收成一次串行调用，保证删 / 搬 / 重定位不乱序。
+  if (goneVideoIds.length || movedVideos.length || revisedVideos.length) {
+    void import('./watchMarks').then(m => m.syncWatchMarksBatch({ gone: goneVideoIds, moved: movedVideos, revised: revisedVideos })).catch(e => console.error('[watchMarks] sync batch failed:', e));
+  }
 
   // 4. Cards & sync metadata: single incremental readwrite transaction with concurrent re-merge.
   const neededClipMap = new Map<string, PendingClipEntry>(
@@ -337,5 +342,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   applyDaysDev(result.snapshot.daysDev);
   const actualWatchUpdatedIds = await applyLiveLocalStorageMerge({ result, devId, liveVideoIds, readyRekeys });
   if (actualWatchUpdatedIds.length > 0) await args.onWatchPosUpdated?.(actualWatchUpdatedIds);
+  // 新装机若通过同步拉来了旧数据（首次标记前），立刻刷新「标记同时加入复习」的老安装判定。
+  void import('./markReviewPref').then(m => m.refreshMarkReviewDefault()).catch(() => {});
   return { skippedMissingSubVideos, pendingClipsCount };
 }

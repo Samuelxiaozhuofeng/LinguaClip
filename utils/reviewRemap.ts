@@ -12,6 +12,8 @@ import {
   type ReviewCard,
 } from './review';
 import { clipCoversSpan } from './clipSpan';
+import { focusFloor, relocateCardFocus } from './reviewFocusPure';
+import { moveFocusState, shiftFocusTimes } from './reviewFocusMove';
 import { parseSRT, serializeSRT } from './srtParser';
 import { mergeCard } from './syncCardMerge';
 import { bumpTs } from './syncClock';
@@ -235,7 +237,9 @@ export async function remapVideoCards(
           ? wordCardId(videoId, pair.toStart, old.word)
           : lineCardId(videoId, pair.toStart);
 
-        const nextCard: ReviewCard = stripClipIfNeeded({
+        // Focus spans follow the line: times shifted by the new start here; the text is re-found once, against the
+        // final text, right before the put (docs/relisten.md「改字幕」).
+        let nextCard: ReviewCard = stripClipIfNeeded({
           ...old,
           id: newId,
           start: pair.toStart,
@@ -243,12 +247,25 @@ export async function remapVideoCards(
           ...(pair.toText ? { text: pair.toText } : {}),
           ...(patch?.videoPath !== undefined ? { videoPath: patch.videoPath } : {}),
         }, old, pair.toStart, pair.toEnd);
+        nextCard = shiftFocusTimes(nextCard, pair.toStart - old.start, { now, by: devId });
 
         const rawMeta = liveMeta.cardMeta[old.id];
-        const baseMeta: CardSyncMeta = rawMeta ? { ...rawMeta } : { bornAt: old.createdAt || now };
+        let baseMeta: CardSyncMeta = rawMeta ? { ...rawMeta } : { bornAt: old.createdAt || now };
         const existingTargetTomb = nextTombs.cards[newId] ?? 0;
+        const targetBound = Math.max(existingTargetTomb, liveMeta.cardMeta[newId]?.resetAt ?? 0);
+        if (newId !== old.id || existingTargetTomb > 0) {
+          // Moving onto another id: the target id's own history boundary (its tombstone, consumed below, or its resetAt —
+          // whether or not that card is itself moving in this remap) becomes this card's resetAt, and its live focus / stop
+          // state is stamped anew past it, so neither an old offline copy of the target's previous life comes back nor the
+          // moved state is taken for it. Which card the content merges with is decided separately below.
+          ({ card: nextCard, meta: baseMeta } = moveFocusState(
+            nextCard, baseMeta, focusFloor(rawMeta), targetBound, { now, by: devId },
+          ));
+        }
         if (newId !== old.id) {
-          baseMeta.bornAt = bumpTs(Math.max(baseMeta.bornAt || 0, existingTargetTomb), now);
+          // Born strictly after the same target boundary: a device still holding the target's old tombstone (≤ that
+          // boundary) must not delete this card even when the clock was set back.
+          baseMeta.bornAt = bumpTs(Math.max(baseMeta.bornAt || 0, targetBound), now);
         } else if (existingTargetTomb >= (baseMeta.bornAt || 0)) {
           baseMeta.bornAt = bumpTs(existingTargetTomb, now);
         }
@@ -312,7 +329,7 @@ export async function remapVideoCards(
       }
 
       for (const [id, card] of finalCards) {
-        cStore.put(card);
+        cStore.put(relocateCardFocus(card, { now, by: devId })); // checked against the final text
         nextCardMeta[id] = finalMeta.get(id)!;
         delete nextTombs.cards[id];
       }
@@ -360,6 +377,8 @@ export async function remapVideoCards(
 
   // 「我的表达」: the old version's exposure is void and its sources are found again (or disabled) — only once really committed.
   if (written) void import('./speakDrill/exprStore').then(m => m.reviseExprVideo(videoId, committedText)).catch(console.error);
+  // 看剧标记：字幕修订提交后按 pairs（优先）或同原文 ±10 秒重定位，找不到标 lost。
+  if (written) void import('./watchMarks').then(m => m.reviseWatchMarks(videoId, committedText, pairs)).catch(console.error);
 
   // Phase 4: only clear pending after both IDB writes have committed.
   clearPending();

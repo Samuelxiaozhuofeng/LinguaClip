@@ -237,4 +237,45 @@ assert.equal(R.revertAddedLine(freshWrong, { id: base.id, created: false, addedR
 const remastered = { ...afterStuck, mastered: now + 999 };
 assert.equal(R.revertAddedLine(remastered, { id: base.id, created: false, addedReason: false, prevMastered: now - 500 }, 'wrong'), undefined);
 
+// 8. Safe undo of 'saved' reason (watch mark + markReview):
+// 8a. Brand-new untouched card created by addLine(ref, 'saved') → deleted (null).
+const freshSaved = { ...R.newCard(base, 'saved', now), clip };
+assert.equal(R.revertAddedLine(freshSaved, { id: base.id, created: true, addedReason: true, prevSaved: false }, 'saved'), null, 'new untouched saved card is deleted on undo');
+// 8b. Brand-new saved card that was later reviewed → kept (with clip & fsrs), removes 'saved' reason and clears saved bit.
+const savedReviewed = R.schedule(freshSaved, 3, now + 1000);
+const revSavedReviewed = R.revertAddedLine(savedReviewed, { id: base.id, created: true, addedReason: true, prevSaved: false }, 'saved');
+assert.ok(revSavedReviewed && !R.isNew(revSavedReviewed));
+assert.equal(revSavedReviewed.saved, false);
+assert.deepEqual(revSavedReviewed.reasons, []);
+assert.deepEqual(revSavedReviewed.clip, clip);
+// 8c. Brand-new saved card that also got another reason meanwhile → kept, clears 'saved' reason & saved bit.
+const savedAndWrong = R.withReason(freshSaved, 'wrong');
+const revSavedAndWrong = R.revertAddedLine(savedAndWrong, { id: base.id, created: true, addedReason: true, prevSaved: false }, 'saved');
+assert.ok(revSavedAndWrong);
+assert.equal(revSavedAndWrong.saved, false);
+assert.deepEqual(revSavedAndWrong.reasons, ['wrong']);
+assert.deepEqual(revSavedAndWrong.clip, clip);
+// 8d. Existing unsaved card that got 'saved' added → kept, removes 'saved' reason AND clears saved bit.
+const existingWrongThenSaved = R.withReason(freshWrong, 'saved');
+assert.equal(existingWrongThenSaved.saved, true);
+const revExistingSaved = R.revertAddedLine(existingWrongThenSaved, { id: base.id, created: false, addedReason: true, prevSaved: false }, 'saved');
+assert.ok(revExistingSaved);
+assert.equal(revExistingSaved.saved, false, 'existing unsaved card has saved bit cleared on undo');
+assert.deepEqual(revExistingSaved.reasons, ['wrong']);
+assert.deepEqual(revExistingSaved.clip, clip);
+// 8e. Existing card that was ALREADY saved before addLine(..., 'saved') → no-op, saved stays true.
+assert.equal(R.revertAddedLine(freshSaved, { id: base.id, created: false, addedReason: false, prevSaved: true }, 'saved'), undefined);
+
+// 8f. Created by this add, still new, but marked "got it" elsewhere since → never deleted; only this add's bookmark comes off.
+const savedRes = { id: base.id, created: true, addedReason: true, prevSaved: false, createdAt: freshSaved.createdAt };
+const revGotIt = R.revertAddedLine({ ...freshSaved, mastered: now + 10 }, savedRes, 'saved');
+assert.ok(revGotIt, 'a card marked "got it" is not deleted by undo');
+assert.equal(revGotIt.mastered, now + 10);
+assert.equal(revGotIt.saved, false);
+assert.deepEqual(revGotIt.clip, clip);
+// 8g. Same id but a card re-created since (another birth stamp) → not deleted; the same card still is.
+const reborn = { ...R.newCard(base, 'saved', now + 5000), clip };
+assert.notEqual(R.revertAddedLine(reborn, savedRes, 'saved'), null, 'an old undo never deletes a card re-created since');
+assert.equal(R.revertAddedLine(freshSaved, savedRes, 'saved'), null, 'the very card that add made still goes');
+
 console.log('test-review: all passed');

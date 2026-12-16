@@ -10,6 +10,7 @@ import { DAYS_DEV_KEY, getSyncConfig, SYNC_AUTH_KEY, SYNC_DEVICE_KEY, SYNC_STATE
 import { isPictureId } from './picture/ids';
 import { checkMobilePictureBackup, type MobilePictureBackup } from './picture/mobileBackup';
 import { EXPR_ROWS, exprRowProblem } from './speakDrill/exprModel';
+import { MARK_PREFIX, markRowProblem } from './watchMarksPure';
 
 export const FORMAT = 1;
 export const STAGED = 'restore-staged.zip';
@@ -130,6 +131,7 @@ const isUserAssetMetaId = (id: unknown): boolean =>
     || id.startsWith('vocab_delta:')
     || id.startsWith('vocab_anki:')
     || id.startsWith('speaking_')
+    || id.startsWith(MARK_PREFIX)
     || id === 'sync_ledger'
   );
 
@@ -208,6 +210,8 @@ const CARD: Record<string, Rule> = {
     reps: opt(num), lapses: opt(num), state: num, last_review: opt(num),
   }),
   createdAt: opt(num),
+  // 听辨片段 / 停止复习只查骨架，单项坏不拒（读取时逐项校验，utils/reviewFocusPure.ts；docs/relisten.md「备份」）。
+  focus: opt(v => Array.isArray(v)), stopped: opt(num),
 };
 
 const listProblem = (list: unknown[], name: string, rules: Record<string, Rule>): string | null => {
@@ -248,6 +252,12 @@ export const checkBackup = (
   for (const rid of EXPR_ROWS) {
     const p = exprRowProblem(reviewMeta.find(r => isObj(r) && r.id === rid), rid);
     if (p && p !== 'newer') return bad(`reviewMeta.${p}`);
+  }
+  // 看剧标记行（watch_marks:*）：只查骨架（v 是数、items 是对象；v > 1 放行），单条坏不拒。
+  for (const row of reviewMeta) {
+    if (!isObj(row) || typeof row.id !== 'string' || !row.id.startsWith(MARK_PREFIX)) continue;
+    const p = markRowProblem(row, row.id);
+    if (p && p !== 'newer') return bad(`reviewMeta.${row.id}.${p}`);
   }
   if (!isObj(ls) || !Object.values(ls).every(str)) return bad('localStorage');
   if (mobilePictures !== undefined) {

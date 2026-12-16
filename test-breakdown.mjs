@@ -13,7 +13,7 @@ const out = join(tmpdir(), `breakdown-${process.pid}.mjs`);
 await build({
   stdin: {
     contents: `
-      export { validateBreakdown, parseBreakdownResponse, buildSteps, spaceWords } from './utils/aiDrills.ts';`,
+      export { validateBreakdown, parseBreakdownResponse, buildSteps, spaceWords, breakdownUnits, breakdownJoin } from './utils/aiDrills.ts';`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -29,7 +29,7 @@ await build({
     },
   }],
 });
-const { validateBreakdown, parseBreakdownResponse, buildSteps, spaceWords } = await import(out);
+const { validateBreakdown, parseBreakdownResponse, buildSteps, spaceWords, breakdownUnits, breakdownJoin } = await import(out);
 
 const line = 'I was looking for my dog when I saw Mary.';
 const n = spaceWords(line).length; // 10
@@ -111,6 +111,18 @@ const pt = (from, to, note = 'x') => ({ from, to, note });
     assert.deepEqual(validateBreakdown({ lang: 'en', points, sounds }, n), { lang: 'en', points, sounds: [] }, `sounds should be []: ${name}`);
   }
   assert.equal(validateBreakdown({ lang: 'en', points: [pt(3, 1)], sounds: [pt(1, 2)] }, n), null);
+}
+
+// 4. breakdownUnits (docs/relisten.md 2c): a line without kana is broken down exactly as before (spaceWords,
+//    joined with a space); a kana line waits for the Japanese dictionary (not loaded here = null).
+//    Japanese by units is checked with the real dictionary in test-mark-breakdown.mjs.
+{
+  for (const text of [line, '  ¿cómo   estás en U.S.A.? ', 'well-known don’t', 'Привет, как дела?', '你好 世界', '', 'one']) {
+    assert.deepEqual(breakdownUnits(text), spaceWords(text), text);
+    assert.equal(breakdownJoin(text), ' ');
+  }
+  assert.equal(breakdownUnits('今日はいい天気ですね'), null);
+  assert.equal(breakdownJoin('今日はいい天気ですね'), '');
 }
 
 console.log('breakdown: all checks passed');

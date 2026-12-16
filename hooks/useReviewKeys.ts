@@ -4,6 +4,7 @@ import type { Grade } from 'ts-fsrs';
 import { IS_WINDOWS } from '../utils/platform';
 import { getCombo, isDefault, loose, matches } from '../utils/shortcuts';
 import { maskShowing, togglePeek } from '../utils/subtitleMask';
+import { nativeKey } from '../utils/markHelperPanel';
 
 export interface ReviewKeyBindings {
   rootRef: RefObject<HTMLDivElement | null>;
@@ -27,6 +28,9 @@ export interface ReviewKeyBindings {
   isWord: boolean;
   playWord: () => void;
   maskId: string | null | undefined;
+  // A listening card (docs/relisten.md 3b): 1 / 3 pick (and turn; picking again changes it), Enter = next once picked,
+  // Space = turn without picking, R (and ⇧Space) = the line and its parts again.
+  listen?: { pick: (g: 1 | 3) => void; flip: () => void; again: () => void; next: () => void; flipped: boolean } | null;
 }
 
 // Own keys only: Esc closes the definition, else quits; Space turns a word card; 1–4 grade,
@@ -52,6 +56,18 @@ export function useReviewKeys(bindings: ReviewKeyBindings) {
       if (!typing && !k.done && !k.defOpen) {
         const hit = (run: () => void) => { e.preventDefault(); e.stopPropagation(); run(); };
         if (k.front0 && on('review.flip')) return hit(k.turn);
+        const L = k.listen;
+        // A listening card's button reached by Tab (跳过, a sound block, a speed, a grade) takes Enter / Space itself.
+        // Only a bare Enter / Space: ⇧Space (replay) and other combos still reach the shortcuts below.
+        if (L && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && nativeKey(e)) return;
+        if (L) {
+          if (on('review.g1')) return hit(() => L.pick(1));
+          if (on('review.g3')) return hit(() => L.pick(3));
+          if (on('review.suggest')) return hit(L.next);
+          if (on('review.listenAgain') || on('review.replay')) return hit(L.again);
+          if (!L.flipped && on('review.flip')) return hit(L.flip);
+          if (L.flipped && k.canMaster && on('review.master')) return hit(k.master);
+        }
         if (!k.isWord && !k.grading && k.canMaster && k.blankEmptyRef.current && !e.repeat && on('blank.reveal')) return hit(k.fastPass);
         // ⌘⌫ (Ctrl+Backspace on Windows) by default; inside a blank it stays an editing key.
         if (k.canRemove && on('review.remove') && (!isDefault('review.remove') || (IS_WINDOWS ? e.ctrlKey : e.metaKey))) return hit(k.remove);

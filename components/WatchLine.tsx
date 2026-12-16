@@ -10,12 +10,16 @@ import { bareWord } from './BlurLine';
 import { usePhraseDrag } from '../hooks/usePhraseDrag';
 import { cutByMark, tokenRanges } from '../utils/phraseMarks';
 import type { AnchorRect, PhrasePlace } from '../pro/PhrasePopover';
+import { listenSel, useListenSel } from '../hooks/useListenSel';
+import { useListenHandles } from '../hooks/useListenHandles';
 
 // Watch mode's subtitle, laid over the picture. Shown: every word looks up on a
 // click. Blurred / hidden: a click shows this one line (the next line covers
 // again), then its words look up. Text only — never parsed as HTML. Words looked up
 // while reading this video's subtitles (pro/ReaderPage.tsx) are underlined. `mark`: one phrase
 // hint (docs/sentence-mining.md「轻标注」), drawn only on a shown line; a click on it opens the phrase card.
+// While the lookup card is open, what its listen strip plays is shaded on the line, with a handle at each
+// end; ⇧+click a word = the range reaches it (docs/relisten.md 查词卡听辨条). Neither looks up again.
 const WatchLine: React.FC<{
   videoId: string;
   ja: boolean; // the video is Japanese: words are keyed as the reader keyed them
@@ -60,12 +64,27 @@ const WatchLine: React.FC<{
     }
     return out;
   }, [vocabMarksOn, ja, text, tokens, vocabVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The listen strip's range is in WORD units (tokenizeText's WORD tokens in order), not tokens.
+  const units = useMemo(() => {
+    const of: number[] = [], tok: number[] = [];
+    tokens.forEach((tk, i) => { if (tk.type === TokenType.WORD) { of[i] = tok.length; tok.push(i); } else of[i] = -1; });
+    return { of, tok };
+  }, [tokens]);
+  const pick = (a: number, b: number) => listenSel.pick(text, units.tok.length, units.of[a], units.of[b]);
+  const ls = useListenSel();
+  const lsel = ls.open && ls.sel && ls.sel.text === text && ls.sel.count === units.tok.length ? ls.sel : null;
+  const hi = ls.hi && ls.hi.text === text && ls.hi.count === units.tok.length ? ls.hi : null; // a 拆开教我 point (no handles)
+  const inListen = (i: number) => !!lsel && i >= units.tok[lsel.from] && i <= units.tok[lsel.to];
+  const lights = (i: number) => inListen(i) || (!!hi && i >= units.tok[hi.from] && i <= units.tok[hi.to]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const handle = useListenHandles(rootRef, i => units.of[i] ?? -1);
+  const handleCls = 'absolute w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-white cursor-ew-resize touch-none';
   const { bind, inSel } = usePhraseDrag((a, b) => {
+    pick(a, b);
     const r = tokenRanges(tokens, text);
     onWord(tokens.slice(a, b + 1).map(tk => tk.value).join(''), r ? [r[a][0], r[b][1]] : undefined);
   }, onPress, onCancel);
   const box = 'inline-block max-w-full px-4 py-1.5 rounded-xl bg-black/60 text-white font-serif text-[clamp(20px,2.4vw,34px)] leading-snug';
-  const rootRef = useRef<HTMLDivElement>(null);
   const hint = subs === 'show' && mark?.place && onPhrase ? mark : null; // never on a hidden / blurred line
   const ranges = useMemo(() => (hint ? tokenRanges(tokens, text) : null), [hint, tokens, text]);
   const markKey = hint ? `${hint.from}:${hint.to}` : '';
@@ -116,17 +135,30 @@ const WatchLine: React.FC<{
             const whole = !!hint && !!r && hint.from <= r[0] && hint.to >= r[1]; // the whole word is in the phrase: a click opens it
             const tip = whole ? t('phrases.openTitle', { base: hint!.place!.base }) : seen.get(tk.index)
               ?? (vMark === 'listenMissed' ? t('vocab.listenMissedHint') : vMark === 'learning' ? t('vocab.learningHint') : t('common.lookup'));
+            const lit = lights(i);
+            const click = (e: React.MouseEvent<HTMLButtonElement>) => {
+              if (whole && !ls.open) { openPhrase(e); return; } // card open: every word just looks up
+              e.currentTarget.blur();
+              if (e.shiftKey && lsel) { listenSel.extendTo(units.of[i]); return; }
+              pick(i, i);
+              onWord(word);
+            };
             return word ? (
-              <button key={i} type="button" {...bind(i)} onClick={e => { if (whole) { openPhrase(e); return; } e.currentTarget.blur(); onWord(word); }} title={tip}
-                className={`inline rounded px-0.5 hover:bg-white/25 ${inSel(i) ? 'bg-white/25' : ''} ${underlineCls}`}>{piecesOf(i, tk.value, whole)}</button>
+              <button key={i} type="button" {...bind(i)} onClick={click} title={tip}
+                className={`inline rounded px-0.5 ${lit ? 'relative bg-accent text-white' : `hover:bg-white/25 ${inSel(i) ? 'bg-white/25' : ''}`} ${underlineCls}`}>
+                {piecesOf(i, tk.value, whole)}
+                {inListen(i) && i === units.tok[lsel!.from] && <span {...handle('left')} className={`${handleCls} -left-1.5 -top-1.5`} />}
+                {inListen(i) && i === units.tok[lsel!.to] && <span {...handle('right')} className={`${handleCls} -right-1.5 -bottom-1.5`} />}
+              </button>
             ) : <span key={i}>{piecesOf(i, tk.value, false)}</span>;
           }
           if (tk.type === TokenType.SPACE) {
             const r = ranges?.[i];
             const inside = !!hint && !!r && hint.from <= r[0] && hint.to >= r[1];
+            if (lights(i)) return <span key={i} className="bg-accent"> </span>;
             return <span key={i} {...(inside ? { 'data-phrase-mark': markKey, className: markCls, onClick: openPhrase } : {})}> </span>;
           }
-          return <span key={i} className="text-white/80">{piecesOf(i, tk.value, false)}</span>;
+          return <span key={i} className={lights(i) ? 'bg-accent text-white' : 'text-white/80'}>{piecesOf(i, tk.value, false)}</span>;
         })}
       </div>
       {trans && (

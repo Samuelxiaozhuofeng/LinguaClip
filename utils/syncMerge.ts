@@ -8,11 +8,12 @@
 import type { ReviewCard } from './review';
 import { isPictureId } from './picture/ids';
 import { mergeCard } from './syncCardMerge';
+import { withResetAt } from './reviewFocusPure';
 import { mergeAudioRelay } from './syncAudioMerge';
 import { mergePositions, mergeReadLookedAndGloss } from './syncPositions';
 import { computeMergeSummaryAndAlert } from './syncSafety';
 import {
-  buildRedirects, buildWinnerAlignmentIndex, mergeDaysDev, mergeSettings, mergeTwoVideos,
+  buildRedirects, buildWinnerAlignmentIndex, mergeDaysDev, mergeSettings, mergeTwoVideos, rekeyBounds,
   remapCardIdString, remapSnapshot, resolveVideoPathForLocal, sortObj,
 } from './syncRekey';
 import {
@@ -82,8 +83,9 @@ export function mergeSnapshots(
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([from, to]) => ({ from, to }));
 
-  const mappedLocal = remapSnapshot(local, idRedirects, alignIndex);
-  const mappedPeers = validPeers.map(p => remapSnapshot(p, idRedirects, alignIndex));
+  const bounds = rekeyBounds(sortedSnapshots); // cards moved onto another id: cut / stamped against both ids' boundaries
+  const mappedLocal = remapSnapshot(local, idRedirects, alignIndex, bounds);
+  const mappedPeers = validPeers.map(p => remapSnapshot(p, idRedirects, alignIndex, bounds));
   const origLocalVideos = new Map(mappedLocal.videos);
   const origLocalCards = new Map(mappedLocal.cards);
 
@@ -213,6 +215,9 @@ export function mergeSnapshots(
       accCard = res.card;
       accMeta = res.meta;
     }
+    // Re-born over a tombstone: the delete time becomes resetAt, so an old offline device's
+    // previous-life focus spans / stop state never come back (docs/relisten.md「同步」).
+    if (cTomb && maxBorn > cTomb) ({ card: accCard, meta: accMeta } = withResetAt(accCard, accMeta, cTomb));
 
     const localCard = mappedLocal.cards.get(cid);
     const liveVideo = accCard.videoId ? mergedVideosMap.get(accCard.videoId) : undefined;

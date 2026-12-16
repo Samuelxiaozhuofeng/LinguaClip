@@ -14,7 +14,7 @@ import { JA_PHRASES, JA_PHRASE_LIST, JA_SPELLING } from './jaPhrases';
 export const hasKana = (text: string) => /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
 
 export type JaGroup = { value: string; reading?: string; punct: boolean };
-type Morph = { s: string; at: number; pos: string; d1: string; base: string; reading?: string; punct: boolean };
+export type Morph = { s: string; at: number; pos: string; d1: string; base: string; reading?: string; punct: boolean };
 
 // --- State shared by every screen: dictionary, AI cut points, a version to re-render on ---
 

@@ -24,7 +24,8 @@ function cardChanged(a: ReviewCard, b: ReviewCard): boolean {
     a.saved !== b.saved || a.mastered !== b.mastered || a.ankiAt !== b.ankiAt ||
     a.definition !== b.definition || a.example !== b.example || a.ai !== b.ai ||
     a.reasons.join(',') !== b.reasons.join(',') || a.fsrs.due !== b.fsrs.due ||
-    a.fsrs.reps !== b.fsrs.reps || a.fsrs.lapses !== b.fsrs.lapses || a.fsrs.last_review !== b.fsrs.last_review
+    a.fsrs.reps !== b.fsrs.reps || a.fsrs.lapses !== b.fsrs.lapses || a.fsrs.last_review !== b.fsrs.last_review ||
+    a.stopped !== b.stopped || JSON.stringify(a.focus ?? null) !== JSON.stringify(b.focus ?? null)
   );
 }
 

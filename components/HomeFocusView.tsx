@@ -51,6 +51,11 @@ const HomeFocusView: React.FC<{
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {item.tocAction && <Btn size="sm" flat onClick={item.tocAction.onClick}><List size={14} /> {item.tocAction.label}</Btn>}
+                  {item.unvisitedMarks && item.onReplayMarks && (
+                    <Btn size="lg" onClick={item.onReplayMarks} className="!h-12 !px-5 !text-[14px]">
+                      {t('home.replayMarksBtn', { n: item.unvisitedMarks })}
+                    </Btn>
+                  )}
                   <LeadCtaBtn label={item.openLabel} disabled={item.disabled} onClick={item.onOpen} className="h-12 px-6 pl-5 rounded-full text-[15px]" />
                   {item.more}
                 </div>

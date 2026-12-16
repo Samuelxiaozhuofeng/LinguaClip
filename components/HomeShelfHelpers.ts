@@ -7,7 +7,8 @@ import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import { getReadPos } from '../utils/readLooked';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
 import { lineAt, parseSRT } from '../utils/srtParser';
-import { getLastWay, getWatchPos, type LibraryFilter } from '../utils/storage';
+import { getLastWay, getWatchPos, getWatchPrefs, type LibraryFilter } from '../utils/storage';
+import { defaultChoiceForNew } from '../utils/studyWays';
 
 export const STAGE_KEYS: Record<NonNullable<VideoRecord['importJob']>['stage'], DictKey> = {
   queued: 'import.stageQueued', setup: 'import.stageSetup', ytSetup: 'import.stageYtSetup',
@@ -64,17 +65,19 @@ export function buildShelfPositions(videos: VideoRecord[] | null, hasListen: boo
       const subs = parseSRT(v.subtitleText);
       const way = getLastWay(v.id);
       const textOnly = isTextOnly(v);
+      const defChoice = way === null && !textOnly ? defaultChoiceForNew(v, getWatchPrefs().chosen, hasListen) : null;
       const customSec = textOnly ? getReadPos(v.id) : lastWaySec(v.id, way);
       const end = subs[subs.length - 1]?.endTime ?? 0;
       const sections = buildSections(subs, sectionLengthOf(v));
       if (sections.length === 0) continue;
-      if (v.podcast && hasListen) {
+      if ((v.podcast && hasListen) || defChoice?.kind === 'listen') {
         byId.set(v.id, { part: sectionAt(sections, getWatchPos(v.id)), parts: sections.length, line: 0, lines: 0, listen: true });
         continue;
       }
       const part = Math.min(Math.max(v.currentSectionIndex, 0), sections.length - 1);
       const lines = sections[part].subtitles.length;
       const isRead = textOnly || way === 'read';
+      const isWatch = way === 'watch' || defChoice?.kind === 'watch';
       const readLine = isRead && customSec && customSec > 0 ? Math.max(1, lineAt(subs, customSec) + 1) : 0;
       const customPct = textOnly
         ? (subs.length && readLine ? Math.min(100, (readLine / subs.length) * 100) : 0)
@@ -84,6 +87,7 @@ export function buildShelfPositions(videos: VideoRecord[] | null, hasListen: boo
         parts: sections.length,
         line: Math.min(Math.max(v.currentSubtitleIndex, 0), lines),
         lines,
+        ...(isWatch ? { watch: true } : {}),
         ...(customSec !== undefined ? { customSec, customPct, watch: way === 'watch', read: isRead, ...(readLine ? { readLine } : {}) } : {}),
       });
     } catch { /* a record we cannot parse just falls back to percent */ }

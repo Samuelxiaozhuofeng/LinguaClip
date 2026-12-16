@@ -1,11 +1,14 @@
 /**
  * Pure per-card merge logic: bounded 8-entry FSRS revlog replay via real FSRS (`replaySchedule()`),
  * signed-timestamp saved/missed flags, mastered vs unmasteredAt/Again/Hard resolution,
- * max ankiAt, and LWW note fields preserving AI explanations (docs/sync.md).
+ * max ankiAt, LWW note fields preserving AI explanations (docs/sync.md), and focus spans / stopped
+ * (union + focusDel + resetAt, signed stopAt; utils/reviewFocusPure.ts, docs/relisten.md).
+ * Every field is built explicitly: a field not handled here is dropped (test-card-merge-fields.mjs guards it).
  */
 import type { Grade } from 'ts-fsrs';
 import type { Reason, ReviewCard } from './review';
 import { replaySchedule } from './reviewSchedule';
+import { focusCardPart, focusMetaPart, mergeFocusState } from './reviewFocusPure';
 import { compareStamp } from './syncClock';
 import { MAX_REVLOGS, type CardRevLogEntry, type CardSyncMeta, type RevGrade } from './syncTypes';
 
@@ -308,6 +311,9 @@ export function mergeCard(
 
   const clip = a.clip ?? b.clip;
 
+  // 7. focus spans & stopped: set operations only (no relocation, never writes lost; readFocus re-finds spans in the final text)
+  const focusState = mergeFocusState(a, mA, b, mB);
+
   const card: ReviewCard = {
     id: a.id,
     deck: a.deck,
@@ -326,6 +332,7 @@ export function mergeCard(
     ...(clip ? { clip } : {}),
     ...(maxMastered > 0 && maxMastered > unmasteredAt ? { mastered: maxMastered } : {}),
     ...(ankiAt > 0 ? { ankiAt } : {}),
+    ...focusCardPart(focusState),
     fsrs: fsrsMerged.fsrs,
     createdAt,
   };
@@ -339,6 +346,7 @@ export function mergeCard(
     ...(unmasteredAt > 0 ? { unmasteredAt } : {}),
     ...(mergedNoteAt > 0 ? { noteAt: mergedNoteAt, noteBy: mergedNoteBy } : {}),
     ...(mergedTextAt > 0 ? { textAt: mergedTextAt, ...(mergedTextBy ? { textBy: mergedTextBy } : {}) } : {}),
+    ...focusMetaPart(focusState),
   };
 
   return { card, meta };

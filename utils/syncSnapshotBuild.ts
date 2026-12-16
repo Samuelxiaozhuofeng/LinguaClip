@@ -23,6 +23,7 @@ import {
   sanitizeLedgerDev, sanitizeVocabMonthly,
 } from './growthLedger';
 import { sanitizeRelistenState } from './relisten';
+import { sanitizeCardFocusFields, sanitizeMetaFocusFields } from './reviewFocusPure';
 import {
   canonicalVocabJson, entryDominatedBy, extractVocabFromReviewMeta, pruneCompactedDelta,
   sanitizeVocabBaseRefs, sanitizeVocabDeltaByLang,
@@ -242,6 +243,13 @@ export function parsePeerSnapshot(raw: string): DeviceSnapshot | null {
       const clean = sanitizeVocabMonthly(snap.vocabMonthly);
       snap.vocabMonthly = Object.keys(clean).length > 0 ? clean : undefined;
     }
+    // 听辨片段 / 停止复习的新字段：坏项当场丢弃（覆盖只有远端一张卡、不经 mergeCard 的情况；docs/relisten.md「同步」）。
+    let focusDropped = 0;
+    for (const c of snap.cards) if (isRecord(c)) focusDropped += sanitizeCardFocusFields(c);
+    if (isRecord(snap.cardMeta)) {
+      for (const m of Object.values(snap.cardMeta)) if (isRecord(m)) focusDropped += sanitizeMetaFocusFields(m);
+    }
+    if (focusDropped) console.warn(`[sync] ${snap.devId}: dropped ${focusDropped} malformed focus / stop field(s)`);
     for (const v of snap.videos) {
       if (v && typeof v === 'object' && 'relisten' in v) {
         const clean = sanitizeRelistenState((v as SyncVideoHeader).relisten);

@@ -1,10 +1,13 @@
 // 学习页白纸细线清单：首页导入中小清单与「全部素材」共用；每行封面 + 标题 + 进度/导入状态 + 「…」。
 import React from 'react';
 import { List } from 'lucide-react';
+import { useT } from '../utils/i18n';
 import { CoverHoverPlay, CoverRing, EntryShell, ProgressTrack, type HomeLayoutProps, shelfOpenName } from './HomeLayoutParts';
 import type { UnifiedShelfEntry } from './HomeShelfHelpers';
 
-const ShelfList: React.FC<{ entries: UnifiedShelfEntry[]; props: HomeLayoutProps; label: string }> = ({ entries, props, label }) => (
+const ShelfList: React.FC<{ entries: UnifiedShelfEntry[]; props: HomeLayoutProps; label: string }> = ({ entries, props, label }) => {
+  const t = useT();
+  return (
   <section className="rounded-2xl bg-page border border-line shadow-card" aria-label={label}>
     <ul className="list-none">
       {entries.map(entry => (
@@ -48,6 +51,11 @@ const ShelfList: React.FC<{ entries: UnifiedShelfEntry[]; props: HomeLayoutProps
                 {item.errorFooter && <div className="min-w-0 [&>p]:mt-0.5">{item.errorFooter}</div>}
               </div>
               <div className="flex items-center gap-3.5 shrink-0">
+                {item.unvisitedMarks && (
+                  <span data-marks-pending={item.key} className="text-xs text-mute whitespace-nowrap">
+                    {t('home.marksPending', { n: item.unvisitedMarks })}
+                  </span>
+                )}
                 {item.tocAction && (
                   <button
                     type="button"
@@ -77,6 +85,7 @@ const ShelfList: React.FC<{ entries: UnifiedShelfEntry[]; props: HomeLayoutProps
       ))}
     </ul>
   </section>
-);
+  );
+};
 
 export default ShelfList;

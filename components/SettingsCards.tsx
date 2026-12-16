@@ -10,6 +10,7 @@ import {
   saveAudioPaddingConfig, savePracticeConfig, setPracticeFlag,
 } from '../utils/storage';
 import { getAutoAddReview } from '../utils/autoAddReview';
+import { getMarkReview, refreshMarkReviewDefault, subscribeMarkReview } from '../utils/markReviewPref';
 import type { WordFront } from '../types';
 import ConvertToolRow from './ConvertToolRow';
 import SettingsFold from './SettingsFold';
@@ -142,6 +143,8 @@ const SettingsCards: React.FC<{
 }> = ({ onSaved, clipsVer, audioOpen, onAudioOpenChange, highlightId }) => {
   const t = useT();
   const [autoAdd, setAutoAdd] = useState(getAutoAddReview);
+  const markReview = useSyncExternalStore(subscribeMarkReview, getMarkReview);
+  useEffect(() => { void refreshMarkReviewDefault().catch(console.error); }, []);
   const [masteredBtn, setMasteredBtn] = useState(getMasteredBtn);
   const [audioPadding, setPadding] = useState(getAudioPaddingConfig);
   const setAudioPadding = (v: typeof audioPadding) => { setPadding(v); saveAudioPaddingConfig(v); onSaved(); };
@@ -162,6 +165,14 @@ const SettingsCards: React.FC<{
             checked={autoAdd}
             highlighted={highlightId === 's-auto-add-review'}
             onChange={v => { setAutoAdd(v); savePracticeConfig({ ...getPracticeConfig(), autoAddReview: v }); onSaved(); }}
+          />
+          <SettingSwitchRow
+            id="s-mark-review"
+            label={t('settingsCards.markReviewLabel')}
+            hint={t('settingsCards.markReviewHint')}
+            checked={markReview}
+            highlighted={highlightId === 's-mark-review'}
+            onChange={v => { savePracticeConfig({ ...getPracticeConfig(), markReview: v }); onSaved(); }}
           />
           <SettingSwitchRow
             id="s-mastered-btn"

@@ -6,7 +6,8 @@ import type { BookGroup } from '../utils/bookChapters';
 import { isAudioRecord } from '../utils/desktop';
 import { useT } from '../utils/i18n';
 import { continueModeLabel } from '../utils/lastWayCard';
-import { isImage, mediaKindOf } from '../utils/mediaKind';
+import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
+import type { WatchInitialReplay } from '../utils/markReplayPure';
 import { podcastRate } from '@pro';
 import type { UnifiedShelfEntry } from './HomeShelfHelpers';
 import { BookCoverBox, BookMoreMenu } from './BookCard';
@@ -25,6 +26,8 @@ export interface HomeLayoutProps {
   jobLabel: (job: NonNullable<VideoRecord['importJob']>) => string;
   jobStatus: (v: VideoRecord) => React.ReactNode;
   onResume: (v: VideoRecord) => void;
+  onReplayMarks?: (v: VideoRecord, initial: WatchInitialReplay) => void;
+  unvisitedMarks?: Record<string, number>;
   onOpenChapter: (chapter: VideoRecord) => void;
   onOpenToc: (group: BookGroup) => void;
   onDeleteBook: (group: BookGroup) => void;
@@ -43,6 +46,8 @@ export interface ResolvedEntry {
   renderCover: (className: string, overlay?: React.ReactNode) => React.ReactNode;
   openLabel: string;
   onOpen: () => void;
+  unvisitedMarks?: number;
+  onReplayMarks?: () => void;
   tocAction?: { label: string; onClick: () => void };
   more: React.ReactNode;
   errorFooter?: React.ReactNode;
@@ -150,6 +155,7 @@ export const EntryShell: React.FC<{
   const w = job ? null : props.where(v);
   const go = continueModeLabel(v, props.cardMode(v), t);
   const label = lead ? (props.finished(v) ? t('home.finished') : go) : props.cardMode(v);
+  const pendingMarks = !job && !pic && !isTextOnly(v) ? (props.unvisitedMarks?.[v.id] ?? 0) : 0;
 
   return (
     <>
@@ -183,6 +189,9 @@ export const EntryShell: React.FC<{
         ),
         openLabel: go,
         onOpen: () => props.onResume(v),
+        ...(pendingMarks > 0 && props.onReplayMarks
+          ? { unvisitedMarks: pendingMarks, onReplayMarks: () => props.onReplayMarks!(v, { mode: 'all' }) }
+          : {}),
         more: props.more(v, 'sm'),
         errorFooter: importError || picErr ? props.jobStatus(v) : undefined,
       })}

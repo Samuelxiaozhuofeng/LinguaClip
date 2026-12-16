@@ -58,7 +58,14 @@ assert.ok(typesText(k('KeyL')) && typesText(k('Space')) && !typesText(k('KeyL', 
 
 // Clashes: only actions live at the same moment.
 assert.equal(takenBy('watch.full', k('KeyS'), defaults), 'watch.save', 'watch: S is save');
-assert.equal(takenBy('watch.replay', k('KeyR'), defaults), null, 'watch R free');
+assert.equal(takenBy('watch.replay', k('KeyR'), defaults), 'watch.markReplay', 'watch: R is markReplay');
+assert.equal(takenBy('watch.replay', k('KeyH'), defaults), 'watch.markUnaid', 'watch: H is markUnaid');
+assert.equal(takenBy('watch.replay', k('KeyK'), defaults), 'watch.listenAgain', 'watch: K plays the listen strip again');
+assert.equal(takenBy('watch.replay', k('KeyL'), defaults), 'watch.listenLoop', 'watch: L loops it (⌘L is the line loop)');
+assert.equal(takenBy('watch.replay', k('ArrowLeft', false, true), defaults), 'watch.listenWider', 'watch: ⇧← widens');
+assert.equal(takenBy('watch.replay', k('ArrowRight', true, true), defaults), 'watch.listenNarrowR', 'watch: ⇧⌘→ narrows');
+assert.equal(refuse(watch, k('ArrowLeft', true, true)), null, 'watch: ⇧⌘← may be bound');
+assert.equal(takenBy('watch.replay', k('KeyO'), defaults), null, 'watch O free');
 assert.equal(takenBy('dict.replay', k('KeyT', true), defaults), 'dict.skipLine', 'dictation ⌘T taken');
 assert.equal(takenBy('watch.replay', k('KeyT', true), defaults), null, 'other page: ⌘T free');
 assert.equal(takenBy('blank.jump', k('ArrowUp', true), defaults), 'dict.prev', 'blank vs dictation page');
@@ -169,6 +176,14 @@ assert.ok(live.loose(ev('Enter', 'Enter', { altKey: true }), 'blank.jump', 'dict
 assert.ok(live.loose(ev('Escape', 'Escape', { shiftKey: true }), 'watch.close'), '⇧Esc closes, as before');
 live = await fresh({ 'watch.save': k('Escape', false, true) });
 assert.ok(!live.loose(ev('Escape', 'Escape', { shiftKey: true }), 'watch.close'), '⇧Esc recorded for save: close lets it go');
+// The listen strip's ⇧← / ⇧→ / ⇧⌘← are never the line keys (nor their hidden ⌘← alias).
+live = await fresh({});
+for (const o of [{ shiftKey: true }, { shiftKey: true, metaKey: true }]) {
+  assert.ok(!live.lineKey(ev('ArrowLeft', 'ArrowLeft', o), 'prev') && !live.lineKey(ev('ArrowRight', 'ArrowRight', o), 'next'), `not a line key: ${JSON.stringify(o)}`);
+}
+assert.ok(live.matches(ev('ArrowLeft', 'ArrowLeft', { shiftKey: true }), 'watch.listenWider') && !live.matches(ev('ArrowLeft', 'ArrowLeft'), 'watch.listenWider'), '⇧← widens, ← does not');
+assert.ok(live.matches(ev('ArrowRight', 'ArrowRight', { shiftKey: true, ctrlKey: true }), 'watch.listenNarrowR'), 'Ctrl counts as ⌘ (Windows)');
+assert.ok(live.matches(ev('KeyL', 'l'), 'watch.listenLoop') && !live.matches(ev('KeyL', 'l', { metaKey: true }), 'watch.listenLoop'), 'L vs ⌘L');
 live = await fresh({});
 assert.ok(!live.matches(ev('NumpadEnter', 'Enter', { metaKey: true }), 'blank.reveal'), '⌘ keypad Enter is not "show the answer"');
 assert.ok(live.loose(ev('NumpadEnter', 'Enter', { metaKey: true }), 'blank.submit', 'dictBlank'), '… it jumps, as before');
@@ -193,6 +208,11 @@ assert.ok(live.matches(ev('KeyD', 'd', { metaKey: true }), 'dict.replay') && !li
 assert.ok(live.isDefault('dict.revealLine') && !JSON.parse(store.get('linguaclip_keys'))['dict.revealLine'], 'nothing stored for it');
 assert.equal(live.resetCombo('dict.replay'), null, 'replay back to default');
 assert.ok(live.matches(ev('KeyD', 'd', { metaKey: true }), 'dict.revealLine'), '… and reveal line has ⌘D again');
+// New watch defaults (R / H) yield to a user's existing watch binding on R or H.
+live = await fresh({ 'watch.replay': k('KeyR'), 'watch.subs': k('KeyH') });
+assert.equal(live.getCombo('watch.replay').code, 'KeyR', 'user watch R kept');
+assert.equal(live.getCombo('watch.markReplay').code, '', 'new watch.markReplay yields to user R');
+assert.equal(live.getCombo('watch.markUnaid').code, '', 'new watch.markUnaid yields to user H');
 live = await fresh({ 'watch.save': k('KeyD', true) });
 assert.ok(live.matches(ev('KeyD', 'd', { metaKey: true }), 'dict.revealLine'), 'another page on ⌘D: no yield');
 // Resetting one page leaves an old clash elsewhere alone.

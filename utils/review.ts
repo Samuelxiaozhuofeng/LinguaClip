@@ -17,17 +17,19 @@ import { bumpTs } from './syncClock';
 import { purgeSpeakDrillVideo } from './speakDrill/store';
 import type { CardSyncMeta, RevGrade } from './syncTypes';
 import {
-  gradeOf, localReviewAt, hasAudio, lineCardId, newCard, revertAddedLine, schedule, STUCK, unmastered, withReason, wordCardId,
+  gradeOf, localReviewAt, hasAudio, hasReviewTrace, lineCardId, newCard, revertAddedLine, schedule, STUCK, unmastered, withReason, wordCardId,
   type AddLineResult, type Clip, type Outcome, type Reason, type ReviewCard,
 } from './reviewSchedule';
 import { createMigrateSavedLines, findOrphanCards, forget } from './reviewLegacy';
+import { restampFocusState } from './reviewFocusPure';
+import { getSyncDeviceId } from './syncConfig';
 
 export {
   SESSION_SIZE, REMEMBERED_DAYS,
   gradeOf, lineCardId, wordCardId, hasAudio, newCard, withReason, schedule, previewDue,
-  inReview, isDue, dueQueue, isNew, revertAddedLine, isRemembered, wordBoxes, wordIndexIn, deckCounts,
+  inReview, inReviewIfResumed, isDue, dueQueue, isNew, hasReviewTrace, revertAddedLine, isRemembered, wordBoxes, wordIndexIn, deckCounts,
 } from './reviewSchedule';
-export type { Deck, Clip, Reason, ReviewCard, Outcome, AddLineResult } from './reviewSchedule';
+export type { Deck, Clip, Reason, ReviewCard, Outcome, AddLineResult, Focus, FocusKind } from './reviewSchedule';
 export { matchLegacy, keepOrphans } from './reviewLegacy';
 
 // --- Storage ---
@@ -87,10 +89,11 @@ const runVocabHook = (fn?: () => void) => {
 // Read, merge and write one card inside a single transaction, so two writes to
 // the same card (stuck + bookmarked at once) queue up instead of the later one
 // clobbering the earlier. `next` returns the new card, null to delete, undefined to leave it.
-// `forgetIt` = the user took this card (or its bookmark) away; see forget().
+// `forgetIt` = the user took this card (or its bookmark) away; see forget(). `next` also gets the card's sync metadata
+// as read in the same transaction (delete decisions look at its review log, hasReviewTrace).
 const update = async (
   id: string,
-  next: (old: ReviewCard | null) => ReviewCard | null | undefined,
+  next: (old: ReviewCard | null, meta?: CardSyncMeta) => ReviewCard | null | undefined,
   forgetIt = false,
   metaEdit?: SM.CardMetaEdit,
 ): Promise<ReviewCard | null | undefined> => {
@@ -99,9 +102,9 @@ const update = async (
   const s = t.objectStore(STORE);
   let wrote = false;
   let written: ReviewCard | null | undefined;
-  const r = s.get(id);
+  const mr = t.objectStore(META).get(SM.META_SYNC_CARDS), r = s.get(id); // requests finish in order: mr is in when r is
   r.onsuccess = () => {
-    const old = (r.result as ReviewCard | undefined) ?? null, card = next(old);
+    const old = (r.result as ReviewCard | undefined) ?? null, card = next(old, mr.result?.map?.[id]);
     if (card === undefined) return;
     wrote = true;
     written = card;
@@ -142,14 +145,21 @@ export const addLine = async (ref: LineRef, reason: Reason): Promise<AddLineResu
   const id = lineCardId(ref.videoId, ref.start), full = await withPath(ref);
   let out: AddLineResult | null = null;
   await update(id, old => {
+    const card = old ? withReason({ ...old, videoPath: full.videoPath ?? old.videoPath }, reason) : newCard({ id, deck: 'line', ...full }, reason);
     out = {
       id,
       created: !old,
       addedReason: !old || !old.reasons.includes(reason),
       ...(STUCK.includes(reason) && old?.mastered ? { prevMastered: old.mastered } : {}),
+      ...(reason === 'saved' ? { prevSaved: !!old?.saved } : {}),
+      createdAt: card.createdAt,
     };
-    return old ? withReason({ ...old, videoPath: full.videoPath ?? old.videoPath }, reason) : newCard({ id, deck: 'line', ...full }, reason);
-  }, false, (cards, tomb, old, card) => { if (card) SM.metaOnAddLine(cards, tomb, id, old, card, reason); });
+    return card;
+  }, false, (cards, tomb, old, card) => {
+    if (!card) return;
+    SM.metaOnAddLine(cards, tomb, id, old, card, reason);
+    if (out) out.bornAt = cards[id]?.bornAt; // the undo checks it (same-ms delete + re-create is another card)
+  });
   return out;
 };
 
@@ -162,11 +172,11 @@ export const undoAddLine = async (res: AddLineResult, reason: Reason): Promise<U
   const t = (await db()).transaction([STORE, META], 'readwrite');
   const s = t.objectStore(STORE), m = t.objectStore(META);
   let outcome: UndoAddResult = 'noop';
-  const r = s.get(res.id);
+  const mr = m.get(SM.META_SYNC_CARDS), r = s.get(res.id);
   r.onsuccess = () => {
     const cur = (r.result as ReviewCard | undefined) ?? null;
     if (!cur) return;
-    const next = revertAddedLine(cur, res, reason);
+    const next = revertAddedLine(cur, res, reason, mr.result?.map?.[res.id]);
     if (next === undefined) return;
     if (next === null) {
       outcome = 'deleted';
@@ -183,6 +193,9 @@ export const undoAddLine = async (res: AddLineResult, reason: Reason): Promise<U
     } else {
       outcome = 'updated';
       s.put(next);
+      if (cur.saved && !next.saved) {
+        SM.touchCardMetaInTx(m, (cards, tomb) => SM.metaOnUnsaveLine(cards, tomb, res.id, cur, false));
+      }
     }
   };
   await finished(t);
@@ -212,13 +225,14 @@ export const addWordIfNew = async (ref: LineRef, word: string, definition: strin
   if (written) runVocabHook(() => vocabHooks?.onWordCard?.(written));
 };
 
-// Un-bookmark: a card that is only a bookmark goes; a line you also got stuck on stays.
+// Un-bookmark: a card that is only a bookmark goes; a line you also got stuck on stays, and so does
+// one with learning on it (reviewed, "got it", focus spans, stopped): only the bookmark comes off.
 export const unsaveLine = (videoId: string, start: number) => {
   const id = lineCardId(videoId, start);
-  return update(id, old => {
+  return update(id, (old, meta) => {
     if (!old) return undefined;
     const reasons = old.reasons.filter(r => r !== 'saved');
-    return reasons.length === 0 ? null : { ...old, reasons, saved: false };
+    return reasons.length === 0 && !hasReviewTrace(old, meta) ? null : { ...old, reasons, saved: false };
   }, true, (cards, tomb, old, card) => { if (old) SM.metaOnUnsaveLine(cards, tomb, id, old, card === null); });
 };
 
@@ -232,7 +246,7 @@ export const savedStarts = async (videoId: string): Promise<Set<string>> =>
 export const lineCardsFor = async (videoId: string, lines: { startTime: number }[]) => {
   const starts = new Set(lines.map(s => s.startTime.toFixed(2)));
   const [all, rec] = await Promise.all([getAllCards(), getVideoFromDB(videoId).catch(() => null)]);
-  return all.filter(c => c.deck === 'line' && c.videoId === videoId && starts.has(c.start.toFixed(2)) && cardHasAudio(c, rec));
+  return all.filter(c => c.deck === 'line' && !c.stopped && c.videoId === videoId && starts.has(c.start.toFixed(2)) && cardHasAudio(c, rec));
 };
 
 const nextMasteredTs = (old: ReviewCard, meta: CardSyncMeta | undefined, now: number): number => {
@@ -248,11 +262,12 @@ const nextMasteredTs = (old: ReviewCard, meta: CardSyncMeta | undefined, now: nu
 };
 
 // Again / Hard: the line is a struggle again, so "got it" comes off.
+// A card stopped meanwhile (another window, a late grade from an old round) gets no schedule / log.
 export const recordOutcome = async (card: ReviewCard, o: Outcome | Grade, now = Date.now()) => {
   const g = typeof o === 'number' ? o : gradeOf(o);
   let effectiveAt = now;
   const written = await update(card.id, old => {
-    if (!old) return undefined;
+    if (!old || old.stopped) return undefined;
     effectiveAt = localReviewAt(old.fsrs, now);
     return { ...(g === Rating.Again || g === Rating.Hard ? unmastered(old) : old), videoPath: card.videoPath ?? old.videoPath, fsrs: schedule(old, g, effectiveAt).fsrs };
   }, false, (cards, _t, old) => { if (old) SM.metaOnRecordOutcome(cards, card.id, old, g as RevGrade, localReviewAt(old.fsrs, now)); });
@@ -274,7 +289,7 @@ export const setMastered = async (id: string, on: boolean) => {
   const commit = () => {
     if (!cardDone || !metaDone) return;
     const old = (rCard.result as ReviewCard | undefined) ?? null;
-    if (!old) return;
+    if (!old || old.stopped) return; // stopped meanwhile: "got it" from an old round is not written
     const metaMap = (rMeta.result as { map?: Record<string, CardSyncMeta> } | undefined)?.map;
     written = { ...old, mastered: nextMasteredTs(old, metaMap?.[id], Date.now()) };
     s.put(written);
@@ -304,7 +319,8 @@ export const clearMastered = (videoId: string, start: number) => {
 // Delete from inside a review round (docs/review.md「复习里删卡」): hands back the card as it was,
 // so undo can put it back whole (clip included), plus whether the old-bookmark move had already
 // been told to skip it. Undo never overwrites a card written since, and takes back only its own skip.
-export interface Removed { card: ReviewCard; listed: boolean; pending: boolean } // pending: the move hadn't landed
+// pending: the move hadn't landed; meta: its sync metadata as it was, handed back on undo (not a re-birth).
+export interface Removed { card: ReviewCard; listed: boolean; pending: boolean; meta?: CardSyncMeta }
 export const removeCard = async (id: string): Promise<Removed | null> => {
   await migrateSavedLines().catch(console.error);
   const t = (await db()).transaction([STORE, META], 'readwrite');
@@ -313,9 +329,12 @@ export const removeCard = async (id: string): Promise<Removed | null> => {
   const g = m.get('deleted'), mv = m.get('migrated'), r = s.get(id); // queued before forget() adds this id
   r.onsuccess = () => {
     if (!r.result) return;
-    out = { card: r.result, listed: !!g.result?.ids?.includes(id), pending: !mv.result };
+    const removed: Removed = out = { card: r.result, listed: !!g.result?.ids?.includes(id), pending: !mv.result };
     s.delete(id);
-    SM.touchCardMetaInTx(m, (cards, tomb) => SM.metaOnDeleteCards(cards, tomb, [r.result as ReviewCard]));
+    SM.touchCardMetaInTx(m, (cards, tomb) => {
+      if (cards[id]) removed.meta = { ...cards[id] };
+      SM.metaOnDeleteCards(cards, tomb, [r.result as ReviewCard]);
+    });
   };
   forget(t, [id], META);
   await finished(t);
@@ -324,7 +343,12 @@ export const removeCard = async (id: string): Promise<Removed | null> => {
   return out;
 };
 // Doesn't wait on the old-bookmark move: run first, it would skip this card while it is still on the list.
-export const restoreCard = async ({ card, listed, pending }: Removed) => {
+// Refused while a backup restore is pending (the restore lock; loaded late: localLocks → backup → reviewRemap → here).
+export const restoreCard = async (removed: Removed) => {
+  const { withSharedRestoreLock } = await import('./picture/localLocks');
+  await withSharedRestoreLock(() => restoreCardNow(removed), () => undefined);
+};
+const restoreCardNow = async ({ card, listed, pending, meta }: Removed) => {
   const t = (await db()).transaction([STORE, META], 'readwrite');
   const s = t.objectStore(STORE), m = t.objectStore(META);
   // Not listed before this delete: take back our own skip, and if the move already ran and skipped
@@ -333,7 +357,17 @@ export const restoreCard = async ({ card, listed, pending }: Removed) => {
   let restored = false;
   r.onsuccess = () => {
     const missed = !!k?.result?.ids?.includes(card.id);
-    if (!r.result) { restored = true; s.put(missed ? withReason(card, 'saved') : card); SM.touchCardMetaInTx(m, (cards, tomb) => SM.metaOnRestoreCard(cards, tomb, card, missed)); }
+    if (!r.result) {
+      restored = true;
+      const back = missed ? withReason(card, 'saved') : card;
+      SM.touchCardMetaInTx(m, (cards, tomb) => {
+        const floor = tomb.cards[card.id] ?? 0, restoredMeta = SM.metaOnRestoreCard(cards, tomb, card, missed, Date.now(), meta);
+        // Focus spans / stop state: stamped anew past the delete, so sync never takes them for the previous life (docs/relisten.md).
+        const re = back.focus?.length || back.stopped || restoredMeta.stopAt ? restampFocusState(back, restoredMeta, floor, Date.now(), getSyncDeviceId()) : null;
+        s.put(re ? re.card : back);
+        if (re) cards[card.id] = re.meta;
+      });
+    }
     if (g?.result) m.put({ ...g.result, ids: g.result.ids.filter((x: string) => x !== card.id) });
     if (missed) m.put({ ...k!.result, ids: k!.result.ids.filter((x: string) => x !== card.id) });
   };
@@ -361,6 +395,8 @@ export const deleteVideoCards = async (videoId: string, keep = false): Promise<s
   void purgeSpeakDrillVideo(videoId).catch(console.error);
   // 「我的表达」: this material's sources / exposure / log references go, the expressions stay (loaded late: no import cycle).
   void import('./speakDrill/exprStore').then(m => m.purgeExprVideos([videoId])).catch(console.error);
+  // 看剧标记：视频删除直接清该视频的 watch_marks 行（懒 import 防循环）。
+  void import('./watchMarks').then(m => m.purgeWatchMarks([videoId])).catch(console.error);
   changed();
   SM.notifySyncDirty();
   return kept;

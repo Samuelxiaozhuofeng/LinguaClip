@@ -45,6 +45,7 @@ export const cardWhere = (v: VideoRecord, pos: ShelfPos | undefined, t: (key: Di
   if (!pos) return { text: `${v.completionRate}%`, pct: v.completionRate };
   if (pos.listen) return { text: t('home.listenAt', { current: pos.part + 1, total: pos.parts }), pct: (pos.part / pos.parts) * 100 };
   if (pos.read && !pos.customSec) return { text: '', pct: 0 }; // nothing read yet: the card just says "continue reading"
+  if (pos.watch && pos.customSec === undefined) return { text: '', pct: 0 }; // new watch-default video: never show "1 / N 段"
   if (pos.customSec !== undefined) return { text: t(pos.read ? 'home.readAt' : pos.watch ? 'home.watchAt' : 'home.customAt', { time: formatTimeCode(pos.customSec ?? 0) }), pct: pos.customPct ?? 0 };
   const pct = pos.lines ? (pos.line / pos.lines) * 100 : 0;
   if (pos.parts > 1) return { text: t('home.partOf', { current: pos.part + 1, total: pos.parts }), pct };

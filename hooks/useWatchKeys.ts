@@ -1,0 +1,170 @@
+// 看剧页快捷键分发（docs/watch.md & docs/relisten.md）：统一处理 Esc 层级、普通看剧快捷键与回听模式快捷键切换。
+import { useEffect, useRef } from 'react';
+import type { Subtitle } from '../types';
+import { lineKey, loose, matches } from '../utils/shortcuts';
+import { maskShowing, setPeek, togglePeek } from '../utils/subtitleMask';
+import type { WatchSubs } from '../utils/storage';
+import { listenHost, listenSel, sendListen } from './useListenSel';
+import { micLive } from '../utils/micLive';
+import { markHelper } from './markHelperHost';
+
+// The lookup card's listen strip keys (docs/relisten.md); only ever asked while the card is open.
+// Busy (an Anki clip) or the mic on: the key is swallowed and nothing happens (no sound, no range change).
+const listenAct = (e: KeyboardEvent): (() => void) | null => {
+  const act = listenKey(e);
+  return act && (listenHost().busy() || micLive()) ? () => {} : act;
+};
+const listenKey = (e: KeyboardEvent): (() => void) | null => {
+  if (matches(e, 'watch.listenAgain')) return () => sendListen('again');
+  if (matches(e, 'watch.listenLoop')) return () => sendListen('loop');
+  const wide = matches(e, 'watch.listenWider') ? 'left' : matches(e, 'watch.listenWiderR') ? 'right' : null;
+  if (wide) return () => { if (listenSel.widen(wide)) sendListen('range'); };
+  const cut = matches(e, 'watch.listenNarrow') ? 'left' : matches(e, 'watch.listenNarrowR') ? 'right' : null;
+  if (cut) return () => { if (listenSel.narrow(cut)) sendListen('range'); };
+  return null;
+};
+
+import { nativeKey } from '../utils/markHelperPanel';
+export { nativeKey }; // Enter / Space on a [data-native-keys] button press it natively (utils/markHelperPanel.ts)
+
+export interface WatchKeysParams {
+  blocked: boolean; // drill / tutorTarget / editIndex / turn.open
+  recording: boolean;
+  summary: boolean;
+  defOpen: boolean;
+  listOpen: boolean;
+  full: boolean;
+  videoId: string;
+  subs: WatchSubs;
+  shown: Subtitle | null;
+  target: Subtitle | null;
+  ankiReady: boolean;
+  tutorReady: boolean;
+  hasSnap: boolean;
+  hasMarks: boolean;
+  markReplayActive: boolean;
+  markReplayEnded: boolean;
+  markReplayCanUnaid: boolean;
+  onCloseLookup: () => void;
+  onCloseReplayEnd: () => void;
+  onCloseList: () => void;
+  onExitMarkReplay: () => void;
+  onCloseSummary: () => void;
+  onToggleFull: () => void;
+  // Normal watch actions
+  onReplay: () => void;
+  onToggleLoop: () => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onMarkCurrent: () => void;
+  onMarkPrev: () => void;
+  onToggleList: () => void;
+  onStartMarkReplay: () => void;
+  onToggleAutoPause: () => void;
+  onCycleSubs: () => void;
+  onRevealWatchLine: (lineId: number) => void;
+  onToAnki: () => void;
+  onSnap: () => void;
+  onOpenTutor: () => void;
+  // Mark replay actions
+  onReplayPlay: () => void;
+  onReplayAgain: () => void;
+  onReplayPrev: () => void;
+  onReplayNext: () => void;
+  onReplayUnderstood: () => void;
+  onReplayReveal: () => void;
+  onReplayUnaid: () => void;
+  onReplayLoop: () => void;
+}
+
+export function useWatchKeys(params: WatchKeysParams) {
+  const ref = useRef(params);
+  ref.current = params;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const p = ref.current;
+      if (e.isComposing || e.keyCode === 229 || p.blocked) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (nativeKey(e)) return;
+
+      // Esc 层级：查词卡 → 回听求助面板（听写 / 拆开教我 / 跟读）→ 回听结束小卡 → 侧栏 → 退出回听 → 看完小结 → 全屏；从不退出页面。
+      const helper = p.markReplayActive ? markHelper.get() : null;
+      if (loose(e, 'watch.close')) {
+        if (p.defOpen || helper || p.markReplayEnded || p.listOpen || p.markReplayActive || p.summary || p.full) {
+          e.preventDefault();
+        }
+        if (p.defOpen) p.onCloseLookup();
+        else if (helper) helper.close();
+        else if (p.markReplayEnded) p.onCloseReplayEnd();
+        else if (p.listOpen) p.onCloseList();
+        else if (p.markReplayActive) p.onExitMarkReplay();
+        else if (p.summary) p.onCloseSummary();
+        else if (p.full) p.onToggleFull();
+        return;
+      }
+
+      // Card open: the strip's keys first; card closed, they do nothing (⇧← never falls to the previous line).
+      const listen = p.defOpen ? listenAct(e) : null;
+      if (listen) { e.preventDefault(); listen(); return; }
+
+      if (p.summary || p.recording) return;
+
+      if (p.markReplayActive) {
+        if (p.markReplayEnded) return;
+        if (helper?.busy?.()) { e.preventDefault(); return; } // shadowing records: nothing moves or plays the replay
+        let act: (() => void) | null = null;
+        // A helper panel open: Enter / play keys are its; reveal, unaided replay and loop do nothing meanwhile.
+        if (helper && !p.defOpen) {
+          if (matches(e, 'watch.drillNext')) act = helper.enter;
+          else if (matches(e, 'watch.replay') || matches(e, 'watch.play')) act = helper.replay;
+          else if (matches(e, 'watch.peek') || matches(e, 'watch.drillShow') || matches(e, 'watch.markUnaid') || matches(e, 'watch.loop')) act = () => {};
+        }
+        if (act) { e.preventDefault(); act(); return; }
+        if (matches(e, 'watch.replay')) act = p.onReplayAgain;
+        else if (matches(e, 'watch.loop') && !p.defOpen) act = p.onReplayLoop;
+        else if (matches(e, 'watch.play')) act = p.onReplayPlay;
+        else if (lineKey(e, 'prev')) act = p.onReplayPrev;
+        else if (lineKey(e, 'next')) act = p.onReplayNext;
+        else if (matches(e, 'watch.drillNext') && !p.defOpen) act = p.onReplayUnderstood;
+        else if (matches(e, 'watch.peek') || matches(e, 'watch.drillShow')) act = p.onReplayReveal;
+        else if (matches(e, 'watch.markUnaid') && p.markReplayCanUnaid && !p.defOpen) act = p.onReplayUnaid;
+        else if (matches(e, 'watch.list')) act = p.onToggleList;
+        else if (matches(e, 'watch.full')) act = p.onToggleFull;
+        if (!act) return;
+        e.preventDefault();
+        act();
+        return;
+      }
+
+      let act: (() => void) | null = null;
+      if (matches(e, 'watch.replay')) act = p.onReplay;
+      else if (matches(e, 'watch.loop') && !p.defOpen) act = p.onToggleLoop;
+      else if (matches(e, 'watch.play')) act = p.onTogglePlay;
+      else if (lineKey(e, 'prev')) act = p.onPrev;
+      else if (lineKey(e, 'next')) act = p.onNext;
+      else if (matches(e, 'watch.save')) act = p.onMarkCurrent;
+      else if (matches(e, 'watch.markPrev')) act = p.onMarkPrev;
+      else if (matches(e, 'watch.list')) act = p.onToggleList;
+      else if (matches(e, 'watch.markReplay') && p.hasMarks && !p.defOpen) act = p.onStartMarkReplay;
+      else if (matches(e, 'watch.autoPause')) act = p.onToggleAutoPause;
+      else if (matches(e, 'watch.subs')) act = p.onCycleSubs;
+      else if (matches(e, 'watch.peek') && (p.subs !== 'show' ? !!p.shown : maskShowing(p.videoId, true))) {
+        act = () => {
+          if (p.subs === 'show') return togglePeek();
+          p.onRevealWatchLine(p.shown!.id);
+          if (maskShowing(p.videoId, true)) setPeek(true);
+        };
+      } else if (matches(e, 'watch.full')) act = p.onToggleFull;
+      else if (matches(e, 'watch.anki') && p.ankiReady) act = p.onToAnki;
+      else if (matches(e, 'watch.snap') && p.hasSnap && !p.defOpen && !e.repeat) act = p.onSnap;
+      else if (matches(e, 'watch.tutor') && p.tutorReady && p.target && !p.defOpen) act = p.onOpenTutor;
+      if (!act) return;
+      e.preventDefault();
+      act();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}

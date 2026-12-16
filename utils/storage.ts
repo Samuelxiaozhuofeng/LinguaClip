@@ -327,7 +327,8 @@ export type ReaderPip = { x: number; y: number; w: number }; // saved floating P
 // readerPhraseMarks / lookedMarks: the desktop reader underlines this episode's phrases / the words looked up (both off unless turned
 // on in「Aa 阅读」). phraseMarks is the phone reader's own switch (default on) — the desktop one is separate so its new default reaches everyone.
 // watchPhraseMarks / listenPhraseMarks: watch / listen underline one phrase per line (docs/sentence-mining.md「轻标注」; off unless turned on).
-export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; readerPip: ReaderPip | null; phraseMarks: boolean; watchTrans: boolean; lookedMarks: boolean; readerFont: ReaderSize; readerPhraseMarks: boolean; readerWidth: ReaderWidth; watchPhraseMarks: boolean; listenPhraseMarks: boolean };
+export type MarkReplaySubs = 'blind' | 'show'; // 回听模式的独立字幕偏好（docs/relisten.md），默认先盲听
+export type WatchPrefs = { subs: WatchSubs; autoPause: boolean; chosen: boolean; pin: boolean; list: boolean; listPct: number; readBy: ReadBy; kana: boolean; autoClip: boolean; listenSubs: WatchSubs; podLang: string; listenThrough: boolean; listenIntro: boolean; listenTries: number; readerSize: ReaderSize; readerPip: ReaderPip | null; phraseMarks: boolean; watchTrans: boolean; lookedMarks: boolean; readerFont: ReaderSize; readerPhraseMarks: boolean; readerWidth: ReaderWidth; watchPhraseMarks: boolean; listenPhraseMarks: boolean; markReplaySubs: MarkReplaySubs };
 export const LISTEN_TRIES = [2, 3, 4, 5];
 export const LIST_PCT = { min: 20, max: 50, def: 30 };
 
@@ -348,9 +349,10 @@ export const getWatchPrefs = (): WatchPrefs => {
       listenSubs: v.listenSubs === 'blur' || v.listenSubs === 'show' ? 'show' : 'hide', podLang: typeof v.podLang === 'string' ? v.podLang : '', listenThrough: v.listenThrough === true, listenIntro: v.listenIntro === true, listenTries: LISTEN_TRIES.includes(v.listenTries) ? v.listenTries : 3,
       readerSize: v.readerSize === 's' || v.readerSize === 'l' ? v.readerSize : 'm', readerPip: parseReaderPip(v.readerPip), phraseMarks: v.phraseMarks !== false, watchTrans: v.watchTrans === true, lookedMarks: v.lookedMarks === true, readerFont: v.readerFont === 's' || v.readerFont === 'l' ? v.readerFont : 'm', readerPhraseMarks: v.readerPhraseMarks === true, readerWidth: v.readerWidth === 'n' || v.readerWidth === 'w' ? v.readerWidth : 'm',
       watchPhraseMarks: v.watchPhraseMarks === true, listenPhraseMarks: v.listenPhraseMarks === true,
+      markReplaySubs: v.markReplaySubs === 'show' ? 'show' : 'blind',
     };
   } catch {
-    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', readerPip: null, phraseMarks: true, watchTrans: false, lookedMarks: false, readerFont: 'm', readerPhraseMarks: false, readerWidth: 'm', watchPhraseMarks: false, listenPhraseMarks: false };
+    return { subs: 'show', autoPause: false, chosen: true, pin: false, list: false, listPct: LIST_PCT.def, readBy: 'all', kana: true, autoClip: false, listenSubs: 'hide', podLang: '', listenThrough: false, listenIntro: false, listenTries: 3, readerSize: 'm', readerPip: null, phraseMarks: true, watchTrans: false, lookedMarks: false, readerFont: 'm', readerPhraseMarks: false, readerWidth: 'm', watchPhraseMarks: false, listenPhraseMarks: false, markReplaySubs: 'blind' };
   }
 };
 

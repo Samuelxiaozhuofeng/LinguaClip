@@ -2,11 +2,29 @@
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import { readDeferred, deferredAt, type Deferred } from './reviewDefer';
 import { isPictureId } from './picture/ids';
+import type { CardSyncMeta } from './syncTypes';
 
 export type Deck = 'line' | 'word';
 // Files in <own dir>/clips; `from` = where the file starts in the source video, in seconds.
 export interface Clip { kind: 'video' | 'audio'; file: string; image?: string; from: number }
 export type Reason = 'wrong' | 'peek' | 'breakdown' | 'blur' | 'saved' | 'lookup' | 'missed'; // missed: marked hard while listening (pro/ListenPage.tsx)
+
+// 听辨片段（docs/relisten.md「听辨片段复习（第三期）」）：句子卡上记下的「这一小段没听出来」。
+// at = card.text 里的字符起止；from / to = 视频绝对秒（已含早一点 / 晚一点）；id 随机生成、永不复用。
+export type FocusKind = 'exact' | 'estimate' | 'mismatch';
+export interface Focus {
+  id: string;
+  at: [number, number];
+  text: string;
+  from: number;
+  to: number;
+  shift?: number;
+  kind: FocusKind;
+  lost?: true;
+  createdAt: number;
+  updatedAt: number;
+  updatedBy: string;
+}
 
 type Stored<T> = { [K in keyof T]: T[K] extends Date ? number : T[K] extends Date | undefined ? number | undefined : T[K] };
 
@@ -28,6 +46,8 @@ export interface ReviewCard {
   clip?: Clip;           // its own copy of the line (utils/clips.ts), so it plays after the video is deleted
   mastered?: number;     // marked "got it" in review (when): out of review until the line trips the learner up again (docs/review.md)
   ankiAt?: number;       // sent to Anki from the card library (when; docs/anki-export.md)
+  focus?: Focus[];       // 听辨片段（只经 utils/reviewFocus.ts 写；空了删键）
+  stopped?: number;      // 停止复习（何时）：历史 / 排期 / 片段都留，不进复习、不算记住了（只经 utils/reviewFocus.ts 写）
   fsrs: Stored<Card>;
   createdAt: number;
 }
@@ -108,9 +128,11 @@ export const previewDue = (card: ReviewCard, now: number): Record<Grade, number>
   return { [Rating.Again]: +r[Rating.Again].card.due, [Rating.Hard]: +r[Rating.Hard].card.due, [Rating.Good]: +r[Rating.Good].card.due, [Rating.Easy]: +r[Rating.Easy].card.due } as Record<Grade, number>;
 };
 
-// In the review rotation at all: has audio and not marked "got it" (docs/review.md).
-export const inReview = (c: ReviewCard) => hasAudio(c) && !c.mastered;
+// In the review rotation at all: has audio, not marked "got it" (docs/review.md), not stopped (docs/relisten.md).
+export const inReview = (c: ReviewCard) => hasAudio(c) && !c.mastered && !c.stopped;
 export const isDue = (c: ReviewCard, now = Date.now()) => inReview(c) && c.fsrs.due <= now;
+// Would be in the rotation if it weren't stopped: card-library labels tell "no audio" apart from "stopped" with it.
+export const inReviewIfResumed = (c: ReviewCard) => inReview({ ...c, stopped: undefined });
 
 // 没打分就离开过的卡排在后面，按推后时间先后；其余照旧按 due（deck === 'all' 时先句子后单词，docs/review.md「没打分的卡排到后面」）。
 export const dueQueue = (cards: ReviewCard[], deck: Deck | 'all', now = Date.now(), limit = SESSION_SIZE, deferred: Deferred = readDeferred()) =>
@@ -125,16 +147,40 @@ export const dueQueue = (cards: ReviewCard[], deck: Deck | 'all', now = Date.now
 
 export const isNew = (c: ReviewCard) => c.fsrs.state === State.New;
 
-export interface AddLineResult { id: string; created: boolean; addedReason: boolean; prevMastered?: number }
+// 「确定从没复习过」的唯一判定（docs/relisten.md 不变量 4）：卡和同一事务里读到的 sync_cards 元数据一起看。任一即「有痕迹」（不删，只去原因）：
+// 不是新卡、reps 不是 0 或缺、有 last_review、标过听懂了、有听辨片段、停止过；元数据里有复习记录、base 显示复习过、停止 / 恢复过、取消过听懂了。
+// 证据冲突一律按「有痕迹」。所有删卡入口（移出复习、取消收藏、撤销加入、回听移出、手机取消难点）都只经它判。
+const traceInFsrs = (f: Partial<ReviewCard['fsrs']> | undefined): boolean =>
+  !f || f.state !== State.New || f.reps !== 0 || (f.last_review !== undefined && f.last_review !== null);
+export const hasReviewTrace = (c: Pick<ReviewCard, 'fsrs' | 'mastered' | 'focus' | 'stopped'>, meta?: CardSyncMeta | null): boolean =>
+  traceInFsrs(c.fsrs) || !!c.mastered || !!c.stopped || (Array.isArray(c.focus) && c.focus.length > 0) ||
+  (!!meta && (
+    (Array.isArray(meta.logs) && meta.logs.length > 0) || (!!meta.base && traceInFsrs(meta.base)) ||
+    !!meta.stopAt || (meta.unmasteredAt ?? 0) > 0
+  ));
+
+// createdAt: the card's own birth stamp after that add, so a late undo can tell a card re-created since from the one it made.
+// prevStopped: the explicit 「加入复习」 resumed a stopped card (when it had been stopped); undo puts it back (utils/reviewFocus.ts).
+export interface AddLineResult { id: string; created: boolean; addedReason: boolean; prevMastered?: number; prevSaved?: boolean; prevStopped?: number; createdAt?: number; bornAt?: number }
 
 // Pure decision for safely undoing an auto-added line card without losing clips, bookmarks, or reviews.
 // Returns null to delete, a new ReviewCard (spreading cur to keep clip) to update, or undefined for no-op.
-export const revertAddedLine = (cur: ReviewCard, res: AddLineResult, reason: Reason): ReviewCard | null | undefined => {
-  if (res.created && isNew(cur) && !cur.saved && cur.reasons.length === 1 && cur.reasons[0] === reason) return null;
+export const revertAddedLine = (cur: ReviewCard, res: AddLineResult, reason: Reason, meta?: CardSyncMeta | null): ReviewCard | null | undefined => {
+  const savedBlocksDelete = reason === 'saved' ? !!res.prevSaved : cur.saved;
+  // Deleted whole only while untouched: still new, never marked "got it", and still the very card that add made.
+  // createdAt alone can't tell a card deleted and re-made in the same millisecond: bornAt (sync_cards, bumped past the
+  // tombstone on re-creation) can.
+  const sameCard = (res.createdAt === undefined || cur.createdAt === res.createdAt) && (res.bornAt === undefined || meta?.bornAt === res.bornAt);
+  if (!sameCard) return undefined; // re-created since (deleted, then added again): the undo belongs to a card that is gone
+  if (res.created && !hasReviewTrace(cur, meta) && !savedBlocksDelete && cur.reasons.length === 1 && cur.reasons[0] === reason) return null;
   let dirty = false;
   let next: ReviewCard = { ...cur };
   if (res.addedReason && next.reasons.includes(reason)) {
     next = { ...next, reasons: next.reasons.filter(r => r !== reason) };
+    dirty = true;
+  }
+  if (reason === 'saved' && res.prevSaved === false && next.saved) {
+    next = { ...next, saved: false };
     dirty = true;
   }
   if (res.prevMastered !== undefined && !next.mastered) {
@@ -146,7 +192,7 @@ export const revertAddedLine = (cur: ReviewCard, res: AddLineResult, reason: Rea
 
 // "Remembered" on the home screen: a line likely still recalled a week from now, or marked "got it".
 export const REMEMBERED_DAYS = 7;
-export const isRemembered = (c: ReviewCard) => c.deck === 'line' && hasAudio(c) && (!!c.mastered || c.fsrs.stability >= REMEMBERED_DAYS);
+export const isRemembered = (c: ReviewCard) => c.deck === 'line' && hasAudio(c) && !c.stopped && (!!c.mastered || c.fsrs.stability >= REMEMBERED_DAYS);
 
 // Which boxes to blank in a word card: the first token equal to the word,
 // ignoring case and punctuation. A Japanese word kept under another split

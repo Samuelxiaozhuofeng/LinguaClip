@@ -82,7 +82,19 @@ export function createTxIdb() {
       const ro = () => { if (this.mode !== 'readwrite') throw Object.assign(new Error('ReadOnlyError'), { name: 'ReadOnlyError' }); };
       return {
         get: key => this.request(() => clone(m().get(key))),
-        getAll: () => this.request(() => [...m().values()].map(clone)),
+        getAll: query => this.request(() => {
+          const vals = [];
+          for (const [k, v] of m().entries()) {
+            if (query && typeof query === 'object') {
+              if (query.lower !== undefined && (query.lowerOpen ? !(k > query.lower) : !(k >= query.lower))) continue;
+              if (query.upper !== undefined && (query.upperOpen ? !(k < query.upper) : !(k <= query.upper))) continue;
+            } else if (query !== undefined && k !== query) {
+              continue;
+            }
+            vals.push(clone(v));
+          }
+          return vals;
+        }),
         put: val => { ro(); return this.request(() => { hooks.beforePut?.(name, val); m().set(val.id, clone(val)); return val.id; }); },
         delete: key => { ro(); return this.request(() => { m().delete(key); }); },
         clear: () => { ro(); return this.request(() => { m().clear(); }); },

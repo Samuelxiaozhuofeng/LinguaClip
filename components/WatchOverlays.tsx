@@ -1,22 +1,30 @@
 // 看剧页浮层与设置菜单拆分子组件（B1.3）：收口列表、总结、查词、追问抽屉与字幕纠错弹窗，保持 WatchPage ≤ 500 行。
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Bookmark, Check, Maximize2, Minimize2, MoreHorizontal, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, Flag, List, Maximize2, Minimize2, MoreHorizontal, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
 import { Btn, Menu, type MenuItem, Seg } from './ui';
 import WatchList from './WatchList';
 import WatchSummary, { type Looked } from './WatchSummary';
+import MarkReplayEnd from './MarkReplayEnd';
 import DefinitionPanel, { type DefinitionState, type WordToAnki } from './DefinitionPanel';
+import ListenStrip, { useLineHole } from './ListenStrip';
+import ListenFocusRow from './ListenFocusRow';
+import { listenHost, listenSel } from '../hooks/useListenSel';
 import ReviewSession from './ReviewSession';
 import AiTutorDrawer, { type TutorTarget } from './AiTutorDrawer';
 import SubtitleEditModal, { type ApplyLineEditResult } from './SubtitleEditModal';
 import { isFullscreen, setFullscreen } from '../utils/desktop';
+import { IS_WINDOWS } from '../utils/platform';
+import WayBar from './WayBar';
+import type { StudyWay } from '../utils/studyWays';
 import { type DictKey, useT } from '../utils/i18n';
 import { LOOP_TIMES, type LoopTimes, setLoopTimes } from '../utils/loop';
 import type { DictLang } from '../utils/dictionary';
-import type { ReviewCard } from '../utils/review';
+import { lineCardsFor, subscribeCards, type ReviewCard } from '../utils/review';
 import type { WordSaveOutcome } from '../utils/storyStudio';
 import { SPEEDS } from '../utils/speedPref';
 import { formatTimeCode, type WatchPrefs, type WatchSubs } from '../utils/storage';
+import { groupMarksBySession, isMarkUnvisited, type WatchMark } from '../utils/watchMarksPure';
 
 const SUBS: WatchSubs[] = ['show', 'blur', 'hide'];
 
@@ -52,7 +60,7 @@ export const WatchMoreMenu: React.FC<{
       items={[
         { label: onOff(t('watch.autoPause'), prefs.autoPause), title: withKey(t('watch.autoPauseTitle'), keyOf('autoPause')), onClick: toggleAutoPause },
         { label: onOff(t('watch.bilingual'), prefs.watchTrans), onClick: toggleBilingual },
-        { label: onOff(t('watch.list'), prefs.list), onClick: () => setPrefs({ list: !prefs.list }) },
+        { label: onOff(t('watch.list'), prefs.list), title: withKey(t('watch.list'), keyOf('list')), onClick: () => setPrefs({ list: !prefs.list }) },
         { label: onOff(t('watch.pin'), prefs.pin), onClick: () => setPrefs({ pin: !prefs.pin }) },
         ...(onAskTutor ? [{ label: t('tutor.askBtn'), title: keyOf('tutor'), disabled: !hasTarget, onClick: onAskTutor }] : []),
         ...(ankiReady ? [{ label: t('transport.sendToAnki'), title: keyOf('anki'), disabled: !ankiIdle || !hasTarget, onClick: toAnki }] : []),
@@ -110,22 +118,52 @@ export function useWatchFullscreen() {
   return { full, toggleFull };
 }
 
+export const WatchHeader: React.FC<{
+  showTop: boolean;
+  displayName: string;
+  recording: boolean;
+  record: VideoRecord;
+  hasReader?: boolean;
+  hasListen?: boolean;
+  wayBlocked: boolean;
+  onLeave: () => void;
+  onSwitchWay?: (way: StudyWay) => void;
+}> = ({ showTop, displayName, recording, record, hasReader, hasListen, wayBlocked, onLeave, onSwitchWay }) => {
+  const t = useT();
+  return (
+    <header
+      className={`absolute inset-x-0 top-0 h-16 ${IS_WINDOWS ? 'pl-4' : 'pl-24'} pr-4 flex items-center justify-between gap-2 [&>*]:relative [&>*]:z-20 transition-opacity [&:focus-within]:opacity-100 [&:focus-within]:pointer-events-auto ${showTop ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      data-tauri-drag-region="deep"
+    >
+      <button type="button" onClick={onLeave} disabled={recording} title={t('studio.backToVideos')} aria-label={t('studio.backToVideos')}
+        className="h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[42%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade disabled:opacity-60">
+        <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{displayName}</span>
+      </button>
+      {onSwitchWay && <WayBar current="watch" record={record} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" disabled={recording} blocked={wayBlocked} onSelect={onSwitchWay} />}
+      {onSwitchWay && <span className="w-28 min-w-0 shrink-[99] pointer-events-none" />}
+    </header>
+  );
+};
+
 export const WatchControls: React.FC<{
   showBottom: boolean;
   time: number;
   duration: number;
   playing: boolean;
   recording: boolean;
-  isSaved: boolean;
+  isMarked: boolean;
+  isSessionMarked: boolean;
+  marks: WatchMark[];
   hasTarget: boolean;
   loopOn: boolean;
   loopTimes: LoopTimes;
   full: boolean;
   onSeek: (sec: number) => void;
-  onSave: () => void;
+  onMark: () => void;
   onReplay: () => void;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
+  onToggleList: () => void;
   onToggleFull: () => void;
   prefs: WatchPrefs;
   setPrefs: (patch: Partial<WatchPrefs>) => void;
@@ -142,8 +180,8 @@ export const WatchControls: React.FC<{
   legend: [string, string][];
   extra?: React.ReactNode; // a light entry beside the time (「轮到你说 · N」 after a pause by hand)
 }> = ({
-  showBottom, time, duration, playing, recording, isSaved, hasTarget, loopOn, loopTimes, full, extra,
-  onSeek, onSave, onReplay, onTogglePlay, onToggleLoop, onToggleFull,
+  showBottom, time, duration, playing, recording, isMarked, isSessionMarked, marks, hasTarget, loopOn, loopTimes, full, extra,
+  onSeek, onMark, onReplay, onTogglePlay, onToggleLoop, onToggleList, onToggleFull,
   prefs, setPrefs, toggleAutoPause, toggleBilingual, speed, setSpeed,
   ankiReady, ankiIdle, toAnki, onAskTutor, maskItems, keyOf, legend,
 }) => {
@@ -162,13 +200,29 @@ export const WatchControls: React.FC<{
         aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)}>
         <div className="relative w-full h-1 rounded-full bg-line">
           <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${duration ? (time / duration) * 100 : 0}%` }} />
+          {duration > 0 && marks.map(m => {
+            if (m.start < 0 || m.start > duration) return null;
+            const left = `${(m.start / duration) * 100}%`;
+            return (
+              <span
+                key={m.id}
+                data-mark-tick={m.id}
+                onPointerDown={e => { e.stopPropagation(); onSeek(m.start); }}
+                style={{ left }}
+                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-2.5 rounded-full bg-accent hover:scale-y-125 transition-transform"
+              />
+            );
+          })}
         </div>
       </div>
       <div className="mt-1 flex items-center gap-2 text-mute">
         <div className="flex-1 min-w-0 flex items-center gap-1">
           <span className="text-xs tabular-nums pr-2 whitespace-nowrap">{formatTimeCode(time)} / {formatTimeCode(duration)}</span>
-          <Btn square size="sm" flat onClick={onSave} disabled={recording || !hasTarget} title={withKey(isSaved ? t('transport.unsaveLine') : t('transport.saveLine'), keyOf('save'))} className={isSaved ? '!text-accent' : ''}>
-            <Bookmark size={17} fill={isSaved ? 'currentColor' : 'none'} />
+          <Btn square size="sm" flat onClick={onMark} disabled={recording || !hasTarget}
+            title={withKey(isSessionMarked ? t('watch.unmarkLine') : t('watch.markLine'), keyOf('save'))}
+            aria-label={isSessionMarked ? t('watch.unmarkLine') : t('watch.markLine')}
+            className={isMarked ? '!text-accent' : ''}>
+            <Flag size={16} fill={isMarked ? 'currentColor' : 'none'} />
           </Btn>
           {extra}
         </div>
@@ -186,6 +240,16 @@ export const WatchControls: React.FC<{
           </Btn>
         </div>
         <div className="flex-1 min-w-0 flex items-center justify-end gap-2">
+          <Btn square size="sm" flat onClick={onToggleList} aria-pressed={prefs.list}
+            title={withKey(t('watch.list'), keyOf('list'))} aria-label={t('watch.list')}
+            className={`relative ${prefs.list ? '!bg-shade !text-ink' : ''}`}>
+            <List size={17} />
+            {marks.length > 0 && (
+              <span data-mark-badge className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-white text-[10px] font-semibold leading-none flex items-center justify-center">
+                {marks.length > 99 ? '99+' : marks.length}
+              </span>
+            )}
+          </Btn>
           <Btn square size="sm" flat onClick={onToggleFull} title={withKey(full ? t('watch.exitFullscreen') : t('watch.fullscreen'), keyOf('full'))} aria-label={full ? t('watch.exitFullscreen') : t('watch.fullscreen')}>
             {full ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
           </Btn>
@@ -211,6 +275,23 @@ export const WatchOverlays: React.FC<{
   onResizeList: (pct: number, done: boolean) => void;
   onCloseList: () => void;
   onEditLine: (i: number) => void;
+  marks: WatchMark[];
+  markStatus: 'loading' | 'ok' | 'bad' | 'newer' | 'error';
+  markSession: number;
+  markedIdSet: Set<string>;
+  inReviewIds: Set<string>;
+  replayDisabled?: boolean;
+  onRemoveMark: (markId: string) => void;
+  onClearUnderstood?: (markId: string) => void;
+  onReplayMarks: (queue: WatchMark[], fromId?: string, opts?: { fromSummary?: boolean }) => void;
+  markReplayEnd?: {
+    queue: WatchMark[];
+    savedW: number;
+    fromSummary: boolean;
+    onClose: () => void;
+    onExit: () => void;
+    onReplayRest: (rest: WatchMark[]) => void;
+  } | null;
   summary: boolean;
   mySaved: Subtitle[];
   looked: Looked[];
@@ -219,7 +300,7 @@ export const WatchOverlays: React.FC<{
   onCloseSummary: () => void;
   onSummaryJump: (line: Subtitle) => void;
   onSummaryWord: (w: Looked) => void;
-  onStartDrill: (picked: Subtitle[]) => void;
+  onStartDrillCards: (cards: ReviewCard[]) => void;
   def: DefinitionState;
   lookLine: Subtitle | null;
   recording: boolean;
@@ -240,22 +321,73 @@ export const WatchOverlays: React.FC<{
   defFooter?: React.ReactNode; // under a dragged phrase's definition:「试着说一句」
 }> = ({
   record, dictLang, lines, curAt, prefs, listPct, onJump, onResizeList, onCloseList, onEditLine,
-  summary, mySaved, looked, onExit, onRestart, onCloseSummary, onSummaryJump, onSummaryWord, onStartDrill,
+  marks, markStatus, markSession, markedIdSet, inReviewIds, replayDisabled, onRemoveMark, onClearUnderstood, onReplayMarks, markReplayEnd,
+  summary, mySaved, looked, onExit, onRestart, onCloseSummary, onSummaryJump, onSummaryWord, onStartDrillCards,
   def, lookLine, recording, ankiReady, onCloseLookup, onWordToAnki, onExplain, onKeepWord, onAskTutorFromDef,
   drill, onCloseDrill, tutorTarget, onCloseTutor, editIndex, onSavedEdit, onCloseEdit, summaryTop, defFooter,
 }) => {
   const t = useT();
+  // The listen strip's range lives as long as the card (docs/relisten.md 查词卡听辨条).
+  const defOpen = def.word !== null;
+  useEffect(() => { listenSel.setOpen(defOpen); }, [defOpen]);
+  useEffect(() => () => listenSel.setOpen(false), []);
+  const hole = useLineHole(defOpen);
+  const sessionMarks = useMemo(() => marks.filter(m => m.session === markSession), [marks, markSession]);
+  const earlierUnvisitedCount = useMemo(
+    () => marks.filter(m => m.session !== markSession && isMarkUnvisited(m)).length,
+    [marks, markSession],
+  );
+  const allUnvisited = useMemo(() => groupMarksBySession(marks, markSession).allUnvisited, [marks, markSession]);
+  // P1 修复：「听写这几句」只查这次标记句里已有句子卡且有音频的，绝不自动补建卡。
+  const [drillCards, setDrillCards] = useState<ReviewCard[]>([]);
+  useEffect(() => {
+    if (!summary || sessionMarks.length === 0) { setDrillCards([]); return; }
+    let active = true;
+    const load = () => {
+      lineCardsFor(record.id, sessionMarks.map(m => ({ startTime: m.start })))
+        .then(cards => { if (active) setDrillCards(cards); })
+        .catch(() => { if (active) setDrillCards([]); });
+    };
+    load();
+    const unsub = subscribeCards(load);
+    return () => { active = false; unsub(); };
+  }, [summary, record.id, sessionMarks]);
+
   return (
     <>
       {prefs.list && (
         <WatchList
+          videoId={record.id}
           lines={lines}
           at={curAt}
           pct={listPct}
+          subs={prefs.subs}
+          marks={marks}
+          markStatus={markStatus}
+          markSession={markSession}
+          markedIdSet={markedIdSet}
+          inReviewIds={inReviewIds}
+          replayDisabled={replayDisabled}
           onPick={onJump}
           onClose={onCloseList}
           onResize={onResizeList}
           onEditLine={onEditLine}
+          onRemoveMark={onRemoveMark}
+          onClearUnderstood={onClearUnderstood}
+          onReplayMarks={(q, fromId) => onReplayMarks(q, fromId)}
+        />
+      )}
+
+      {markReplayEnd && (
+        <MarkReplayEnd
+          videoId={record.id}
+          queue={markReplayEnd.queue}
+          inReviewIds={inReviewIds}
+          savedW={markReplayEnd.savedW}
+          fromSummary={markReplayEnd.fromSummary}
+          onClose={markReplayEnd.onClose}
+          onExit={markReplayEnd.onExit}
+          onReplayRest={markReplayEnd.onReplayRest}
         />
       )}
 
@@ -265,11 +397,18 @@ export const WatchOverlays: React.FC<{
           record={record}
           lang={dictLang}
           savedEmpty={t('watch.savedEmpty')}
-          savedHead={t('watch.savedNow', { n: mySaved.length })}
-          tick={5}
           top={summaryTop}
           saved={mySaved}
           looked={looked}
+          markSummary={{
+            subs: prefs.subs,
+            sessionMarks,
+            earlierUnvisitedCount,
+            allUnvisited,
+            drillCards,
+            onReplayMarks: (q, fromId) => onReplayMarks(q, fromId, { fromSummary: true }),
+            onDrillCards: onStartDrillCards,
+          }}
           actions={
             <>
               <Btn onClick={onExit}><ArrowLeft size={16} /> {t('studio.backToVideosBtn')}</Btn>
@@ -279,7 +418,7 @@ export const WatchOverlays: React.FC<{
           onClose={onCloseSummary}
           onJump={onSummaryJump}
           onWord={onSummaryWord}
-          onDrill={onStartDrill}
+          onDrill={() => {}}
         />
       )}
 
@@ -294,6 +433,18 @@ export const WatchOverlays: React.FC<{
           onAskTutor={onAskTutorFromDef}
           footer={defFooter}
           say={lookLine ? { videoId: record.id, text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime, busy: recording } : null}
+          listen={lookLine && def.word ? {
+            backdrop: hole,
+            strip: (clip, busy) => (
+              <ListenStrip clip={clip} videoId={record.id} source={record.videoPath ? { path: record.videoPath, offset: 0 } : null}
+                line={{ text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime }} word={def.word!}
+                busy={busy} autoPlay={listenHost().replaying()} />
+            ),
+            foot: (clip, busy) => (
+              <ListenFocusRow clip={clip} busy={busy} source={record.videoPath ? { path: record.videoPath, offset: 0 } : null}
+                line={{ videoId: record.id, videoName: record.videoFileName, videoPath: record.videoPath, text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime }} />
+            ),
+          } : undefined}
         />
       )}
 

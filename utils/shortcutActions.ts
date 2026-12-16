@@ -75,6 +75,9 @@ export const ACTIONS: Def[] = [
   watch('autoPause', k('KeyP'), 'keys.autoPause', 'shortcuts.gPlayLines'),
   watch('save', k('KeyS'), 'keys.save', 'shortcuts.gSubs'),
   watch('markPrev', k('KeyA'), 'keys.markPrev', 'shortcuts.gSubs'),
+  watch('list', k('KeyB'), 'keys.watchList', 'shortcuts.gSubs'),
+  watch('markReplay', k('KeyR'), 'keys.markReplay', 'shortcuts.gSubs'),
+  watch('markUnaid', k('KeyH'), 'keys.markUnaid', 'shortcuts.gSubs'),
   watch('subs', k('KeyC'), 'keys.subs', 'shortcuts.gSubs'),
   watch('peek', k('KeyV'), 'keys.showLine', 'shortcuts.gSubs'),
   watch('full', k('KeyF'), 'keys.full', 'shortcuts.gSubs'),
@@ -87,6 +90,13 @@ export const ACTIONS: Def[] = [
   // In a drill these run before the page's keys (show answer may share V with 只看这一句).
   watch('drillNext', k('Enter'), 'keys.drillNext', 'shortcuts.gDrill'),
   watch('drillShow', k('KeyV'), 'keys.drillShow', 'shortcuts.gDrill'),
+  // Watch page, only while the lookup card is open (docs/relisten.md 查词卡听辨条); ⌥ is never matched, so narrowing is ⇧⌘.
+  watch('listenAgain', k('KeyK'), 'keys.listenAgain', 'shortcuts.gListen'),
+  watch('listenLoop', k('KeyL'), 'keys.listenLoop', 'shortcuts.gListen'),
+  watch('listenWider', k('ArrowLeft', false, true), 'keys.listenWider', 'shortcuts.gListen'),
+  watch('listenWiderR', k('ArrowRight', false, true), 'keys.listenWiderR', 'shortcuts.gListen'),
+  watch('listenNarrow', k('ArrowLeft', true, true), 'keys.listenNarrow', 'shortcuts.gListen'),
+  watch('listenNarrowR', k('ArrowRight', true, true), 'keys.listenNarrowR', 'shortcuts.gListen'),
 
   review('flip', k('Space'), 'keys.flip'),
   review('g1', k('Digit1'), 'keys.g1'),
@@ -99,6 +109,7 @@ export const ACTIONS: Def[] = [
   review('loop', k('KeyL', true), 'keys.loop', ['reviewOut', 'reviewBlank']),
   review('replay', k('Space', false, true), 'keys.replay'),
   review('playWord', k('KeyK', true), 'keys.playWord'),
+  review('listenAgain', k('KeyR'), 'keys.listenReplay'), // listening card (docs/relisten.md 3b): the line and its parts again; 1 / 3 / Enter reuse g1 / g3 / suggest
   { ...review('mask', k('KeyU', true), 'keys.mask', ['reviewOut', 'reviewBlank']), live: getSubtitleMaskOn },
   review('close', k('Escape'), 'keys.closeReview', ['reviewOut', 'reviewBlank']),
 

@@ -125,6 +125,7 @@ export function useWatchClock(opts: {
   autoPause: boolean;
   busy: () => boolean;
   blocked: boolean;
+  suspended?: () => boolean;
   onCur: (at: number, on: boolean) => void;
 }) {
   const prevT = useRef(0);
@@ -211,6 +212,7 @@ export function useWatchClock(opts: {
 
   const checkClock = useCallback(() => {
     const o = optsRef.current;
+    if (o.suspended?.()) return;
     const v = o.videoRef.current;
     if (!v) return;
     const now = v.currentTime, before = prevT.current;
@@ -385,6 +387,9 @@ export const watchLegend = (key: (id: string) => string, t: (k: DictKey) => stri
   [key('replay'), t('keys.replay')],
   [key('loop'), t('watch.loop')],
   [key('save'), t('watch.keySave')],
+  [key('markPrev'), t('watch.keyMarkPrev')],
+  [key('list'), t('watch.keyList')],
+  [key('markReplay'), t('watch.keyMarkReplay')],
   [key('autoPause'), t('watch.autoPause')],
   [key('subs'), t('watch.keySubs')],
   [key('peek'), t('watch.showLine')],

@@ -181,6 +181,8 @@ export const zhSettings: Record<keyof typeof enSettings, string> = {
   'settingsCards.mastered': '听懂了',
   'settingsCards.masteredLabel': '句子卡显示「听懂了」快过',
   'settingsCards.masteredHint': '可跳过听写看答案（{key:blank.reveal}），按「听懂了」（{key:review.master}）移出复习。',
+  'settingsCards.markReviewLabel': '标记的句子同时加入复习',
+  'settingsCards.markReviewHint': '关闭时，看剧标记只留在本集；开启后，标记的句子会像以前收藏一样加入句子复习。',
   'settingsGeneral.weekStats': '显示一周统计',
   'settingsGeneral.weekStatsHint': '「全部素材」页右上角显示最近 7 天每天练了多久的小柱状图。',
   'settingsGeneral.looseJudge': '宽松判对',

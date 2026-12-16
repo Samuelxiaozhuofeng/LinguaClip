@@ -75,6 +75,8 @@ export async function finishRetranscribe(id: string, newText: string): Promise<V
     patch: remapPosition(cur, oldLines, newLines, sectionLengthOf(cur)),
   });
   invalidateWordsCache(id); // Rust wrote a fresh <id>.words.json
+  // 听辨片段：文字已在 remap 的事务里重定位，时间按新 words.json 异步重算（loaded late: never blocks the swap）.
+  void import('./reviewFocusTimes').then(m => m.refreshFocusTimes(id)).catch(console.error);
   return VideoStorage.updateVideoWith(id, r => {
     if (!r.importJob) return null;
     const rest = { ...r, lastPracticed: bumpTs(r.lastPracticed, Date.now()) };

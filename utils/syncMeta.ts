@@ -120,7 +120,7 @@ export function recordRevLog(meta: CardSyncMeta, prevFsrs: ReviewCard['fsrs'], g
 /** Read and update `sync_cards` and `sync_tombstones` inside the caller's existing `[cards, meta]` IDB transaction. */
 export function touchCardMetaInTx(
   m: IDBObjectStore,
-  edit: (cards: Record<string, CardSyncMeta>, tomb: SyncTombstones) => void,
+  edit: (cards: Record<string, CardSyncMeta>, tomb: SyncTombstones) => void | false, // false = nothing changed: no write
 ): void {
   const reqCards = m.get(META_SYNC_CARDS);
   const reqTombs = m.get(META_SYNC_TOMBSTONES);
@@ -130,7 +130,7 @@ export function touchCardMetaInTx(
     if (!cardsDone || !tombsDone) return;
     const cards = cloneCardMetaMap(isRecord(cardsRow) ? cardsRow.map : undefined);
     const tomb = cloneTombstones(tombsRow);
-    edit(cards, tomb);
+    if (edit(cards, tomb) === false) return;
     m.put({ id: META_SYNC_CARDS, map: cards });
     m.put({ id: META_SYNC_TOMBSTONES, videos: tomb.videos, cards: tomb.cards, ...(tomb.gcFloorAt !== undefined ? { gcFloorAt: tomb.gcFloorAt } : {}) });
   };
@@ -146,8 +146,9 @@ export function metaOnAddLine(
 ): void {
   if (!old) {
     const bornAt = bumpTs(tomb.cards[id] ?? 0, now);
+    const resetAt = tomb.cards[id] ?? 0; // re-created after a delete: the previous life's focus / stop state never comes back
     delete tomb.cards[id];
-    const m: CardSyncMeta = { bornAt, base: { ...created.fsrs }, logs: [] };
+    const m: CardSyncMeta = { bornAt, base: { ...created.fsrs }, logs: [], ...(resetAt > 0 ? { resetAt } : {}) };
     if (reason === 'saved') m.savedAt = bumpTs(0, bornAt);
     if (reason === 'missed') m.missedAt = bumpTs(0, bornAt);
     cards[id] = m;
@@ -168,8 +169,9 @@ export function metaOnAddWord(
   const noteBy = getSyncDeviceId();
   if (!old) {
     const bornAt = bumpTs(tomb.cards[id] ?? 0, now);
+    const resetAt = tomb.cards[id] ?? 0;
     delete tomb.cards[id];
-    cards[id] = { bornAt, base: { ...created.fsrs }, logs: [], noteAt: bumpTs(0, bornAt), noteBy };
+    cards[id] = { bornAt, base: { ...created.fsrs }, logs: [], noteAt: bumpTs(0, bornAt), noteBy, ...(resetAt > 0 ? { resetAt } : {}) };
     return;
   }
   const m = ensureMeta(cards, id, old, now);
@@ -235,15 +237,19 @@ export function deleteCardsInTx(
   }
 }
 
+// Undo of a delete: the card's own metadata from before the delete comes back with it (`removedMeta`,
+// review log / bookmark / focusDel / stop state), not a re-birth. Returns the metadata written.
 export function metaOnRestoreCard(
   cards: Record<string, CardSyncMeta>, tomb: SyncTombstones, card: ReviewCard, addedSaved: boolean, now = Date.now(),
-): void {
-  const prev = cards[card.id];
+  removedMeta?: CardSyncMeta,
+): CardSyncMeta {
+  const prev = cards[card.id] ?? removedMeta;
   const bornAt = bumpTs(Math.max(tomb.cards[card.id] ?? 0, prev?.bornAt ?? card.createdAt ?? 0), now);
   delete tomb.cards[card.id];
   const m: CardSyncMeta = prev ? { ...prev, bornAt } : { bornAt, base: { ...card.fsrs }, logs: [] };
   if (addedSaved) m.savedAt = bumpTs(Math.abs(m.savedAt ?? 0), bornAt);
   cards[card.id] = m;
+  return m;
 }
 
 export function metaOnDeleteVideo(

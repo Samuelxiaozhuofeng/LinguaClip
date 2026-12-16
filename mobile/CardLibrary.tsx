@@ -26,6 +26,7 @@ import {
   buildLangPills,
   cardScheduleLabel,
   filterLibraryCards,
+  listableCards,
   resolveLangFilter,
   stripHtmlPlain,
   type LangFilter,
@@ -183,7 +184,7 @@ export const CardLibrary: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     return () => { alive = false; };
   }, [cards]);
 
-  const all = cards ?? [];
+  const all = useMemo(() => listableCards(cards ?? []), [cards]); // stopped cards: not listed, not counted
   const recordById = useMemo(
     () => (records ? new Map(records.map(r => [r.id, r] as const)) : null),
     [records],

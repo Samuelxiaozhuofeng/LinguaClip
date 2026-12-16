@@ -12,6 +12,7 @@ import {
   shouldSilenceStop,
   type SilenceDetectorConfig,
 } from './shadowing';
+import { holdMic } from './micLive';
 
 export interface RecordingResult {
   wav: Uint8Array;
@@ -110,6 +111,7 @@ export async function startRecording(opts: RecorderOptions = {}): Promise<Shadow
   } catch (err) {
     throw normalizeMicError(err);
   }
+  const releaseMic = holdMic(); // the lookup card's listen strip stays silent while this is open
 
   let ctx: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
@@ -153,6 +155,7 @@ export async function startRecording(opts: RecorderOptions = {}): Promise<Shadow
         for (const track of stream.getTracks()) {
           try { track.stop(); } catch { /* ignore */ }
         }
+        releaseMic();
         if (ctx) {
           const closing = ctx;
           ctx = null;

@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Search, Trash2, Play, Bookmark, MoreHorizontal, Volume2 } from 'lucide-react';
+import { Search, Trash2, Play, Bookmark, MoreHorizontal, Volume2, RotateCcw } from 'lucide-react';
 import type { VideoRecord } from '../types';
-import { ReviewCard, Deck, deleteCards, inReview, isDue, wordIndexIn, setMastered } from '../utils/review';
+import { ReviewCard, Deck, deleteCards, inReviewIfResumed, isDue, wordIndexIn, setMastered } from '../utils/review';
+import { cardInStatus, listenFocusOf, type CardStatus } from '../utils/listenFocusUi';
+import { useTakeOutUndo } from '../hooks/useTakeOutUndo';
+import { ReviewUndoToast } from './ReviewStates';
 import { isCardListPlayable, pictureCardSceneName } from '../utils/picture/crossModule';
 import { isPictureId, langFromPictureId } from '../utils/picture/ids';
 import { wordVoiceUrl } from '../utils/wordVoice';
@@ -20,7 +23,7 @@ import { barePictureWord } from '../utils/picture/article';
 // One deck's cards under its library header: searchable and filterable by
 // schedule, with listen and delete (one, or a picked batch).
 
-type Status = 'all' | 'due' | 'later' | 'saved' | 'silent';
+type Status = CardStatus; // 'stopped' = 已停止复习 (docs/relisten.md 3b): only there, never in the other tabs
 
 const plain = (html?: string) => html ? new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '' : '';
 
@@ -44,13 +47,15 @@ const CardsPage: React.FC<{
   const q = search.trim().toLowerCase();
   const inDeck = all.filter(c => c.deck === deck);
   const playable = (c: ReviewCard) => isCardListPlayable(c, recordById?.get(c.videoId) ?? null);
+  const stoppedN = inDeck.filter(c => c.stopped).length;
   const list = useMemo(() => inDeck
-    .filter(c => status === 'all' || (status === 'saved' ? !!c.saved : status === 'silent' ? !playable(c) : (inReview(c) || !!c.mastered) && isDue(c, now) === (status === 'due')))
+    .filter(c => cardInStatus(c, status, now, playable(c)))
     .filter(c => !q || [c.text, c.word, c.videoName, recordById?.get(c.videoId)?.displayName].some(s => s?.toLowerCase().includes(q)))
     .sort((a, b) => Number(playable(b)) - Number(playable(a)) || a.fsrs.due - b.fsrs.due), [all, deck, status, q, recordById]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const when = (c: ReviewCard) => {
-    if (!inReview(c) && !c.mastered) return t('review.noAudio');
+    if (!inReviewIfResumed(c) && !c.mastered) return t('review.noAudio'); // 停止复习的卡不在复习里但有音频：不标无音频
+    if (c.stopped) return <Stamp tone="shade">{t('cards.stopped')}</Stamp>;
     if (c.mastered) return <Stamp tone="shade">{t('cards.mastered')}</Stamp>;
     if (c.fsrs.due <= now) return t('review.dueToday');
     const days = Math.round((startOfDay(c.fsrs.due) - startOfDay(now)) / DAY);
@@ -71,10 +76,10 @@ const CardsPage: React.FC<{
     clip.play(src, ...clipOf(c));
   };
 
-  const remove = async (c: ReviewCard) => {
-    const ok = await dialog.confirm(t('review.removeTitle'), t('review.removeBody'), { ok: t('review.removeOk'), danger: true });
-    if (ok) await deleteCards([c.id]).catch(console.error);
-  };
+  // 移出复习 / 恢复 (docs/relisten.md 3b): no confirm, a 6 s undo at the top instead.
+  const writes = useRef<Promise<unknown>[]>([]);
+  const { undo, takeOut, resume, takeBack } = useTakeOutUndo(writes);
+  useEffect(() => { if (status === 'stopped' && stoppedN === 0 && !undo) setStatus('all'); }, [status, stoppedN, undo]);
 
   // Only what is still on screen goes, so a filter change never deletes unseen cards.
   const shown = picked ? list.filter(c => picked.has(c.id)) : [];
@@ -130,6 +135,7 @@ const CardsPage: React.FC<{
           { value: 'later', label: t('cards.later') },
           ...(deck === 'line' ? [{ value: 'saved' as Status, label: t('review.saved') }] : []),
           { value: 'silent', label: t('cards.silent') },
+          ...(stoppedN > 0 || status === 'stopped' ? [{ value: 'stopped' as Status, label: t('cards.stoppedTab', { n: stoppedN }) }] : []),
         ]} />
         <span className="ml-auto flex items-center gap-2 text-sm text-mute">
           {picked ? (
@@ -196,22 +202,27 @@ const CardsPage: React.FC<{
                 </>
               ) : (
                 <>
-                  <span className="flex-1 min-w-0 font-serif text-lg leading-snug line-clamp-2">{c.text}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-serif text-lg leading-snug line-clamp-2">{c.text}</span>
+                    {listenFocusOf(c).length > 0 && <Stamp tone="accent-soft" className="mt-1 !text-accent-ink">{t('cards.focusTag', { n: listenFocusOf(c).length })}</Stamp>}
+                  </span>
                   <span className="w-52 shrink-0 text-xs text-mute truncate" title={c.videoName}>{c.videoName}</span>
                   <span className="w-4 shrink-0 text-ink" title={c.saved ? t('review.saved') : undefined}>{c.saved && <Bookmark size={14} fill="currentColor" />}</span>
                 </>
               )}
               {!!c.ankiAt && <Stamp tone="shade" className="shrink-0">{t('cards.ankiSent')}</Stamp>}
               <span className={`w-24 shrink-0 text-right text-[13px] ${due(c) ? 'text-ink font-medium' : 'text-mute'}`} title={sub(c)}>{when(c)}</span>
-              {!picked && c.mastered && (
+              {!picked && c.mastered && !c.stopped && (
                 <Menu items={[{ label: t('cards.unmaster'), onClick: () => { setMastered(c.id, false).catch(console.error); } }]} trigger={(open, toggle) => (
                   <Btn square size="sm" flat onClick={toggle} title={t('home.more')} aria-label={t('home.more')} className={open ? '!bg-shade !text-ink' : ''}><MoreHorizontal size={15} /></Btn>
                 )} />
               )}
-              {!picked && (
-                <Btn square size="sm" flat onClick={() => { remove(c).catch(console.error); }} title={t('review.remove')} aria-label={t('review.remove')}
+              {!picked && (c.stopped ? (
+                <Btn size="sm" tone="accent-soft" onClick={() => resume(c.id)} title={t('cards.resumeTitle')} className="shrink-0 !text-accent-ink"><RotateCcw size={13} /> {t('cards.resume')}</Btn>
+              ) : (
+                <Btn square size="sm" flat onClick={() => { takeOut(c.id); }} title={t('cards.takeOutTitle')} aria-label={t('cards.takeOut')}
                   className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><Trash2 size={15} /></Btn>
-              )}
+              ))}
             </li>
             );
           })}
@@ -219,6 +230,7 @@ const CardsPage: React.FC<{
       )}
 
       {clip.video('hidden')}
+      {undo?.shown && <ReviewUndoToast key={undo.n} text={t(undo.shown === 'removed' ? 'cards.removedToast' : undo.shown === 'stopped' ? 'cards.stoppedToast' : 'cards.resumedToast')} onUndo={takeBack} />}
     </div>
   );
 };

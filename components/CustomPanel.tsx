@@ -9,6 +9,7 @@ import { Listen, Reader } from '@pro';
 import { isAudioRecord } from '../utils/desktop';
 import { isTextOnly } from '../utils/mediaKind';
 import { defaultChoiceForNew } from '../utils/studyWays';
+import type { WatchInitialReplay } from '../utils/markReplayPure';
 import { KeywordBlock } from './KeywordCard';
 import { getLevelJob, prepareLevels, readLevels, subscribeLevels } from '../utils/levelPrep';
 import { formatTimeCode, getCustomConfig, getCustomPos, getLastWay, getWatchPrefs, ReadBy, saveCustomConfig, saveLocalWatchChosen, saveWatchPrefs } from '../utils/storage';
@@ -24,7 +25,7 @@ import { formatTimeCode, getCustomConfig, getCustomPos, getLastWay, getWatchPref
 // (pro/ListenPage.tsx) where the Pro module is there; a podcast episode starts on it, and so does
 // a sound file with no last way of its own.
 
-export type PanelChoice = { kind: 'all' } | { kind: 'watch' } | { kind: 'listen' } | { kind: 'read'; by: ReadBy } | { kind: 'custom'; cfg: CustomConfig; pick: CustomPick };
+export type PanelChoice = { kind: 'all' } | { kind: 'watch'; initialReplay?: WatchInitialReplay } | { kind: 'listen' } | { kind: 'read'; by: ReadBy } | { kind: 'custom'; cfg: CustomConfig; pick: CustomPick };
 
 export const paceOf = (lm: LearningMode, bpm?: BlurPlaybackMode): PaceMode =>
   lm === LearningMode.DICTATION ? 'dictation' : bpm === BlurPlaybackMode.CONTINUOUS ? 'flow' : 'step';

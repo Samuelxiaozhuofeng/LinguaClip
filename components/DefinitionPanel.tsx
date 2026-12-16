@@ -36,6 +36,10 @@ import { placeBeside } from './cardPlace';
 // unset = the record's video; `busy` = the page is recording an Anki clip, so no sound now.
 export type SayLine = { videoId: string; text: string; start: number; end: number; source?: Source | null; busy?: boolean };
 
+// strip: a row drawn with the card's own player; backdrop: style for the click-away layer (a hole over the line, so its words stay clickable).
+// busy: this card's own word clip is being cut for Anki (the strip goes quiet).
+// foot: the bottom row on the same player (把这段加入听辨复习 and the line's saved parts, components/ListenFocusRow.tsx).
+export type ListenSlot = { strip: (clip: ReturnType<typeof useClip>, busy: boolean) => React.ReactNode; foot?: (clip: ReturnType<typeof useClip>, busy: boolean) => React.ReactNode; backdrop?: React.CSSProperties };
 export type WordToAnki = (word: string, definition: string, example?: string) => void | Promise<void>;
 
 export interface DefinitionState {
@@ -143,7 +147,8 @@ const DefinitionPanel: React.FC<{
   at?: LineAt | null; // the line a kept word is filed under, when there is no `say` to tell it
   phraseTip?: boolean; // the line looked up from can be dragged across for a phrase
   footer?: React.ReactNode; // the reader's line actions (save / replay / more), a row under the meanings
-}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true, footer }) => {
+  listen?: ListenSlot; // the watch page's listen strip (components/ListenStrip.tsx), on this card's own player
+}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true, footer, listen }) => {
   const t = useT();
   const [add, setAdd] = useState<AddState>({ busy: null, failed: null });
   const marks = useWordMarks(at !== undefined ? at : say ? { videoId: say.videoId, start: say.start } : null, def.word);
@@ -278,10 +283,11 @@ const DefinitionPanel: React.FC<{
   const pickIndex = def.pick?.index ?? null;
 
   return (
-  <div className="fixed inset-0 z-40 fade-in" onMouseDown={onClose}>
-  {say && clip.video('hidden')}
+  <div className="fixed inset-0 z-40 fade-in" style={listen?.backdrop} onMouseDown={onClose}>
+  {(say || listen) && clip.video('hidden')}
   <Card className="absolute !rounded-2xl shadow-lift flex flex-col" style={placeBeside(def.anchor)} role="dialog" aria-label={t('definition.ariaLabel')} onMouseDown={e => e.stopPropagation()}>
     <Btn square size="sm" flat onClick={onClose} title={t('common.close')} className="!absolute right-2 top-2 z-10"><X size={15} /></Btn>
+    {listen && <div data-def-listen className="shrink-0 border-b border-line pl-3 pr-11 py-2">{listen.strip(clip, !!say?.busy || add.busy !== null)}</div>}
 
     <div className="flex-1 overflow-y-auto p-4 pr-10">
       {def.loading ? (
@@ -367,6 +373,7 @@ const DefinitionPanel: React.FC<{
       </div>
     )}
     {footer && <div data-def-footer className="shrink-0 border-t border-line px-2.5 py-2">{footer}</div>}
+    {listen?.foot && <div data-def-focus className="shrink-0 border-t border-line px-3 py-2.5">{listen.foot(clip, !!say?.busy || add.busy !== null)}</div>}
   </Card>
   </div>
   );

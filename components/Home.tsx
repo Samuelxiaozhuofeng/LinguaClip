@@ -36,14 +36,20 @@ import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
 import HomeFocusView from './HomeFocusView';
 import HomeLibraryView from './HomeLibraryView';
+import HomeMarkBanner, { type WatchExitHint } from './HomeMarkBanner';
 import type { HomeLayoutProps } from './HomeLayoutParts';
+import type { WatchInitialReplay } from '../utils/markReplayPure';
+import { readAllUnvisitedMarkCounts, subscribeWatchMarks } from '../utils/watchMarks';
 import { useRecordsVocabPct } from '../utils/vocabBrain';
 
 // Unified Learn shelf: videos, audio files, podcast episodes, articles, and collapsed EPUB books.
 interface HomeProps {
   onResume: (record: VideoRecord, mode: LearningMode, practiceOnly?: boolean) => void | Promise<void>;
+  onReplayMarks?: (record: VideoRecord, initial: WatchInitialReplay) => void;
   onOtherWay: (record: VideoRecord) => void; // "…" → another way: the start panel
   onEmptyChange?: (empty: boolean) => void;
+  exitHint?: WatchExitHint | null;
+  onDismissExitHint?: () => void;
   addAsked?: boolean; onAddHandled?: () => void;
   podcastAsked?: boolean; onPodcastHandled?: () => void;
   articleAsked?: boolean; onArticleHandled?: () => void;
@@ -55,7 +61,7 @@ interface HomeProps {
 type PrepInfo = { eligible: number; missing: number };
 const SRT_EXT = /\.srt$/i;
 
-const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled, pictureAsked, onPictureHandled, onOpenPictureSettings }) => {
+const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmptyChange, exitHint, onDismissExitHint, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled, pictureAsked, onPictureHandled, onOpenPictureSettings }) => {
   const t = useT();
   const lang = useLang();
   const audioSnap = useSyncExternalStore(subscribeSyncAudio, getSyncAudioSnapshot);
@@ -173,6 +179,18 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     const load = () => getAllCards().then(cards => setRemembered(deckCounts(cards).line.remembered)).catch(() => {});
     load();
     return subscribeCards(load);
+  }, []);
+
+  const [unvisitedMarks, setUnvisitedMarks] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      readAllUnvisitedMarkCounts().then(m => { if (active) setUnvisitedMarks(m); }).catch(() => {});
+    };
+    load();
+    const offMarks = subscribeWatchMarks(load);
+    const offSync = subscribeSyncApplied(load);
+    return () => { active = false; offMarks(); offSync(); };
   }, []);
 
   useEffect(() => {
@@ -358,6 +376,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
     jobLabel,
     jobStatus,
     onResume: v => onResume(v, lastMode(v)),
+    onReplayMarks,
+    unvisitedMarks,
     onOpenChapter: openChapter,
     onOpenToc: openToc,
     onDeleteBook: handleDeleteBook,
@@ -398,6 +418,13 @@ const Home: React.FC<HomeProps> = ({ onResume, onOtherWay, onEmptyChange, addAsk
       )}
       {tocBook && <BookTocModal group={tocBook} vocabPcts={vocabPcts} deleting={deletingId === tocBook.bookId} onSelect={openChapter} onDeleteBook={handleDeleteBook} onClose={closeToc} />}
       {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
+      {onReplayMarks && onDismissExitHint && (
+        <HomeMarkBanner
+          hint={exitHint ?? null}
+          onReplay={h => { onDismissExitHint(); onReplayMarks(h.record, { mode: 'session', session: h.session }); }}
+          onDismiss={onDismissExitHint}
+        />
+      )}
     </div>
   );
 };

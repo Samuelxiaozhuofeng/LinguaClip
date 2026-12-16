@@ -4,6 +4,7 @@ import type { Source } from './clips';
 import { getWordTokens, targetWords, tokenizeText, TokenType } from './textTokenizer';
 import { hasKana } from './japanese';
 import { playSpan, wordSpans, wordsInLine } from './wordTimes';
+import { jaSpans } from './wordTimesJa';
 import { clipPath, cutClip, readBinaryFile } from './desktop';
 
 export type LineTimes = { text: string; startTime: number; endTime: number };
@@ -35,7 +36,8 @@ export function locateWord(line: LineTimes, word: string, words: Word[] | null, 
   const pieces = [line.text.slice(0, range[0]), line.text.slice(range[0], range[1]), line.text.slice(range[1])];
   const parts = pieces.map((p, i) => ({ p, i })).filter(x => letters(x.p) > 0);
   const edges: boolean[] = [];
-  const spans = wordSpans(parts.map(x => x.p), wordsInLine(words, line.startTime, line.endTime), edges);
+  const around = wordsInLine(words, line.startTime, line.endTime), ps = parts.map(x => x.p);
+  const spans = wordSpans(ps, around, edges) ?? jaSpans(line.text, ps, around, line.endTime - line.startTime, edges); // 2c: Japanese by reading
   const own = parts.findIndex(x => x.i === 1);
   let from: number, to: number;
   // exact = both ends are whisper's own word ends; a word inside one timed token ("今日" of "今日は") is shared out by letters.

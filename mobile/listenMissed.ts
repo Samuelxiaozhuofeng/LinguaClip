@@ -10,7 +10,7 @@ import {
   addLine,
   clearMastered,
   getCard,
-  isNew,
+  hasReviewTrace,
   lineCardId,
   lineCardsFor,
   migrateSavedLines,
@@ -19,7 +19,8 @@ import {
   type Removed,
   type ReviewCard,
 } from '../utils/review';
-import { metaOnMissedChange, notifySyncDirty, touchCardMetaInTx } from '../utils/syncMeta';
+import { META_SYNC_CARDS, metaOnMissedChange, notifySyncDirty, touchCardMetaInTx } from '../utils/syncMeta';
+import type { CardSyncMeta } from '../utils/syncTypes';
 import { inferVideoLang, recordVocabListenMissed } from '../utils/vocabBrain';
 import { haptic } from './haptic';
 import { mergeBgMarks, type Mark } from './listenBoundaries';
@@ -44,7 +45,7 @@ export function lineRefOf(record: VideoRecord, line: Subtitle): LineRef {
 
 // A line card that should show as "marked hard" when re-entering an episode.
 export function isMissedLineCard(card: ReviewCard): boolean {
-  return card.deck === 'line' && !card.mastered && card.reasons.includes('missed');
+  return card.deck === 'line' && !card.mastered && !card.stopped && card.reasons.includes('missed');
 }
 
 // Maps unmastered missed review cards back to Subtitle.id values for this episode.
@@ -54,25 +55,26 @@ export function missedLineIdsFromCards(lines: Subtitle[], cards: ReviewCard[]): 
   return lines.filter(l => starts.has(l.startTime.toFixed(2))).map(l => l.id);
 }
 
-// True only when a card is safe to delete whole: unreviewed (State.New), not bookmarked,
-// and its sole reason is 'missed'. Pre-existing saved / wrong / reviewed cards stay intact.
-export function canRemoveUnmarkedCard(card: ReviewCard | null): boolean {
+// True only when a card is safe to delete whole: no review trace on the card or in its sync metadata (hasReviewTrace:
+// State.New, 0 reps, no review log, no focus spans / stopped / "got it"), not bookmarked, and its sole reason is 'missed'.
+// Pre-existing saved / wrong / reviewed cards stay intact.
+export function canRemoveUnmarkedCard(card: ReviewCard | null, meta?: CardSyncMeta | null): boolean {
   if (!card) return false;
-  return isNew(card) && !card.saved && card.reasons.length === 1 && card.reasons[0] === 'missed';
+  return !hasReviewTrace(card, meta) && !card.saved && card.reasons.length === 1 && card.reasons[0] === 'missed';
 }
 
 // In-listening unmark: only delete if created during this session AND still a fresh missed-only card;
 // otherwise strip 'missed' (preserving bookmark, FSRS progress, other reasons, and clip).
-export function planUnmarkCard(card: ReviewCard | null, createdInSession: boolean): UnmarkPlan {
+export function planUnmarkCard(card: ReviewCard | null, createdInSession: boolean, meta?: CardSyncMeta | null): UnmarkPlan {
   if (!card) return 'noop';
-  if (createdInSession && canRemoveUnmarkedCard(card)) return 'delete';
+  if (createdInSession && canRemoveUnmarkedCard(card, meta)) return 'delete';
   return card.reasons.includes('missed') ? 'strip' : 'noop';
 }
 
 // Summary "remove from review": delete whole only if fresh missed-only; otherwise strip 'missed' only.
-export function planSummaryRemoveCard(card: ReviewCard | null): UnmarkPlan {
+export function planSummaryRemoveCard(card: ReviewCard | null, meta?: CardSyncMeta | null): UnmarkPlan {
   if (!card) return 'noop';
-  if (canRemoveUnmarkedCard(card)) return 'delete';
+  if (canRemoveUnmarkedCard(card, meta)) return 'delete';
   return card.reasons.includes('missed') ? 'strip' : 'noop';
 }
 
@@ -104,7 +106,7 @@ const notifyReviewChanged = () => clearMastered('', -1).catch(() => {});
 
 async function mutateMissedCard(
   cardId: string,
-  planFor: (old: ReviewCard | null) => UnmarkPlan,
+  planFor: (old: ReviewCard | null, meta?: CardSyncMeta) => UnmarkPlan,
 ): Promise<{ removed: Removed | null; stripped: boolean }> {
   await migrateSavedLines().catch(console.error);
   const t = (await openReviewDb()).transaction([CARDS_STORE, META_STORE], 'readwrite');
@@ -114,16 +116,20 @@ async function mutateMissedCard(
   let stripped = false;
   const g = m.get('deleted');
   const mv = m.get('migrated');
+  const mr = m.get(META_SYNC_CARDS); // read in this transaction: the delete check looks at its review log too
   const r = s.get(cardId);
   r.onsuccess = () => {
     const old = (r.result as ReviewCard | undefined) ?? null;
-    const plan = planFor(old);
+    const plan = planFor(old, mr.result?.map?.[cardId]);
     if (plan === 'delete' && old) {
       const deletedIds: string[] = Array.isArray(g.result?.ids) ? g.result.ids : [];
-      removed = { card: old, listed: deletedIds.includes(cardId), pending: !mv.result };
+      const out: Removed = removed = { card: old, listed: deletedIds.includes(cardId), pending: !mv.result };
       s.delete(cardId);
       if (!mv.result) m.put({ id: 'deleted', ids: [...deletedIds, cardId] });
-      touchCardMetaInTx(m, (cards, tomb) => metaOnMissedChange(cards, tomb, cardId, old, 'delete'));
+      touchCardMetaInTx(m, (cards, tomb) => {
+        if (cards[cardId]) out.meta = { ...cards[cardId] }; // undo hands it back (restoreCard)
+        metaOnMissedChange(cards, tomb, cardId, old, 'delete');
+      });
     } else if (plan === 'strip' && old) {
       s.put({ ...old, reasons: old.reasons.filter(x => x !== 'missed') });
       touchCardMetaInTx(m, (cards, tomb) => metaOnMissedChange(cards, tomb, cardId, old, 'strip'));
@@ -221,7 +227,7 @@ export function unmarkLineMissed(
   const cardId = lineCardId(record.id, line.startTime);
   return enqueue(cardId, async () => {
     const createdHere = sessionCreated?.has(cardId) ?? false;
-    const { removed } = await mutateMissedCard(cardId, old => planUnmarkCard(old, createdHere));
+    const { removed } = await mutateMissedCard(cardId, (old, meta) => planUnmarkCard(old, createdHere, meta));
     if (removed) {
       sessionCreated?.delete(cardId);
       return true;

@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PracticeMode } from '../types';
 import { Rating, type Grade } from 'ts-fsrs';
-import { Deck, ReviewCard, recordOutcome, getAllCards, dueQueue, gradeOf, previewDue, schedule, setMastered, removeCard, restoreCard, keepOrphans, wordCardId, type Removed } from '../utils/review';
+import { Deck, ReviewCard, recordOutcome, getAllCards, dueQueue, gradeOf, previewDue, schedule, keepOrphans, wordCardId } from '../utils/review';
 import { saveWordGuarded } from '../utils/storyStudio';
 import { deferCard } from '../utils/reviewDefer';
 import { getWordFront, getMasteredBtn } from '../utils/storage';
 import { videoSrcFromPath } from '../utils/desktop';
-import { holdClips, fillClips } from '../utils/clips';
 import DictationLine from './DictationLine';
 import DefinitionPanel from './DefinitionPanel';
 import { WordFace } from './WordReview';
@@ -26,8 +25,10 @@ import { isSameLookupWord, keepPictureLookupWord } from '../hooks/useWordMarks';
 import { PICTURE_EXAMPLE_SLOT } from '../utils/picture/cards';
 import { shouldAutoPlayWordOnFlip } from '../utils/picture/crossModule';
 import { isPictureId } from '../utils/picture/ids';
-
-type Held = Removed & { release: () => void };
+import { hasListenFace, leaveAction } from '../utils/listenFocusUi';
+import { useListenCard } from '../hooks/useListenCard';
+import { useTakeOutUndo } from '../hooks/useTakeOutUndo';
+import ListenReviewCard from './ListenReviewCard';
 
 // A review round: one card at a time over the whole window (clip on top, a white
 // sheet below, like the practice page). A sentence card is dictated, a word card is
@@ -59,12 +60,9 @@ const ReviewSession: React.FC<{
   const [at, setAt] = useState(0); // when the buttons came up: shown days and kept days share it
   const front = useMemo(getWordFront, []);
   const masteredBtn = useMemo(getMasteredBtn, []);
-  // The note under the card, with its undo: "got it", or a delete (`gone` = the card as it was).
-  const [undo, setUndo] = useState<{ id: string; n: number; gone?: Promise<Held | null> } | null>(null);
   const repeats = useRef(new Set<string>()); // cards already graded "Again" this round
-  const removed = useRef(new Set<string>()); // deleted this round: not counted as done
-  const undone = useRef(new Set<Promise<Held | null>>()); // deletes taken back: their own chain lets the files go
-  const [restored, setRestored] = useState(0); // an undone delete: work out "one more round" again
+  const removed = useRef(new Set<string>()); // taken out this round (deleted or stopped): not counted as done
+  const [restored, setRestored] = useState(0); // an undone take-out: work out "one more round" again
   const writes = useRef<Promise<unknown>[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
   const shotRef = useRef<HTMLImageElement>(null);
@@ -82,6 +80,7 @@ const ReviewSession: React.FC<{
   const isPic = !!card && isPictureId(card.videoId);
 
   const { splitsReady, splitVersion, dictLang, around, cardRec, expectAudio, silent } = useReviewCardMeta(queue, card, langOf);
+  const listenFace = !isWord && !isPic && !silent && hasListenFace(card); // docs/relisten.md 3b: judge by ear first, then turn
   usePracticeClock('review', dictLang);
   const reviewPic = useReviewPicture(card, cardRec?.id === card?.id ? cardRec.rec : null);
   const { def, lookup, explain, closeDef } = useLookup(dictLang, card?.text ?? '', around);
@@ -89,7 +88,7 @@ const ReviewSession: React.FC<{
 
   const {
     clip, source, path, loop, timedWords, clearLoop, playCard, toggleLoop, playWord, canPlayWord, relink, videoPathOf,
-  } = useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode, dictLang });
+  } = useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode, dictLang, listen: listenFace });
 
   const keepWord = (word: string, definition: string, example: string, ai: string) => {
     if (!card) return;
@@ -117,15 +116,26 @@ const ReviewSession: React.FC<{
     }).catch(e => { console.error(e); return 'saved' as const; });
   };
 
-  // 没打分就离开（跳过 / 退出时正显示的那张）：下次排到后面；本轮重来过的不算。
-  const deferNow = () => { if (card && !done && !repeats.current.has(card.id)) deferCard(card.id); };
+  // 没打分就离开（跳过 / 退出时正显示的那张）：下次排到后面；本轮重来过的不算。听辨卡选过了就在离开时写下那次打分，
+  // 已写过 / 作废的什么都不做（leaveAction 只看打分状态，docs/relisten.md 3b）。
+  const deferNow = () => {
+    const act = leaveAction({ card: !!card && !done, grade: listenFace ? lc.state() : null, repeated: !!card && repeats.current.has(card.id) });
+    if (act === 'commit') lc.commit(); else if (act === 'defer') deferCard(card!.id);
+  };
   const skip = () => { deferNow(); next(); };
-  const quit = () => { deferNow(); onClose(); };
+  // 退出与卸载共用一次性标记：退出时处理过，随后的卸载不再处理第二遍。
+  const left = useRef(false);
+  const leave = () => { if (left.current) return; left.current = true; deferNow(); };
+  const quit = () => { leave(); onClose(); };
   // 别的路径卸载（如键盘切到底层导航）也算退出；延到下一拍，StrictMode 的假卸载随即重挂会取消它。
-  const leaving = useRef(deferNow);
-  leaving.current = deferNow;
+  const leaving = useRef(leave);
+  leaving.current = leave;
   const unmountTimer = useRef(0);
   useEffect(() => { window.clearTimeout(unmountTimer.current); return () => { unmountTimer.current = window.setTimeout(() => leaving.current()); }; }, []);
+  // Window closing: try to land a listening card's choice (may not make it; then that one grade is lost).
+  const committing = useRef(() => {});
+  committing.current = () => { if (listenFace) lc.commit(); };
+  useEffect(() => { const f = () => committing.current(); window.addEventListener('pagehide', f); return () => window.removeEventListener('pagehide', f); }, []);
   const next = () => { clip.stop(); blankEmptyRef.current = true; setMode(PracticeMode.INPUT); setTurned(false); setSuggest(undefined); setAt(0); setIdx(i => i + 1); };
 
   // Round over: anything still due in this deck? Waits for the grades to land first.
@@ -158,61 +168,50 @@ const ReviewSession: React.FC<{
   const replay = (_auto?: boolean, fromRatio?: number, toRatio?: number) => playCard(undefined, fromRatio, toRatio);
 
   // Recorded with the moment the buttons came up, so the days kept are the days shown.
-  const grade = (g: Grade) => {
-    if (!card || !at) return;
+  const recordGrade = (g: Grade, when: number) => {
+    if (!card || !when) return;
     const videoPath = videoPathOf(card);
-    writes.current.push(recordOutcome({ ...card, videoPath }, g, at).catch(console.error));
+    writes.current.push(recordOutcome({ ...card, videoPath }, g, when).catch(console.error));
     if (!isWord && !repeats.current.has(card.id)) countLine();
     if (g === Rating.Again) {
       repeats.current.add(card.id);
       try {
-        const again = { ...card, videoPath, fsrs: schedule(card, g, at).fsrs };
+        const again = { ...card, videoPath, fsrs: schedule(card, g, when).fsrs };
         setQueue(q => [...q, again]);
       } catch (e) { console.error(e); } // unreadable schedule: no second pass, but the round goes on
     }
-    next();
   };
+  const grade = (g: Grade) => { if (!card || !at) return; recordGrade(g, at); next(); };
+  // Listening card: the choice is written once, here (or on leaving), with the last pick; 1 = Again, 3 = Good.
+  const lc = useListenCard({ card, active: listenFace, source, clip, onRecord: (g, when) => recordGrade(g as Grade, when) });
+  const listenNext = () => { if (lc.commit() !== null) next(); };
 
+  // The note at the top with its undo: "got it", or 移出复习 (hooks/useTakeOutUndo.ts; undo re-counts "one more round").
+  const { undo, master: masterCard, takeOut, takeBack } = useTakeOutUndo(writes, (id, kind) => {
+    setRestored(n => n + 1); // drops a "one more round" worked out before, and waits for this write
+    if (kind !== 'mastered') removed.current.delete(id);
+  });
   // "Got it" (docs/review.md): out of review from now on; counts like a grade. Undo = the same switch off.
   const master = () => {
     if (!card) return;
-    writes.current.push(setMastered(card.id, true).catch(console.error));
+    lc.drop();
+    masterCard(card.id);
     if (!repeats.current.has(card.id)) countLine();
-    setUndo(u => ({ id: card.id, n: (u?.n ?? 0) + 1 }));
     next();
   };
-  // Delete (docs/review.md「复习里删卡」): gone at once, with this round's repeats; undo puts it back whole.
+  // 移出复习 (docs/relisten.md 3b, docs/review.md「复习里移出」): never reviewed = deleted, else stopped; gone from this
+  // round at once with its repeats; undo puts it back (a deleted card whole, clip files held meanwhile).
   const remove = () => {
     if (!card) return;
-    // Its clip files are held from the moment it is gone, so no sweep slips in between.
-    const gone = removeCard(card.id).then(c => c && { ...c, release: holdClips(c.card) }).catch(e => { console.error(e); return null; });
-    writes.current.push(gone);
+    lc.drop();
+    takeOut(card.id);
     setQueue(q => q.filter((c, i) => i <= idx || c.id !== card.id));
     removed.current.add(card.id);
-    setUndo(u => ({ id: card.id, n: (u?.n ?? 0) + 1, gone }));
     next();
   };
-  const unmaster = () => {
-    if (!undo) return;
-    writes.current.push(undo.gone
-      // Files held until the card is back and a whole sweep has seen it (one may have read the cards
-      // before); "one more round" waits only for the card.
-      ? undo.gone.then(c => c && restoreCard(c).then(() => { fillClips().catch(console.error).finally(c.release); }, e => { c.release(); throw e; })).catch(console.error)
-      : setMastered(undo.id, false).catch(console.error));
-    setRestored(n => n + 1); // drops a "one more round" worked out before, and waits for this write
-    if (undo.gone) { undone.current.add(undo.gone); removed.current.delete(undo.id); }
-    setUndo(null);
-  };
-  useEffect(() => {
-    if (!undo) return;
-    const id = window.setTimeout(() => setUndo(null), 6000);
-    // Offer over without undo (timed out, pushed aside, round closed): the deleted card's files may go.
-    const gone = undo.gone;
-    return () => { window.clearTimeout(id); if (gone && !undone.current.has(gone)) gone.then(c => c?.release()); };
-  }, [undo]);
   const canMaster = masteredBtn && !isWord;
   const fastPass = () => {
-    if (!card || silent || !path || !splitsReady || isWord || grading || !canMaster) return;
+    if (!card || silent || !path || !splitsReady || isWord || listenFace || grading || !canMaster) return;
     clearLoop(); setMode(PracticeMode.FEEDBACK); setAt(Date.now()); setSuggest(Rating.Good);
   };
 
@@ -241,9 +240,10 @@ const ReviewSession: React.FC<{
   useReviewKeys({
     rootRef, blankEmptyRef, quit, done, defOpen, closeDef, front0, grading, suggest, grade,
     turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, playWord, maskId,
+    listen: listenFace && ready ? { pick: lc.pick, flip: lc.flip, again: lc.playAll, next: listenNext, flipped: lc.flipped } : null,
   });
 
-  const hidden = done || silent || missing || front0;
+  const hidden = done || silent || missing || front0 || (listenFace && !lc.flipped);
 
   return (
     <div ref={rootRef} data-review-session onKeyDown={e => e.stopPropagation()} className={`fixed inset-0 z-50 ${silent ? 'bg-page' : 'bg-black'} flex flex-col fade-in`}>
@@ -259,7 +259,7 @@ const ReviewSession: React.FC<{
           </div>
         )
       ) : (
-        <div className="relative min-h-0 flex items-center justify-center" style={{ flex: isWord && turned ? '45 1 0' : '60 1 0' }}>
+        <div className="relative min-h-0 flex items-center justify-center" style={{ flex: listenFace ? '28 1 0' : isWord && turned ? '45 1 0' : '60 1 0' }}>
           {clip.video(`block w-full h-full object-contain ${hidden ? 'invisible' : ''}`)}
           {/* A sound-only clip: its still stands in for the picture. */}
           {!hidden && source?.image && <img ref={shotRef} src={videoSrcFromPath(source.image)} alt="" className="absolute inset-0 w-full h-full object-contain" />}
@@ -269,7 +269,7 @@ const ReviewSession: React.FC<{
         </div>
       )}
 
-      <section className={`relative ${silent && !(!done && reviewPic) ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={silent && !(!done && reviewPic) ? undefined : { flex: isWord && turned ? '55 1 0' : '40 1 0' }}>
+      <section className={`relative ${silent && !(!done && reviewPic) ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={silent && !(!done && reviewPic) ? undefined : { flex: listenFace ? '72 1 0' : isWord && turned ? '55 1 0' : '40 1 0' }}>
         {!done && <ReviewProgress idx={idx} total={queue.length} videoName={card?.videoName} />}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-6 lg:px-24 py-5 flex flex-col">
@@ -299,6 +299,8 @@ const ReviewSession: React.FC<{
                 )
               ) : silent ? (
                 <SilentLineFace key={`${round}-${idx}`} card={card} turned={turned} onLookup={lookup} />
+              ) : listenFace ? (
+                <ListenReviewCard key={`${round}-${idx}`} card={card} lc={lc} canMaster={canMaster} onNext={listenNext} onSkip={skip} onMaster={master} />
               ) : (
                 <>
                   <DictationLine
@@ -325,13 +327,13 @@ const ReviewSession: React.FC<{
           </div>
         </div>
 
-        <ReviewFooter
+        {!(listenFace && ready) && <ReviewFooter
           front0={front0} grading={grading} at={at} hidden={hidden} hasPath={!!path}
           isWord={isWord} due={due} suggest={suggest} canMaster={canMaster} loop={loop}
           onTurn={turn} onSkip={skip} onPlay={() => playCard()} onToggleLoop={toggleLoop} onGrade={grade} onMaster={master}
-        />
+        />}
       </section>
-      {undo && <ReviewUndoToast key={undo.n} deleted={!!undo.gone} onUndo={unmaster} />}
+      {undo?.shown && <ReviewUndoToast key={undo.n} text={t(undo.shown === 'mastered' ? 'review.masteredToast' : undo.shown === 'removed' ? 'cards.removedToast' : undo.shown === 'stopped' ? 'cards.stoppedToast' : 'cards.resumedToast')} onUndo={takeBack} />}
       {defOpen && <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={keepWord}
         at={card ? { videoId: card.videoId, start: card.start, ...(isPic && card.word ? { slotWord: card.word } : {}) } : null}
         say={card && (source || isPic) ? { videoId: card.videoId, text: card.text, start: card.start, end: card.end, source: isPic ? null : source } : null} />}

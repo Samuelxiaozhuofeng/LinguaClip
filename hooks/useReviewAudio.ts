@@ -22,9 +22,10 @@ export interface ReviewAudioParams {
   expectAudio: boolean | undefined;
   mode: PracticeMode;
   dictLang: DictLang | null;
+  listen?: boolean; // a listening card (docs/relisten.md 3b) plays its own line-then-parts sequence: no auto-play, no line loop here
 }
 
-export function useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode, dictLang }: ReviewAudioParams) {
+export function useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode, dictLang, listen = false }: ReviewAudioParams) {
   const [found, setFound] = useState<{ id: string; source: Source | null } | null>(null);
   const relinked = useRef(new Map<string, string>());
   const clip = useClip();
@@ -38,7 +39,7 @@ export function useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode,
   const plays = useRef(0);
   const loopTimer = useRef(0);
   const loopable = useRef(false);
-  loopable.current = !!card && !isWord && !silent && mode === PracticeMode.INPUT;
+  loopable.current = !!card && !isWord && !silent && !listen && mode === PracticeMode.INPUT;
   const clearLoop = () => { window.clearTimeout(loopTimer.current); loopTimer.current = 0; };
   useEffect(() => { plays.current = 0; clearLoop(); }, [card, mode]);
   useEffect(() => { const release = holdPageLoop(); return () => { release(); clearLoop(); }; }, []);
@@ -108,7 +109,7 @@ export function useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode,
     return () => { cancelled = true; };
   }, [card, expectAudio]);
   // A word card stays silent until it is turned: the sound would give the answer away.
-  useEffect(() => { if (path && !isWord && !silent) playCard(); }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (path && !isWord && !silent && !listen) playCard(); }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const relink = async () => {
     if (!card) return;

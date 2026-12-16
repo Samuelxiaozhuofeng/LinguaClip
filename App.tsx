@@ -6,7 +6,9 @@ import type { SettingsPageId } from './components/settingsIndex';
 import Home from './components/Home';
 import Shell from './components/Shell';
 import Studio from './components/Studio';
-import WatchPage from './components/WatchPage';
+import WatchPage, { type WatchExitInfo } from './components/WatchPage';
+import type { WatchExitHint } from './components/HomeMarkBanner';
+import type { WatchInitialReplay } from './utils/markReplayPure';
 import PicturePage from './components/PicturePage';
 import PictureQueueBar from './components/PictureQueueBar';
 import CustomPanel, { paceOf } from './components/CustomPanel';
@@ -36,6 +38,7 @@ import { deleteCards, keepOrphans, orphanCards } from './utils/review';
 import { startClips } from './utils/clips';
 import { setCustomPos } from './utils/storage';
 import { initAutoAddDefault } from './utils/autoAddReview';
+import { initMarkReviewDefault } from './utils/markReviewPref';
 import { subscribeAddArticle, subscribeArticleUpdated } from './utils/importArticle';
 import { subscribeBookChapterUpdated, subscribeImportEpub, subscribeOpenBookChapter } from './utils/importEpub';
 import { isTextOnly } from './utils/mediaKind';
@@ -64,7 +67,7 @@ export default function App() {
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
 
   // Cards left by videos deleted in older versions: ask once whether they go too.
-  useEffect(() => { initAutoAddDefault().catch(console.error); askAboutOrphans().catch(console.error); }, []);
+  useEffect(() => { initAutoAddDefault().catch(console.error); initMarkReviewDefault().catch(console.error); askAboutOrphans().catch(console.error); }, []);
   // Official build only: look for a new version once, quietly (docs/update.md).
   useEffect(() => { const id = setTimeout(() => { checkUpdate(); }, 5000); return () => clearTimeout(id); }, []);
 
@@ -102,6 +105,7 @@ export default function App() {
   const [panel, setPanel] = useState<PanelSession | null>(null);
   const [custom, setCustom] = useState<CustomSession | null>(null);
   const [watching, setWatching] = useState<WatchSession | null>(null); // watch mode's video, its path checked
+  const [watchExitHint, setWatchExitHint] = useState<WatchExitHint | null>(null);
   const [reading, setReading] = useState<ReadSession | null>(null); // the reader's, likewise
   const [listening, setListening] = useState<ListenSession | null>(null); // no picture: listen instead of watch
   const [pictureRecord, setPictureRecord] = useState<VideoRecord | null>(null);
@@ -297,14 +301,26 @@ export default function App() {
   const currentSub = subtitles[currentSubtitleIndex];
   const practiceAnchor = currentSub?.startTime ?? videoRef.current?.currentTime ?? 0;
 
+  const handleReplayMarks = useCallback((record: VideoRecord, initialReplay: WatchInitialReplay) => {
+    setWatchExitHint(null);
+    void openPractice(record, record.learningMode ?? LearningMode.DICTATION, { kind: 'watch', initialReplay }).catch(console.error);
+  }, [openPractice]);
+
+  const handleWatchExit = (info?: WatchExitInfo) => {
+    const rec = watching?.record;
+    setWatchExitHint(rec && info && info.newMarks > 0 ? { record: rec, count: info.newMarks, session: info.session } : null);
+    setWatching(null);
+    goHome();
+  };
+
   const isLearn = appState === AppState.UPLOAD || appState === AppState.PODCASTS;
   const page = appState === AppState.PICTURE && pictureRecord ? (
     <PicturePage key={pictureRecord.id} record={pictureRecord} onExit={() => { setPictureRecord(null); goHome(); }}
       onJumpToVideo={(rec, sec) => { void openPractice(rec, rec.learningMode ?? LearningMode.DICTATION, { kind: 'watch' }, sec).catch(console.error); }}
       onOpenPictureSettings={() => { setPictureRecord(null); openPictureSettings(); }} />
   ) : appState === AppState.WATCH && watching ? (
-    <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} hasReader={!!Reader} hasListen={!!Listen}
-      onSwitchWay={(w, sec) => switchWay(watching.record, w, sec)} onExit={() => { setWatching(null); goHome(); }} />
+    <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} initialReplay={watching.initialReplay} hasReader={!!Reader} hasListen={!!Listen}
+      onSwitchWay={(w, sec) => switchWay(watching.record, w, sec)} onExit={handleWatchExit} />
   ) : appState === AppState.LISTEN && listening && Listen ? (
     <Listen key={listening.record.id} record={listening.record} startSec={listening.startSec} hasReader={!!Reader}
       onSwitchWay={(w, sec) => switchWay(listening.record, w, sec)} onExit={() => { setListening(null); goHome(); }}
@@ -322,13 +338,14 @@ export default function App() {
         if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });
       }} />
   ) : appState !== AppState.PRACTICE ? (
-    <Shell active={appState} onNav={s => { setSettingsPage(undefined); setSettingsFolds(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
+    <Shell active={appState} onNav={s => { setWatchExitHint(null); setSettingsPage(undefined); setSettingsFolds(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
       onAddPicture={() => { setAppState(AppState.UPLOAD); setPictureAsked(true); }}
       onAddPodcast={PodcastPicker ? () => { setAppState(AppState.UPLOAD); setPodcastAsked(true); } : undefined}>
       {appState === AppState.SETTINGS ? <Settings initialPage={settingsPage} initialFolds={settingsFolds} /> :
        appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => { setSettingsPage('ai'); setSettingsFolds(undefined); setAppState(AppState.SETTINGS); }} /> :
-       <Home onResume={handleResume} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
+       <Home onResume={(r, m, p) => { setWatchExitHint(null); return handleResume(r, m, p); }} onReplayMarks={handleReplayMarks} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
+         exitHint={watchExitHint} onDismissExitHint={() => setWatchExitHint(null)}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
          podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}
          articleAsked={articleAsked} onArticleHandled={() => setArticleAsked(false)}

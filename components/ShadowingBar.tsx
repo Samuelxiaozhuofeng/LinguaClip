@@ -54,7 +54,8 @@ export const ShadowingBar: React.FC<{
   shadow: ShadowingState;
   variant?: 'sheet' | 'cinema';
   className?: string;
-}> = ({ shadow, variant = 'sheet', className = '' }) => {
+  noGap?: boolean; // mark replay's own shadowing (docs/relisten.md 2b): no post-line pause there
+}> = ({ shadow, variant = 'sheet', className = '', noGap = false }) => {
   const t = useT();
   if (!shadow.enabled) return null;
 
@@ -76,7 +77,7 @@ export const ShadowingBar: React.FC<{
       className={`w-full max-w-2xl rounded-2xl px-3 py-2 flex flex-col gap-2 text-left ${surface} ${className}`}
     >
       <div className="flex flex-wrap items-center gap-1.5">
-        <Btn
+        {!noGap && <Btn
           type="button"
           size="sm"
           flat={!gapOn}
@@ -86,7 +87,7 @@ export const ShadowingBar: React.FC<{
           aria-pressed={gapOn}
         >
           <Timer size={14} /> {t('shadow.gap')}
-        </Btn>
+        </Btn>}
 
         {gapWaiting && (
           <div className="inline-flex items-center gap-2 px-2.5 h-8 rounded-full bg-accent-soft text-accent text-xs font-medium">

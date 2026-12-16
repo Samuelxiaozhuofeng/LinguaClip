@@ -3,7 +3,7 @@ import { aiRouter, getAIConfig, type AiRouter } from './aiConfig';
 import { AiError, chat } from './aiClient';
 import { withAiSlot } from './aiLimit';
 import { tokenizeText, getWordTokens } from './textTokenizer';
-import { hasKana } from './japanese';
+import { hasKana, jaGroups } from './japanese';
 
 // Cloze drills: the model only returns word indices (never text), so it cannot
 // rewrite a line, and every index can be checked against tokenizeText.
@@ -253,6 +253,15 @@ export const soundsOn = () => getAIConfig().breakdownSounds !== false;
 export function spaceWords(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean);
 }
+
+// The units a line is broken down by (docs/relisten.md 2c): a line with kana = the App's own word units
+// (tokenizeText's WORD tokens), joined back with ''; null = the Japanese dictionary is not loaded yet. Any other
+// line = spaceWords, exactly as before (the prepared cache, the phone and practice keep using spaceWords).
+export function breakdownUnits(text: string): string[] | null {
+  if (!hasKana(text)) return spaceWords(text);
+  return jaGroups(text) ? getWordTokens(tokenizeText(text)).map(w => w.value) : null;
+}
+export const breakdownJoin = (text: string) => (hasKana(text) ? '' : ' ');
 
 // In order, no overlap, inside the line, at most MAX_POINT_WORDS, a note each.
 function validRanges(list: unknown[], wordCount: number, wholeLineOk: boolean): BreakdownPoint[] | null {

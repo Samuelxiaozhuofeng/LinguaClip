@@ -128,7 +128,7 @@ export function useStudioReview(params: {
     if (isPlaying) onPause();
     Promise.allSettled([...pending.current])
       .then(() => Promise.all([getAllCards(), videoId ? getVideoRecord(videoId).catch(() => null) : Promise.resolve(null)]))
-      .then(([all, rec]) => setRetry(all.filter(c => stuck.has(c.id) && cardHasAudio(c, rec))))
+      .then(([all, rec]) => setRetry(all.filter(c => stuck.has(c.id) && !c.stopped && cardHasAudio(c, rec))))
       .catch(console.error);
   };
 

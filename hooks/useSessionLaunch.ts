@@ -15,10 +15,11 @@ import { t } from '../utils/i18n';
 import type { CustomConfig } from '../utils/customPick';
 import { getWatchPrefs, setLastWay, type ReadBy } from '../utils/storage';
 import type { DictLang } from '../utils/dictionary';
+import type { WatchInitialReplay } from '../utils/markReplayPure';
 
 export type PanelSession = { record: VideoRecord; lm: LearningMode; read?: number };
 export type CustomSession = { record: VideoRecord; lm: LearningMode; cfg: CustomConfig; watch: Set<number>; end: number };
-export type WatchSession = { record: VideoRecord; startSec?: number };
+export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay };
 export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean };
 export type ListenSession = { record: VideoRecord; lm: LearningMode; startSec?: number };
 
@@ -192,7 +193,7 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
           setAppState(AppState.LISTEN);
           return true;
         }
-        setWatching({ record: withPath, startSec: anchorSec });
+        setWatching({ record: withPath, startSec: anchorSec, initialReplay: effectiveChoice.initialReplay });
         setAppState(AppState.WATCH);
         return true;
       }

@@ -1,14 +1,27 @@
 import React, { useState } from 'react';
-import { Check, MessageSquare, PenLine, Plus, Star } from 'lucide-react';
+import { Check, MessageSquare, PenLine, Play, Plus, Star } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
 import type { DictLang } from '../utils/dictionary';
 import { Btn, Card } from './ui';
 import { useT } from '../utils/i18n';
-import { formatTimeCode, getSpeakOutput } from '../utils/storage';
+import type { ReviewCard } from '../utils/review';
+import { formatTimeCode, getSpeakOutput, type WatchSubs } from '../utils/storage';
+import type { WatchMark } from '../utils/watchMarksPure';
 import SpeakDrillEpisodeBtn from './SpeakDrillEpisodeBtn';
 import SpeakOutputModal from './SpeakOutputModal';
 
 export type Looked = { word: string; line: Subtitle };
+
+// 看剧看完小结（docs/relisten.md「看完小结」）：列出这次标记的句子（无勾选框，隐藏/模糊档同步模糊）、更早未回听合集入口、主回听与已有句子卡听写。
+export interface WatchMarkSummaryProps {
+  subs: WatchSubs;
+  sessionMarks: WatchMark[];
+  earlierUnvisitedCount: number;
+  allUnvisited: WatchMark[];
+  drillCards: ReviewCard[];
+  onReplayMarks: (queue: WatchMark[], fromId?: string) => void;
+  onDrillCards: (cards: ReviewCard[]) => void;
+}
 
 // Keeping looked-up words as word cards from the summary (the reader's; the watch page has none).
 export interface KeepWords {
@@ -37,11 +50,12 @@ const WatchSummary: React.FC<{
   missed?: { line: Subtitle; on: boolean; saved: boolean }[]; // intensive listening's hard lines, above the saved ones (`on`: starts ticked)
   busy?: boolean; // the dictate button waits (adding the hard lines to review)
   onKeep?: (lines: Subtitle[]) => void; // intensive listening's "save and stop here": the ticked lines kept, no dictation
+  markSummary?: WatchMarkSummaryProps; // watch mode's mark-centric summary (no checkboxes)
   onClose: () => void;
   onJump: (line: Subtitle) => void;
   onWord: (w: Looked) => void;
   onDrill: (lines: Subtitle[]) => void;
-}> = ({ title, record, lang, savedEmpty, saved, looked, words, actions, top, savedHead, tick = 0, pickAll, missed = [], busy, onKeep, onClose, onJump, onWord, onDrill }) => {
+}> = ({ title, record, lang, savedEmpty, saved, looked, words, actions, top, savedHead, tick = 0, pickAll, missed = [], busy, onKeep, markSummary, onClose, onJump, onWord, onDrill }) => {
   const t = useT();
   const speakOn = getSpeakOutput();
   const [speakOpen, setSpeakOpen] = useState(false);
@@ -60,6 +74,7 @@ const WatchSummary: React.FC<{
     </div>
   );
   const keepable = words ? looked.filter(w => words.can(w) && !words.kept(w)).length : 0;
+  const blurSummaryText = !!markSummary && markSummary.subs !== 'show';
 
   return (
     <div className="fixed inset-0 z-30 bg-black/50 flex items-center justify-center p-4 fade-in" onClick={onClose}>
@@ -69,17 +84,55 @@ const WatchSummary: React.FC<{
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-6 py-2 flex flex-col gap-5">
           {top}
-          {missed.length > 0 && (
-            <section className="flex flex-col gap-2">
-              <p className="text-xs text-mute">{t('listen.missedHead', { n: missed.length })}</p>
-              {missed.map(m => row(m.line, m.saved))}
-            </section>
-          )}
-          {!(missed.length && !saved.length) && (
-            <section className="flex flex-col gap-2">
-              <p className="text-xs text-mute">{saved.length ? savedHead ?? t('watch.savedHead', { n: saved.length }) : savedEmpty}</p>
-              {saved.map(s => row(s))}
-            </section>
+          {markSummary ? (
+            <>
+              {markSummary.sessionMarks.length > 0 && (
+                <section className="flex flex-col gap-2">
+                  <p className="text-xs text-mute">{t('watch.summaryMarkedHead', { n: markSummary.sessionMarks.length })}</p>
+                  <div className="flex flex-col gap-1">
+                    {markSummary.sessionMarks.map(m => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-summary-mark={m.id}
+                        onClick={e => { e.currentTarget.blur(); markSummary.onReplayMarks(markSummary.sessionMarks, m.id); }}
+                        className="group min-w-0 w-full text-left rounded-lg px-2 py-1.5 hover:bg-shade flex items-baseline gap-2.5"
+                      >
+                        <span className="shrink-0 text-xs text-mute tabular-nums">{formatTimeCode(m.start)}</span>
+                        <span className={`font-serif text-[17px] leading-snug text-ink break-words ${blurSummaryText ? 'blur-[6px] group-hover:blur-none group-focus-visible:blur-none select-none transition-[filter] duration-150' : ''}`}>
+                          {m.text}
+                          {m.lost && <span className="ml-1.5 font-sans text-xs text-mute">{t('watch.markLost')}</span>}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {markSummary.earlierUnvisitedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={e => { e.currentTarget.blur(); markSummary.onReplayMarks(markSummary.allUnvisited); }}
+                  className="self-start text-xs text-accent hover:underline underline-offset-4"
+                >
+                  {t('watch.summaryEarlierUnvisited', { n: markSummary.earlierUnvisitedCount })}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {missed.length > 0 && (
+                <section className="flex flex-col gap-2">
+                  <p className="text-xs text-mute">{t('listen.missedHead', { n: missed.length })}</p>
+                  {missed.map(m => row(m.line, m.saved))}
+                </section>
+              )}
+              {!(missed.length && !saved.length) && (
+                <section className="flex flex-col gap-2">
+                  <p className="text-xs text-mute">{saved.length ? savedHead ?? t('watch.savedHead', { n: saved.length }) : savedEmpty}</p>
+                  {saved.map(s => row(s))}
+                </section>
+              )}
+            </>
           )}
           {looked.length > 0 && (
             <section className="flex flex-col gap-2">
@@ -93,7 +146,7 @@ const WatchSummary: React.FC<{
                   const can = words?.can(w);
                   return (
                     <span key={w.word} className="inline-flex h-8 rounded-full bg-shade text-sm overflow-hidden">
-                      <button type="button" onClick={e => { e.currentTarget.blur(); onWord(w); }} title={w.line.text}
+                      <button type="button" onClick={e => { e.currentTarget.blur(); onWord(w); }} title={blurSummaryText ? undefined : w.line.text}
                         className={`press ${words ? 'pl-3 pr-2' : 'px-3'} hover:bg-line`}>{w.word}</button>
                       {words && (
                         <button type="button" disabled={kept || !can} onClick={e => { e.currentTarget.blur(); words.onKeep(w); }}
@@ -117,10 +170,27 @@ const WatchSummary: React.FC<{
             </Btn>
           )}
           {actions}
-          {onKeep && <Btn disabled={busy} onClick={() => onKeep(chosen)}>{t(chosen.length ? 'listen.keepEnd' : 'listen.end')}</Btn>}
-          {!(pickAll && all.length === 0) && <Btn tone="accent" disabled={chosen.length === 0 || busy} onClick={() => onDrill(chosen)} autoFocus title={chosen.length ? undefined : t('watch.pickHint')}>
-            <PenLine size={16} /> {!chosen.length ? t('watch.pickHint') : t(missed.some(m => picked.has(m.line.id)) ? 'listen.drillAdd' : 'watch.drill', { n: chosen.length })}
-          </Btn>}
+          {markSummary ? (
+            <>
+              {markSummary.drillCards.length > 0 && (
+                <Btn onClick={() => markSummary.onDrillCards(markSummary.drillCards)}>
+                  <PenLine size={15} /> {t('watch.summaryDictateBtn', { n: markSummary.drillCards.length })}
+                </Btn>
+              )}
+              {markSummary.sessionMarks.length > 0 && (
+                <Btn tone="accent" autoFocus onClick={() => markSummary.onReplayMarks(markSummary.sessionMarks)}>
+                  <Play size={15} fill="currentColor" /> {t('watch.summaryReplayBtn', { n: markSummary.sessionMarks.length })}
+                </Btn>
+              )}
+            </>
+          ) : (
+            <>
+              {onKeep && <Btn disabled={busy} onClick={() => onKeep(chosen)}>{t(chosen.length ? 'listen.keepEnd' : 'listen.end')}</Btn>}
+              {!(pickAll && all.length === 0) && <Btn tone="accent" disabled={chosen.length === 0 || busy} onClick={() => onDrill(chosen)} autoFocus title={chosen.length ? undefined : t('watch.pickHint')}>
+                <PenLine size={16} /> {!chosen.length ? t('watch.pickHint') : t(missed.some(m => picked.has(m.line.id)) ? 'listen.drillAdd' : 'watch.drill', { n: chosen.length })}
+              </Btn>}
+            </>
+          )}
         </div>
       </Card>
       {speakOn && speakOpen && (

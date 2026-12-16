@@ -52,6 +52,12 @@ export interface CardSyncMeta {
   textAt?: number;
   /** Writer device id for deterministic tie-breaking on textAt. */
   textBy?: string;
+  /** Signed timestamp: > 0 stopped from review, < 0 resumed (docs/relisten.md「听辨片段复习」). */
+  stopAt?: number;
+  /** Focus-span id -> when it was removed. Kept for good (ids are never reused): a delete always wins. */
+  focusDel?: Record<string, number>;
+  /** Last time this card was deleted and created anew: focus spans created / stop states stamped at or before it are dropped. */
+  resetAt?: number;
 }
 
 export interface VideoTombstone {

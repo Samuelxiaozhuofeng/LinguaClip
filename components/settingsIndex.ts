@@ -106,6 +106,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-word-voice', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.wordVoice', hintKey: 'settingsGeneral.wordVoiceTtsHint', anchorId: 's-word-voice', extra: 'TTS 发音' },
   { id: 's-tts-mode', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'tts.modeLabel', hintKey: 'tts.modeHint', anchorId: 's-tts-mode', extra: 'TTS Edge Fish Audio ElevenLabs MiniMax Azure Gemini Google Cartesia OpenAI 朗读 发音服务 语音' },
   { id: 's-auto-add-review', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.autoAddReview', hintKey: 'settingsGeneral.autoAddReviewLabel', anchorId: 's-auto-add-review' },
+  { id: 's-mark-review', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsCards.markReviewLabel', hintKey: 'settingsCards.markReviewHint', anchorId: 's-mark-review', extra: '看剧 标记 收藏 复习 watch mark save' },
   { id: 's-mastered-btn', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsCards.mastered', hintKey: 'settingsCards.masteredHint', anchorId: 's-mastered-btn' },
   { id: 's-clips', page: 'cards', cardKey: 'settings.fold.cardAudio', titleKey: 'settingsGeneral.clips', hintKey: 'settingsGeneral.clipsHint', foldIds: ['cards-audio'], anchorId: 's-clips' },
   { id: 's-start-padding', page: 'cards', cardKey: 'settings.fold.cardAudio', titleKey: 'settingsGeneral.startPadding', hintKey: 'settingsGeneral.startPaddingHint', foldIds: ['cards-audio'], anchorId: 's-start-padding' },

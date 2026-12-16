@@ -473,4 +473,27 @@ assert.deepEqual(B.clipFiles([card(), card({ clip: { kind: 'audio', file: 'b.m4a
   }
 }
 
+// --- Watch marks (watch_marks:*) & markReview default keys (docs/relisten.md「数据」) ---
+{
+  const m1 = { id: '1.00', start: 1, end: 2, text: 'Hi', session: 100, createdAt: 100, updatedAt: 100 };
+  const row = { id: 'watch_marks:v1', v: 1, srt: 'h1', items: { '1.00': m1 } };
+  assert.equal(B.isEmpty({ videos: [], cards: [], reviewMeta: [row] }), false, 'only watch_marks:* is not empty');
+  for (const [tag, r] of [
+    ['valid', row],
+    ['single bad item allowed', { id: 'watch_marks:v1', v: 1, srt: 'h1', items: { '1.00': m1, '9.00': { broken: true } } }],
+    ['newer v>1 allowed', { id: 'watch_marks:v1', v: 2, items: 'future-shape' }],
+  ]) { const b = make(); b.data.reviewMeta.push(r); assert.equal(check(b), null, `watch_marks pass: ${tag}`); }
+  for (const [tag, r] of [
+    ['v str', { id: 'watch_marks:v1', v: 'x', items: {} }], ['v<1', { id: 'watch_marks:v1', v: 0, items: {} }],
+    ['items arr', { id: 'watch_marks:v1', v: 1, items: [] }], ['items str', { id: 'watch_marks:v1', v: 1, items: 'oops' }],
+    ['empty vid', { id: 'watch_marks:', v: 1, items: {} }],
+  ]) { const b = make(); b.data.reviewMeta.push(r); assert.ok(check(b), `watch_marks bad skeleton rejected: ${tag}`); }
+  for (const k of ['linguaclip_mark_review_since', 'linguaclip_mark_review_default']) {
+    assert.equal(B.inBackup(k), true, `${k} enters backups`);
+    assert.equal(k in B.mergeSettings([{ devId: 'a', settings: { [k]: { value: '1', at: 1, by: 'a' } } }]), false, `${k} never syncs`);
+  }
+  const p = B.planLocalStorage({ linguaclip_mark_review_since: '200', linguaclip_mark_review_default: '0' }, { linguaclip_lang: 'zh' });
+  assert.ok(p.remove.includes('linguaclip_mark_review_since') && p.remove.includes('linguaclip_mark_review_default'), 'old backup removes both keys');
+}
+
 console.log('test-backup: all passed');
