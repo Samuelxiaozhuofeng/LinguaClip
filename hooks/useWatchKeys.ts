@@ -6,7 +6,7 @@ import { maskShowing, setPeek, togglePeek } from '../utils/subtitleMask';
 import type { WatchSubs } from '../utils/storage';
 import { listenHost, listenSel, sendListen } from './useListenSel';
 import { micLive } from '../utils/micLive';
-import { markHelper } from './markHelperHost';
+import { markHelper, type MarkHelperKeys } from './markHelperHost';
 
 // The lookup card's listen strip keys (docs/relisten.md); only ever asked while the card is open.
 // Busy (an Anki clip) or the mic on: the key is swallowed and nothing happens (no sound, no range change).
@@ -26,6 +26,22 @@ const listenKey = (e: KeyboardEvent): (() => void) | null => {
 
 import { nativeKey } from '../utils/markHelperPanel';
 export { nativeKey }; // Enter / Space on a [data-native-keys] button press it natively (utils/markHelperPanel.ts)
+
+type KeyEv = Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey' | 'repeat'>;
+const noop = () => {};
+// A replay helper panel open: the act its keys take, or null for the replay keys below. A held Enter (repeat) is eaten:
+// the first press may close the panel (回到回听) and its repeats must not land on 懂了.
+export function helperKeyAct(e: KeyEv, helper: MarkHelperKeys | null, defOpen: boolean): (() => void) | null {
+  if (!helper) return null;
+  const play = matches(e as KeyboardEvent, 'watch.replay') || matches(e as KeyboardEvent, 'watch.play');
+  if (defOpen) return helper.holdsMain && play ? noop : null;
+  if (matches(e as KeyboardEvent, 'watch.drillNext')) return e.repeat ? noop : helper.enter;
+  if (play) return helper.replay;
+  if ((['watch.peek', 'watch.drillShow', 'watch.markUnaid', 'watch.loop'] as const).some(a => matches(e as KeyboardEvent, a))) return noop;
+  return null;
+}
+// 懂了 only on a fresh press, never a held key's repeat.
+export const understoodKey = (e: KeyEv, defOpen: boolean) => !defOpen && !e.repeat && matches(e as KeyboardEvent, 'watch.drillNext');
 
 export interface WatchKeysParams {
   blocked: boolean; // drill / tutorTarget / editIndex / turn.open
@@ -86,6 +102,8 @@ export function useWatchKeys(params: WatchKeysParams) {
     const onKey = (e: KeyboardEvent) => {
       const p = ref.current;
       if (e.isComposing || e.keyCode === 229 || p.blocked) return;
+      // Esc with the lookup card open closes the card first, wherever the focus is (an input or a panel's button).
+      if (p.defOpen && loose(e, 'watch.close')) { e.preventDefault(); p.onCloseLookup(); return; }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (nativeKey(e)) return;
 
@@ -114,20 +132,15 @@ export function useWatchKeys(params: WatchKeysParams) {
       if (p.markReplayActive) {
         if (p.markReplayEnded) return;
         if (helper?.busy?.()) { e.preventDefault(); return; } // shadowing records: nothing moves or plays the replay
-        let act: (() => void) | null = null;
         // A helper panel open: Enter / play keys are its; reveal, unaided replay and loop do nothing meanwhile.
-        if (helper && !p.defOpen) {
-          if (matches(e, 'watch.drillNext')) act = helper.enter;
-          else if (matches(e, 'watch.replay') || matches(e, 'watch.play')) act = helper.replay;
-          else if (matches(e, 'watch.peek') || matches(e, 'watch.drillShow') || matches(e, 'watch.markUnaid') || matches(e, 'watch.loop')) act = () => {};
-        }
+        let act = helperKeyAct(e, helper, p.defOpen);
         if (act) { e.preventDefault(); act(); return; }
         if (matches(e, 'watch.replay')) act = p.onReplayAgain;
         else if (matches(e, 'watch.loop') && !p.defOpen) act = p.onReplayLoop;
         else if (matches(e, 'watch.play')) act = p.onReplayPlay;
         else if (lineKey(e, 'prev')) act = p.onReplayPrev;
         else if (lineKey(e, 'next')) act = p.onReplayNext;
-        else if (matches(e, 'watch.drillNext') && !p.defOpen) act = p.onReplayUnderstood;
+        else if (understoodKey(e, p.defOpen)) act = p.onReplayUnderstood;
         else if (matches(e, 'watch.peek') || matches(e, 'watch.drillShow')) act = p.onReplayReveal;
         else if (matches(e, 'watch.markUnaid') && p.markReplayCanUnaid && !p.defOpen) act = p.onReplayUnaid;
         else if (matches(e, 'watch.list')) act = p.onToggleList;

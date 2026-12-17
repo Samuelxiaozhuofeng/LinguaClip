@@ -6,14 +6,12 @@ import { extendSel, narrowSel, sameSel, widenSel, type UnitSel } from '../utils/
 
 // text: the line the selection is in; count: its WORD units; look: what the card looked up (changing the range never looks up again).
 export type ListenSel = UnitSel & { text: string; count: number; look: UnitSel };
-// hi: the words a 拆开教我 point lights on the line (docs/relisten.md 2b), apart from the card's range (no handles).
-export type ListenHi = UnitSel & { text: string; count: number };
-type State = { sel: ListenSel | null; open: boolean; hi: ListenHi | null };
+type State = { sel: ListenSel | null; open: boolean };
 // release = the main video takes over (mark replay moves / plays it): the card's whole player stops at once — the strip, its
 // loop and queued pass, the word's speaker, a read-aloud still on its way — before the main video plays.
 export type ListenCmd = StripCmd;
 
-let state: State = { sel: null, open: false, hi: null };
+let state: State = { sel: null, open: false };
 const subs = new Set<() => void>();
 const set = (next: State) => { state = next; subs.forEach(f => f()); };
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -43,7 +41,6 @@ export const listenSel = {
     if (open === state.open && (open || !state.sel)) return;
     set(open ? { ...state, open } : { ...state, sel: null, open: false });
   },
-  setHi(hi: ListenHi | null) { if (hi !== state.hi) set({ ...state, hi }); },
 };
 
 export const useListenSel = () => useSyncExternalStore(subscribe, listenSel.get);

@@ -384,7 +384,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
 
   return (
     <div className={`fixed inset-0 bg-black select-none ${hideCursor && !markReplay.active ? 'cursor-none' : ''}`} onMouseMove={onMove} onMouseLeave={onLeave}>
-      <WatchVideoPane list={prefs.list} pct={listPct} onCloseList={() => setPrefs({ list: false })}>
+      <WatchVideoPane list={prefs.list} pct={listPct}>
       <video ref={videoRef} crossOrigin="anonymous" src={videoSrcFromPath(record.videoPath!)} className="absolute inset-0 w-full h-full object-contain"
         onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onPlay={e => { replayRestoreHold.current = restoreHoldAfterPlay(replayRestoreHold.current, e.currentTarget.paused); setPlaying(true); }} onPause={() => setPlaying(false)} onEnded={onEnded}
         onError={() => setFailed(true)} onClick={tapVideo} />

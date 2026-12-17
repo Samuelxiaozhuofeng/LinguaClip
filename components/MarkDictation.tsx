@@ -5,11 +5,11 @@ import { PracticeMode } from '../types';
 import DictationLine from './DictationLine';
 import { Btn } from './ui';
 import { useT } from '../utils/i18n';
-import { loose, matches } from '../utils/shortcuts';
-import { jaReady, readingOf } from '../utils/japanese';
-import { judgeJaWhole, type JaWholeResult } from '../utils/jaWholeJudge';
+import { loose } from '../utils/shortcuts';
+import JaWholeBox from './JaWholeBox';
 import { dictationEnterAction, markDictationVerdict, verdictNotesHelped, type MarkDictationVerdict } from '../utils/markDictationPure';
 import { markHelper } from '../hooks/markHelperHost';
+import { listenSel } from '../hooks/useListenSel';
 
 export interface MarkDictationProps {
   text: string;
@@ -33,8 +33,6 @@ const MarkDictation: React.FC<MarkDictationProps> = p => {
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<PracticeMode>(PracticeMode.INPUT);
   const [verdict, setVerdict] = useState<MarkDictationVerdict | null>(null);
-  const [jaInput, setJaInput] = useState('');
-  const [jaResult, setJaResult] = useState<JaWholeResult | null>(null);
   const jaRef = useRef<HTMLInputElement | null>(null);
   const pRef = useRef(p);
   pRef.current = p;
@@ -50,8 +48,6 @@ const MarkDictation: React.FC<MarkDictationProps> = p => {
     setAttempt(n => n + 1);
     setMode(PracticeMode.INPUT);
     setVerdict(null);
-    setJaInput('');
-    setJaResult(null);
   };
   const enter = () => {
     const o = pRef.current;
@@ -70,33 +66,12 @@ const MarkDictation: React.FC<MarkDictationProps> = p => {
     enter: () => enterRef.current(),
     replay: () => { if (!pRef.current.busy) pRef.current.onPlay(); },
   }), []);
-  useEffect(() => { if (p.ja) jaRef.current?.focus(); }, [p.ja, attempt]);
 
   const escInside = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || !loose(e.nativeEvent, 'watch.close')) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || !loose(e.nativeEvent, 'watch.close') || listenSel.get().open) return;
     e.preventDefault();
     e.stopPropagation();
     p.onClose();
-  };
-
-  const submitJa = () => {
-    if (verdict) return;
-    const r = judgeJaWhole(jaInput, p.text, jaReady() ? readingOf : undefined);
-    if (r.empty) return;
-    setJaResult(r);
-    setMode(PracticeMode.FEEDBACK);
-    settle(r.correct, false);
-  };
-  const revealJa = () => {
-    if (verdict) return;
-    setJaResult(jaInput.trim() ? judgeJaWhole(jaInput, p.text, jaReady() ? readingOf : undefined) : null);
-    setMode(PracticeMode.FEEDBACK);
-    settle(false, true);
-  };
-  const jaKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (matches(e, 'dict.replay')) { e.preventDefault(); if (!p.busy) p.onPlay(); return; }
-    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) submitJa(); }
   };
 
   const resultLine = verdict && (
@@ -147,42 +122,15 @@ const MarkDictation: React.FC<MarkDictationProps> = p => {
           onLookup={p.onLookup}
           onResult={o => settle(o.correct, o.helped)}
         />
-      ) : mode === PracticeMode.INPUT ? (
-        <div className="w-full flex items-center gap-2">
-          <input
-            ref={jaRef}
-            data-mark-dictation-ja
-            value={jaInput}
-            onChange={e => setJaInput(e.target.value)}
-            onKeyDown={jaKey}
-            lang="ja"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={t('watch.dictJaPlaceholder')}
-            className="flex-1 min-w-0 h-12 px-4 rounded-xl border border-line bg-page font-serif text-[24px] text-ink outline-none focus:border-accent"
-          />
-          <Btn size="sm" flat onClick={revealJa}>{t('watch.dictShow')}</Btn>
-          <Btn size="sm" tone="accent" onClick={submitJa} disabled={!jaInput.trim()}>{t('watch.dictCheck')}</Btn>
-        </div>
       ) : (
-        <div className="w-full flex flex-col items-center gap-1.5">
-          <p className="font-serif text-[26px] leading-snug text-ink">{p.text}</p>
-          {jaResult && !jaResult.correct && (
-            <p data-mark-dictation-diff className="font-serif text-[22px] leading-snug tracking-wide">
-              {jaResult.parts.map((part, i) => (
-                <span
-                  key={i}
-                  className={part.kind === 'ok' ? 'text-ink' : part.kind === 'miss' ? 'text-accent underline decoration-dotted underline-offset-4' : 'text-mute line-through'}
-                >
-                  {part.ch}
-                </span>
-              ))}
-            </p>
-          )}
-          {jaResult && !jaResult.correct && (
-            <p className="text-xs text-mute">{jaResult.base === 'reading' ? t('watch.dictJaDiffReading') : t('watch.dictJaDiffText')}</p>
-          )}
-        </div>
+        <JaWholeBox
+          key={attempt}
+          text={p.text}
+          busy={p.busy}
+          inputRef={jaRef}
+          onReplay={() => p.onPlay()}
+          onResult={(r, peeked) => settle(!peeked && !!r?.correct, peeked)}
+        />
       )}
 
       {resultLine}

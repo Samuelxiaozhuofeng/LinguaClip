@@ -73,9 +73,8 @@ const WatchLine: React.FC<{
   const pick = (a: number, b: number) => listenSel.pick(text, units.tok.length, units.of[a], units.of[b]);
   const ls = useListenSel();
   const lsel = ls.open && ls.sel && ls.sel.text === text && ls.sel.count === units.tok.length ? ls.sel : null;
-  const hi = ls.hi && ls.hi.text === text && ls.hi.count === units.tok.length ? ls.hi : null; // a 拆开教我 point (no handles)
   const inListen = (i: number) => !!lsel && i >= units.tok[lsel.from] && i <= units.tok[lsel.to];
-  const lights = (i: number) => inListen(i) || (!!hi && i >= units.tok[hi.from] && i <= units.tok[hi.to]);
+  const lights = inListen;
   const rootRef = useRef<HTMLDivElement>(null);
   const handle = useListenHandles(rootRef, i => units.of[i] ?? -1);
   const handleCls = 'absolute w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-white cursor-ew-resize touch-none';

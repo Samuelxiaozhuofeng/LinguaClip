@@ -323,6 +323,7 @@ export const zhStudio: Record<keyof typeof enStudio, string> = {
   'watch.bdNoAi': 'AI 还没配置。可以先点词查词、拖选一段听原声。',
   'watch.bdFailed': '这次没拆成，可以再试一次',
   'watch.bdRetry': '再试一次',
+  'watch.bdBack': '回到回听',
   'watch.bdDiffers': '字幕写的是「{written}」，实际说的是「{spoken}」',
   'watch.replayMoved': '标记已改到这句',
   'watch.replayMoveAlready': '这句已经标记过了',

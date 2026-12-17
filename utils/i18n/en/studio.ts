@@ -321,6 +321,7 @@ export const enStudio = {
   'watch.bdNoAi': 'AI isn\'t set up yet. You can still click a word to look it up, or drag across a few to hear them.',
   'watch.bdFailed': 'Couldn\'t break it down this time. Try again?',
   'watch.bdRetry': 'Try again',
+  'watch.bdBack': 'Back to replay',
   'watch.bdDiffers': 'The subtitle says “{written}”, but what is said is “{spoken}”',
   'watch.replayMoved': 'Mark moved to this line',
   'watch.replayMoveAlready': 'That line is already marked',

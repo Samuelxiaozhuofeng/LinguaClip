@@ -1,7 +1,7 @@
 /**
  * Checks the mark-replay helper panels' guards (docs/relisten.md 2b):
  *   1. utils/markHelperPanel.ts: a panel belongs to the mark it was opened on — another mark / the queue over = not rendered
- *      (so no request goes out), 拆开教我 folds when back to blind; sibling keys never collide.
+ *      (so no request goes out); all three live on blind; sibling keys never collide.
  *   2. hooks/markShadowGuard.ts over the real hooks/useListenSel.ts: replay shadowing's own recording stops when the lookup
  *      card opens or sounds, or the main video takes over; playing it first silences the card (release) — one sound at a time.
  *   3. hooks/useWatchKeys.ts nativeKey + the panels rendered (react-dom/server): every button of 拆开教我 and of replay
@@ -33,20 +33,20 @@ await build({
       // Server rendering wants a server snapshot; the stores here (pure modules) give the same one.
       const useSES = React.useSyncExternalStore;
       React.useSyncExternalStore = (sub, get, server) => useSES(sub, get, server ?? get);
-      import MarkBreakdownPanel from './components/MarkBreakdownPanel.tsx';
+      import MarkBreakdownDrill from './components/MarkBreakdownDrill.tsx';
       import MarkShadowPanel from './components/MarkShadowPanel.tsx';
       import { ShadowingBar } from './components/ShadowingBar.tsx';
       import { useShadowing } from './hooks/useShadowing.ts';
       export * from './utils/markHelperPanel.ts';
-      export { bindShadowHush, shadowPauseMain } from './hooks/markShadowGuard.ts';
+      export { bindShadowHush, shadowPauseMain, cardHoldsSound } from './hooks/markShadowGuard.ts';
       export { listenSel, listenHost, setListenHost, cardSounded, onListenCmd } from './hooks/useListenSel.ts';
-      export { nativeKey } from './hooks/useWatchKeys.ts';
+      export { nativeKey, helperKeyAct, understoodKey } from './hooks/useWatchKeys.ts';
       export { savePracticeConfig, getPracticeConfig } from './utils/storage.ts';
       const line = { id: 1, startTime: 1, endTime: 3, text: 'I was looking for my dog.' };
       const noop = () => {};
-      export const renderBreakdown = () => renderToStaticMarkup(React.createElement(MarkBreakdownPanel, {
-        videoId: 'v', videoPath: '/v.mp4', text: line.text, start: 1, end: 3, busy: false, playing: false,
-        pauseMain: noop, onClose: noop, onEnter: noop, onTogglePlay: noop }));
+      export const renderBreakdown = () => renderToStaticMarkup(React.createElement(MarkBreakdownDrill, {
+        videoId: 'v', text: line.text, start: 1, end: 3, ja: false, busy: false,
+        pauseMain: noop, onPlayLine: noop, onLookup: noop, onClose: noop, onBack: noop }));
       export const renderShadow = (busy = false) => renderToStaticMarkup(React.createElement(MarkShadowPanel, {
         line, lang: 'en', playing: false, busy, pauseMain: noop, playOriginal: noop, onRecording: noop, onClose: noop, onEnter: noop }));
       const Plain = () => React.createElement(ShadowingBar, { shadow: useShadowing({ line, lang: 'en', playing: false, onPauseMain: noop, onPlayOriginal: noop }), variant: 'sheet' });
@@ -81,12 +81,12 @@ const M = await import(out);
   assert.equal(M.livePanel({ which: 'shadow', id: 'a' }, at('b', { showingSubs: false })), null, 'shadowing of a never shows on blind b');
   assert.equal(M.livePanel({ which: 'dict', id: 'a' }, at('b')), null);
   assert.equal(M.livePanel({ which: 'dict', id: 'a' }, at('a', { ended: true })), null, 'queue over');
-  assert.equal(M.livePanel({ which: 'breakdown', id: 'a' }, at('a', { showingSubs: false })), null, 'back to blind: the answer folds');
+  assert.equal(M.livePanel({ which: 'breakdown', id: 'a' }, at('a', { showingSubs: false })), 'breakdown', '拆开教我 opens on blind too (no spoiler: notes only after each block is written)');
   assert.equal(M.livePanel({ which: 'dict', id: 'a' }, at('a', { showingSubs: false })), 'dict', 'dictation lives on blind');
   assert.equal(M.livePanel({ which: 'shadow', id: 'a' }, at('a', { showingSubs: false })), 'shadow');
   const keys = ['line', 'shadow', 'dict', 'breakdown'].map(k => M.panelKey(k, 'a'));
   assert.equal(new Set(keys).size, keys.length, 'sibling keys differ');
-  console.log('✓ panel ownership: switch = gone at once, blind folds 拆开教我, keys distinct');
+  console.log('✓ panel ownership: switch = gone at once, all three live on blind, keys distinct');
 }
 
 // 2. Two players, one sound: replay shadowing's own recording vs the card / the main video.
@@ -118,6 +118,43 @@ const M = await import(out);
   offCmd();
   assert.deepEqual(order, ['card release', 'pause main'], 'my recording / mic first silences the card (card stays open), then pauses replay');
   console.log('✓ shadowing playback and the card / main video never sound together');
+}
+
+// 2b. 拆开教我's block voice arriving late: not while the lookup card is open or an Anki clip is being cut.
+{
+  let busy = false;
+  M.setListenHost({ busy: () => busy, used: () => {}, replaying: () => true, yieldToMain: () => {} });
+  assert.equal(M.cardHoldsSound(), false);
+  M.listenSel.setOpen(true);
+  assert.equal(M.cardHoldsSound(), true, 'lookup card open: the late block voice stays quiet');
+  M.listenSel.setOpen(false);
+  busy = true;
+  assert.equal(M.cardHoldsSound(), true, 'Anki recording: quiet');
+  busy = false;
+  console.log('✓ a late block voice never sounds over the lookup card / Anki recording');
+}
+
+// 2c. Keys with a helper panel open: a held Enter acts once; the drill holds the main video while the lookup card is open.
+{
+  const ev = (key, code, repeat = false) => ({ key, code, repeat, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false });
+  const enter = ev('Enter', 'Enter'), held = ev('Enter', 'Enter', true), space = ev(' ', 'Space');
+  const calls = [];
+  const drill = { close() {}, enter: () => calls.push('enter'), replay: () => calls.push('replay'), holdsMain: true };
+  const dict = { close() {}, enter: () => calls.push('enter'), replay: () => calls.push('replay') };
+  M.helperKeyAct(enter, drill, false)();
+  M.helperKeyAct(held, drill, false)();
+  M.helperKeyAct(space, drill, false)();
+  assert.deepEqual(calls, ['enter', 'replay'], 'a held Enter is eaten, not passed on');
+  assert.notEqual(M.helperKeyAct(space, drill, true), null, 'drill + lookup open: Space is eaten (never the main video)');
+  M.helperKeyAct(space, drill, true)();
+  assert.deepEqual(calls, ['enter', 'replay'], '…and plays nothing');
+  assert.equal(M.helperKeyAct(space, dict, true), null, 'dictation panel: unchanged (falls to the replay keys)');
+  assert.equal(M.helperKeyAct(enter, drill, true), null, 'lookup open: Enter is not the panel\'s');
+  assert.equal(M.helperKeyAct(enter, null, false), null);
+  assert.equal(M.understoodKey(enter, false), true);
+  assert.equal(M.understoodKey(held, false), false, 'the panel closed by the first press: its repeats never mark 懂了');
+  assert.equal(M.understoodKey(enter, true), false);
+  console.log('✓ held Enter acts once; Space never starts the main video under the drill + lookup card');
 }
 
 // 3. Keys: Enter / Space on a button in a marked panel press the button; the page keys stay out.

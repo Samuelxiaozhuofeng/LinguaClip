@@ -5,10 +5,9 @@ import type { Subtitle, VideoRecord } from '../types';
 import { Btn, Menu, Seg } from './ui';
 import WatchLine from './WatchLine';
 import MarkDictation from './MarkDictation';
-import MarkBreakdownPanel from './MarkBreakdownPanel';
+import MarkBreakdownDrill from './MarkBreakdownDrill';
 import MarkShadowPanel from './MarkShadowPanel';
 import { MarkReviewBtn } from './MarkReviewBtn';
-import { markSide, useMarkSideOpen } from './MarkSidePane';
 import type { DictLang } from '../utils/dictionary';
 import type { MarkContextLine } from '../hooks/useMarkReplay';
 import { useT } from '../utils/i18n';
@@ -97,25 +96,21 @@ const MarkReplayBar: React.FC<{
   const understoodKey = keyOf('drillNext');
   const syntheticSub: Subtitle = { id: index + 1, startTime: current.start, endTime: current.end, text: current.text };
 
-  // 求助面板（docs/relisten.md 2b）：听写 / 跟读在字幕区，拆开教我在右侧（markSide，占侧栏的位置）；同一时刻只开一个。
-  // 都在当前标记句上打开：回听停在这条、主视频暂停；换条 / 放完队列 / 退出回听就关。听写的入口也在先盲听胶囊旁（打开不算借助）。
-  // 面板记住打开时的标记 id，渲染时就核对（livePanel）：换条那一刻旧面板已不渲染、不发请求；拆开教我切回先盲听也收起。
+  // 求助面板（docs/relisten.md「回听里的求助入口」）：听写 / 拆开教我替换字幕区，跟读在字幕下面；同一时刻只开一个。
+  // 都在当前标记句上打开：回听停在这条、主视频暂停；换条 / 放完队列 / 退出回听就关。听写、拆开教我的入口也在先盲听胶囊旁（不剧透）。
+  // 面板记住打开时的标记 id，渲染时就核对（livePanel）：换条那一刻旧面板已不渲染、不发请求。
   const [open, setOpen] = useState<PanelOpen | null>(null);
-  const sideOpen = useMarkSideOpen();
-  const live = livePanel(open, { id: current.id, ended: helper.ended, showingSubs });
-  const panel = live === 'breakdown' ? null : live;
-  const breakdownOpen = live === 'breakdown' && sideOpen; // 侧栏被打开（B）= 面板让位
-  const closePanels = () => { setOpen(null); markSide.set(false); };
-  useEffect(() => { if (!live) setOpen(null); if (live !== 'breakdown') markSide.set(false); }, [live]);
-  useEffect(() => () => markSide.set(false), []);
+  const panel = livePanel(open, { id: current.id, ended: helper.ended, showingSubs });
+  const closePanels = () => setOpen(null);
+  useEffect(() => { if (!panel) setOpen(null); }, [panel]);
   const openPanel = (which: HelperPanel) => {
     if (busy) return;
     helper.pauseAll();
     if (which === 'breakdown') helper.noteHelped(); // 打开拆开教我即算借助过
     setOpen({ which, id: current.id });
-    markSide.set(which === 'breakdown');
   };
   const dictOpen = panel === 'dict';
+  const bdOpen = panel === 'breakdown';
   const openDictation = () => openPanel('dict');
   const toggleBtn = (which: 'shadow' | 'breakdown', on: boolean, label: string) => (
     <button
@@ -250,7 +245,16 @@ const MarkReplayBar: React.FC<{
         className="absolute z-20 inset-x-0 px-6 flex flex-col items-center gap-2 pointer-events-none [&>*]:pointer-events-auto text-center"
         style={{ bottom: 108 }}
       >
-        {dictOpen ? (
+        {bdOpen ? (
+          <MarkBreakdownDrill
+            key={panelKey('breakdown', current.id)} videoId={videoId} text={current.text} start={current.start} end={current.end}
+            ja={ja} busy={busy} pauseMain={helper.pauseAll}
+            onPlayLine={(from, to) => helper.dictationPlay(from, to, true)}
+            onLookup={w => onWord(w, syntheticSub)}
+            onClose={closePanels}
+            onBack={() => { closePanels(); onRevealSubs(); }}
+          />
+        ) : dictOpen ? (
           <MarkDictation
             key={panelKey('dict', current.id)}
             text={current.text}
@@ -282,20 +286,7 @@ const MarkReplayBar: React.FC<{
               <span className="tracking-[0.25em]">···</span>
               <span>{peekKey ? t('watch.replayRevealBtn', { key: peekKey }) : t('watch.replayRevealPlain')}</span>
             </button>
-            <span className="inline-flex rounded-full bg-black/65 p-0.5">
-              {/* 盲听时直接拆：讲解里本来就有原文，打开即亮字幕（算借助过） */}
-              <button
-                type="button"
-                data-native-keys
-                data-replay-helper="breakdown"
-                disabled={busy}
-                onClick={e => { e.currentTarget.blur(); onRevealSubs(); openPanel('breakdown'); }}
-                className={helperBtnCls}
-              >
-                {t('studio.breakdown')}
-              </button>
-              {dictateBtn}
-            </span>
+            <span className="inline-flex rounded-full bg-black/65 p-0.5">{toggleBtn('breakdown', false, t('studio.breakdown'))}{dictateBtn}</span>
           </div>
         ) : (
           <WatchLine
@@ -350,7 +341,7 @@ const MarkReplayBar: React.FC<{
             >
               {t('watch.replayNextLine')}
             </button>
-            {toggleBtn('breakdown', breakdownOpen, t('studio.breakdown'))}
+            {toggleBtn('breakdown', false, t('studio.breakdown'))}
             {getShadowing() && toggleBtn('shadow', false, t('watch.replayShadow'))}
             {dictateBtn}
             {!record.generated && !current.lost && (
@@ -363,14 +354,6 @@ const MarkReplayBar: React.FC<{
         )}
         </>)}
       </div>
-
-      {breakdownOpen && (
-        <MarkBreakdownPanel
-          key={panelKey('breakdown', current.id)} videoId={videoId} videoPath={record.videoPath} text={current.text} start={current.start} end={current.end}
-          busy={busy} playing={playing} pauseMain={helper.pauseAll}
-          onClose={closePanels} onEnter={onToggleUnderstood} onTogglePlay={onTogglePlay}
-        />
-      )}
 
       {/* 常驻底栏 */}
       <footer

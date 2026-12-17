@@ -1,11 +1,10 @@
-// 回听求助面板「归谁」（docs/relisten.md 2b）：面板记住打开时的标记 id，渲染时同步核对——换条 / 队列放完 = 当场不渲染、不发请求，
-// 拆开教我在切回先盲听时也收起（不继续显示答案）。纯逻辑，test-mark-panel.mjs 管。
+// 回听求助面板「归谁」（docs/relisten.md「回听里的求助入口」）：面板记住打开时的标记 id，渲染时同步核对——换条 / 队列放完 = 当场不渲染、不发请求；
+// 三个面板在先盲听档都照常开。纯逻辑，test-mark-panel.mjs 管。
 export type HelperPanel = 'dict' | 'shadow' | 'breakdown';
 export type PanelOpen = { which: HelperPanel; id: string };
 
 export function livePanel(open: PanelOpen | null, at: { id: string; ended: boolean; showingSubs: boolean }): HelperPanel | null {
   if (!open || at.ended || open.id !== at.id) return null;
-  if (open.which === 'breakdown' && !at.showingSubs) return null;
   return open.which;
 }
 

@@ -4,6 +4,7 @@ export interface MarkHelperKeys {
   enter: () => void;  // 回车（watch.drillNext）
   replay: () => void; // 空格 / ⇧空格：放这一句给面板用
   busy?: () => boolean; // 跟读录音中：除 Esc 外的回听快捷键一律吃掉（不换条、不开播）
+  holdsMain?: boolean;  // 拆开教我：查词卡开着时空格 / 重播也不开主视频
 }
 
 let current: MarkHelperKeys | null = null;
