@@ -9,6 +9,7 @@ import { canYouTubeLogin, formatImportError, isCookieError } from './importError
 import { IS_WINDOWS } from './platform';
 import { loadImportLang, saveImportLang } from './importLangs';
 import { getYouTubeQuality } from './youtube';
+import { youtubeVideoIdFromUrl } from './ytUrl';
 import { getLibraryFilter, saveLibraryFilter } from './storage';
 import { getLang, t } from './i18n';
 import { getAIConfig } from './aiConfig';
@@ -77,31 +78,16 @@ export function isYouTubeUrl(input: string): boolean {
   return !!host && (matchesDomain(host, 'youtube.com') || host === 'youtu.be');
 }
 
+// A YouTube URL must name a video: a list / channel URL would download all of it (docs/youtube.md「播放清单」).
 export function isSupportedVideoUrl(input: string): boolean {
   const host = httpHostOf(input);
   if (!host) return false;
-  return matchesDomain(host, 'youtube.com') || host === 'youtu.be'
-    || matchesDomain(host, 'bilibili.com') || host === 'b23.tv'
+  if (matchesDomain(host, 'youtube.com') || host === 'youtu.be') return youtubeVideoIdFromUrl(input) !== null;
+  return matchesDomain(host, 'bilibili.com') || host === 'b23.tv'
     || matchesDomain(host, 'ted.com') || matchesDomain(host, 'vimeo.com');
 }
 
-export function youtubeVideoIdFromUrl(input: string): string | null {
-  try {
-    const u = new URL(input.trim());
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    let id: string | null = null;
-    if (host === 'youtu.be') {
-      id = /^\/([^/]+)\/?$/.exec(u.pathname)?.[1] ?? null;
-    } else if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
-      if (u.pathname === '/watch') id = u.searchParams.get('v');
-      else id = /^\/shorts\/([^/]+)(?:\/|$)/.exec(u.pathname)?.[1] ?? null;
-    }
-    return id && YT_ID.test(id) ? id : null;
-  } catch {
-    return null;
-  }
-}
+export { youtubeVideoIdFromUrl };
 
 export { canYouTubeLogin, formatImportError, isCookieError, type ImportTools };
 
@@ -419,24 +405,41 @@ function enqueueProgress(payload: ImportProgressPayload): void {
   if (payload.stage !== 'done') applyChain = run;
 }
 
+// Reuse an in-flight or failed YouTube import for the same video id so retries from
+// either window, re-clicking the pill or a playlist's 「导入」 never create a duplicate card.
+// One start per video at a time: the pill and a playlist's 「导入」 clicked together must not both
+// read "no card yet" and each make one.
+const ytStarting = new Map<string, Promise<boolean>>();
+function startOrReuseYouTube(ytId: string, url: string, lang: string): Promise<boolean> {
+  const inflight = ytStarting.get(ytId);
+  if (inflight) return inflight;
+  const run = startOrReuseYouTubeNow(ytId, url, lang).finally(() => ytStarting.delete(ytId));
+  ytStarting.set(ytId, run);
+  return run;
+}
+async function startOrReuseYouTubeNow(ytId: string, url: string, lang: string): Promise<boolean> {
+  const records = await VideoStorage.getAllVideoRecords();
+  const matching = records
+    .filter(r => r.importJob && youtubeVideoIdFromUrl(r.importJob.source) === ytId)
+    .sort((a, b) => b.dateAdded - a.dateAdded);
+  const active = matching.find(r => r.importJob && r.importJob.error === undefined);
+  if (active) return true;
+  const failed = matching.find(r => r.importJob && r.importJob.error !== undefined);
+  if (failed) return retryImport(failed.id);
+  return startUrlImport(url, lang, getYouTubeQuality());
+}
+
+// A playlist's 「导入」 (docs/youtube.md「播放清单」): same road as the pill's 「练这个视频」.
+export function startYouTubeVideo(ytId: string, lang: string): Promise<boolean> {
+  if (!YT_ID.test(ytId)) return Promise.resolve(false);
+  return startOrReuseYouTube(ytId, `https://www.youtube.com/watch?v=${ytId}`, lang);
+}
+
 // Also takes the YouTube window's picks: only this (main) window writes records.
 export async function startImportListener(): Promise<() => void> {
   const offProgress = await onImportProgress<ImportProgressPayload>(payload => {
     enqueueProgress(payload);
   });
-  // Reuse an in-flight or failed YouTube import for the same video id so retries from
-  // either window (or re-clicking the pill) never create a duplicate card.
-  const startOrReuseYouTube = async (ytId: string, url: string, lang: string): Promise<boolean> => {
-    const records = await VideoStorage.getAllVideoRecords();
-    const matching = records
-      .filter(r => r.importJob && youtubeVideoIdFromUrl(r.importJob.source) === ytId)
-      .sort((a, b) => b.dateAdded - a.dateAdded);
-    const active = matching.find(r => r.importJob && r.importJob.error === undefined);
-    if (active) return true;
-    const failed = matching.find(r => r.importJob && r.importJob.error !== undefined);
-    if (failed) return retryImport(failed.id);
-    return startUrlImport(url, lang, getYouTubeQuality());
-  };
   const offPick = await onYouTubePick(({ id, url, lang }) => {
     const done = (ok: boolean) => youtubePickDone(id, ok).catch(err => console.error(err));
     if (!isYouTubeUrl(url)) { done(false); return; }

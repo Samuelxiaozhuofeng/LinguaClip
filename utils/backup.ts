@@ -52,6 +52,7 @@ export const DEVICE_ONLY = [
   'linguaclip_youtube_entry',
   'linguaclip_youtube_quality',
   'linguaclip_library_filter',
+  'linguaclip_yt_playlists', // remembered YouTube playlists (utils/ytPlaylist.ts): desktop only, an Android backup must not wipe them
   'linguaclip_speak_pick_tab',
   'linguaclip_picture_ai',
   'linguaclip_picture_upload_prefs', // desktop picture paste/upload last lang & level

@@ -115,3 +115,17 @@ fn video_ids_are_checked() {
   assert!(!valid_id("dQw4w9WgXc&"));
   assert!(!valid_id("dQw4w9WgXcQQ"));
 }
+
+#[test]
+fn preview_page_is_built_from_checked_ids_only() {
+  use super::first_page;
+  assert_eq!(first_page(None, None).unwrap().as_str(), "https://www.youtube.com/");
+  assert_eq!(
+    first_page(Some("ybfyLfI5Ml0"), Some("PLQGxDRfENoxJ_cdraefXK67ozp8LxI_Ar")).unwrap().as_str(),
+    "https://www.youtube.com/watch?v=ybfyLfI5Ml0&list=PLQGxDRfENoxJ_cdraefXK67ozp8LxI_Ar"
+  );
+  // A list id that is not one is dropped; a bad video id is refused outright.
+  assert_eq!(first_page(Some("ybfyLfI5Ml0"), Some("x&v=evil")).unwrap().as_str(), "https://www.youtube.com/watch?v=ybfyLfI5Ml0");
+  assert!(first_page(Some("../../etc"), None).is_err());
+  assert!(first_page(Some("http://localhost/"), None).is_err());
+}

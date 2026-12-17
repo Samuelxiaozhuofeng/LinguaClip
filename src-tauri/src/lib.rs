@@ -92,6 +92,7 @@ pub fn run() {
       import::start_import,
       import::cancel_import,
       import::open_youtube_login,
+      import::youtube_playlist,
       import::probe_import_sizes,
       ai_stream::ai_chat_stream,
       ai_stream::ai_chat_abort,

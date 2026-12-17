@@ -57,7 +57,7 @@ export async function downloadYouTubeTool(): Promise<void> {
   }
 }
 
-export function openYouTube(): Promise<void> {
+export function openYouTube(video?: { id: string; list?: string }): Promise<void> {
   return openYouTubeWindow(
     loadImportLang(),
     IMPORT_LANGS.map(l => ({ code: l.value, label: t(l.key) })),
@@ -87,5 +87,6 @@ export function openYouTube(): Promise<void> {
       retrying: t('youtube.retrying'),
       dismiss: t('youtube.dismiss'),
     },
+    video,
   );
 }

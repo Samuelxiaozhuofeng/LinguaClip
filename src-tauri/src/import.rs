@@ -3,6 +3,7 @@
 mod audio_len;
 mod download;
 mod pipeline;
+mod playlist;
 mod probe;
 mod process;
 mod whisper;
@@ -12,6 +13,7 @@ use std::path::Path;
 use std::thread;
 use tauri::AppHandle;
 
+pub use playlist::PlaylistInfo;
 pub use probe::QualitySizes;
 pub(crate) use pipeline::{Engine, Subs};
 #[allow(unused_imports)]
@@ -48,6 +50,10 @@ pub fn start_import(
   // The id names work files on disk, so it must not carry a path.
   if id.len() > 80 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
     return Err("bad id".into());
+  }
+  // A list / channel URL would download every video in it (docs/youtube.md「播放清单」).
+  if name.is_none() && playlist::is_youtube_non_video(&source) {
+    return Err("download:not a video".into());
   }
   crate::gpus::set_choice(gpu_name);
   let lang = lang.trim().to_string();
@@ -144,4 +150,12 @@ pub async fn probe_import_sizes(url: String) -> Result<QualitySizes, String> {
   tauri::async_runtime::spawn_blocking(move || probe::probe_sizes_blocking(url))
     .await
     .map_err(|e| format!("probe:{e}"))?
+}
+
+// The videos of one YouTube playlist (docs/youtube.md「播放清单」). A few seconds, off the main thread.
+#[tauri::command]
+pub async fn youtube_playlist(url: String) -> Result<PlaylistInfo, String> {
+  tauri::async_runtime::spawn_blocking(move || playlist::read_playlist_blocking(url))
+    .await
+    .map_err(|e| format!("playlist:{e}"))?
 }

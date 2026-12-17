@@ -149,6 +149,15 @@ export async function handleSystem(cmd: string, args: Args): Promise<unknown> {
     case 'open_youtube_window':
       mock.youtubeWindow = args;
       return null;
+    // A playlist's videos (docs/youtube.md「播放清单」): the parts must be "downloaded"; `playlistFail`
+    // makes every read fail with that text; the videos come from a real list, renamed to the asked id.
+    case 'youtube_playlist': {
+      if (!mock.youtubeTool) throw 'missing:yt-dlp';
+      if (mock.playlistFail) throw mock.playlistFail;
+      const list = new URL(String(args.url)).searchParams.get('list') ?? '';
+      const info = await (await fetch('/dev/fixtures/youtube-playlist.json')).json();
+      return { ...info, id: list, title: list === info.id ? info.title : `${info.title} (${list})` };
+    }
     case 'youtube_pick_done':
       mock.youtubePicksDone.push(args);
       return null;

@@ -15,12 +15,13 @@ interface HomeEmptyProps {
   onAddPodcast?: () => void;
   onAddPicture?: () => void;
   podcastPicker?: React.ReactNode;
+  onOpenPlaylists?: () => void; // the Learn page's 「YouTube 清单」 (docs/youtube.md「播放清单」)
   onOpenStarter: (r: VideoRecord) => void;
 }
 
 // The Learn page's empty states: whole library empty, filtered to videos / articles with none yet,
 // or filtered to podcasts with none yet (shows PodcastPicker inline; the filtered ones appear inside 「全部素材」).
-const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, onAddEpub, onAddPodcast, onAddPicture, podcastPicker, onOpenStarter }) => {
+const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, onAddEpub, onAddPodcast, onAddPicture, podcastPicker, onOpenPlaylists, onOpenStarter }) => {
   const t = useT();
   const ytOn = useYouTubeEntry();
   const openYt = () => {
@@ -29,6 +30,12 @@ const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, o
       dialog.alert(t('youtube.openFailTitle'), String(err));
     });
   };
+
+  const playlistLink = ytOn && onOpenPlaylists && (
+    <button type="button" onClick={onOpenPlaylists} className="mt-4 text-[13px] text-mute hover:text-ink transition-colors underline-offset-4 hover:underline">
+      {t('playlist.orPick')}
+    </button>
+  );
 
   if (kind === 'podcast') {
     return <>{podcastPicker}</>;
@@ -72,6 +79,7 @@ const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, o
           <Btn tone="accent" onClick={onAddLocal}><Plus size={16} /> {t('home.addVideo')}</Btn>
           {ytOn && <Btn onClick={openYt}><Youtube size={16} className="text-accent" /> {t('youtube.entry')}</Btn>}
         </div>
+        {playlistLink}
       </div>
     );
   }
@@ -87,6 +95,7 @@ const HomeEmpty: React.FC<HomeEmptyProps> = ({ kind, onAddLocal, onAddArticle, o
         {onAddEpub && <Btn size="lg" onClick={onAddEpub}><BookMarked size={18} /> {t('home.addEpubBtn')}</Btn>}
         {ytOn && <Btn size="lg" onClick={openYt}><Youtube size={18} className="text-accent" /> {t('youtube.entry')}</Btn>}
       </div>
+      {playlistLink}
       {HomeStarter && <div className="mt-10 w-full max-w-2xl text-left"><HomeStarter onOpen={onOpenStarter} /></div>}
       {onAddPodcast && (
         <button

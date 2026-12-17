@@ -116,8 +116,12 @@ export type YouTubePillText = {
   needLoginTitle: string; needLoginBody: string; loginBtn: string; loginOpenedBody: string; noChromeBody: string;
   winLoginTitle: string; winLoginBody: string; downloadFailedTitle: string; retrying: string; dismiss: string;
 };
-export const openYouTubeWindow = (lang: string, langs: { code: string; label: string }[], text: YouTubePillText) =>
-  invoke<void>('open_youtube_window', { lang, langs, text });
+// `video` (+ its playlist): open on that video instead of YouTube's home (a playlist's 「预览」).
+export const openYouTubeWindow = (lang: string, langs: { code: string; label: string }[], text: YouTubePillText, video?: { id: string; list?: string }) =>
+  invoke<void>('open_youtube_window', { lang, langs, text, video: video?.id ?? null, list: video?.list ?? null });
+export type YouTubePlaylistVideo = { id: string; title: string; duration: number | null; channel: string | null };
+export type YouTubePlaylist = { id: string; title: string; channel: string | null; count: number; mix: boolean; truncated: boolean; videos: YouTubePlaylistVideo[] };
+export const readYouTubePlaylist = (url: string) => invoke<YouTubePlaylist>('youtube_playlist', { url });
 export const youtubeToolStatus = () => invoke<YouTubeToolStatus>('youtube_tool_status');
 export const installYouTubeTool = () => invoke<void>('install_youtube_tool');
 export const onYouTubeToolProgress = (fn: (pct: number) => void) => listen<number>('youtube-tool-progress', e => fn(e.payload));

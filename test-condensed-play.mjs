@@ -316,6 +316,11 @@ const M = await import(out);
     'https://embed.ted.com/talks/sir_ken_robinson',
     'https://vimeo.com/123456789',
     'https://player.vimeo.com/video/123456789',
+    'https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PLQGxDRfENoxJ_cdraefXK67ozp8LxI_Ar',
+    'https://www.youtube.com/live/jNQXAC9IVRw',
+    'https://www.youtube.com/v/jNQXAC9IVRw',
+    'https://www.youtube.com/watch/?v=jNQXAC9IVRw',
+    'https://www.youtube.com/embed/jNQXAC9IVRw',
   ];
   for (const u of allowed) {
     assert.equal(M.isSupportedVideoUrl(u), true, `should allow ${u}`);
@@ -332,6 +337,10 @@ const M = await import(out);
     'javascript:alert(1)',
     'ftp://vimeo.com/123456',
     '',
+    // A YouTube URL with no video would download a whole list / channel (docs/youtube.md「播放清单」).
+    'https://www.youtube.com/playlist?list=PLQGxDRfENoxJ_cdraefXK67ozp8LxI_Ar',
+    'https://www.youtube.com/@EasySpanish/videos',
+    'https://www.youtube.com/',
   ];
   for (const u of rejected) {
     assert.equal(M.isSupportedVideoUrl(u), false, `should reject ${u}`);

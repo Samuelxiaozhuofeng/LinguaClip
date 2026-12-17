@@ -19,6 +19,7 @@ import { CLOUD, cloudKeyMissing, getTranscribeConfig } from '../utils/transcribe
 import * as VideoStorage from '../utils/videoStorage';
 import { maybeQueueAutoAudioSync } from '../utils/syncAudio';
 import { getLang, useT } from '../utils/i18n';
+import { isBarePlaylistUrl } from '../utils/ytPlaylist';
 import { dialog } from './Dialog';
 import { Btn, Card, inputCls } from './ui';
 import { IMPORT_LANGS, loadImportLang, saveImportLang } from '../utils/importLangs';
@@ -58,9 +59,10 @@ type Props = {
   initialSrt: string | null;
   onClose: () => void;
   onPractice: (record: VideoRecord) => void | Promise<void>;
+  onOpenPlaylist?: (url: string) => void; // a bare playlist link goes to the Learn page's 「清单」 (docs/youtube.md)
 };
 
-const AddVideo: React.FC<Props> = ({ initialPath, initialSrt, onClose, onPractice }) => {
+const AddVideo: React.FC<Props> = ({ initialPath, initialSrt, onClose, onPractice, onOpenPlaylist }) => {
   const t = useT();
   const [path, setPath] = useState<string | null>(initialPath);
   const [srt, setSrt] = useState<string | null>(initialSrt);
@@ -81,6 +83,7 @@ const AddVideo: React.FC<Props> = ({ initialPath, initialSrt, onClose, onPractic
   const [trash, setTrashState] = useState(loadTrash);
   const trimmed = url.trim();
   const valid = isSupportedVideoUrl(trimmed);
+  const isList = !valid && !!onOpenPlaylist && isBarePlaylistUrl(trimmed); // only while the YouTube entry is on
   const trackList = convert && tracks.path === path ? tracks.list : null;
   const track = srt || !trackList ? null
     : pickedTrack !== undefined ? pickedTrack
@@ -254,7 +257,11 @@ const AddVideo: React.FC<Props> = ({ initialPath, initialSrt, onClose, onPractic
               placeholder={t('import.placeholder')}
               className={inputCls}
             />
-            {trimmed && !valid && <p className="text-xs text-mute">{t('import.invalidUrl')}</p>}
+            {isList ? (
+              <p className="text-xs text-ink flex flex-wrap items-center gap-x-3 gap-y-1">{t('playlist.isPlaylist')}
+                {onOpenPlaylist && <button type="button" onClick={() => onOpenPlaylist(trimmed)} className="text-accent font-medium hover:underline underline-offset-4">{t('playlist.openInPlaylists')}</button>}
+              </p>
+            ) : trimmed && !valid && <p className="text-xs text-mute">{t('import.invalidUrl')}</p>}
             {valid && (
               <select value={quality} onChange={e => setQuality(Number(e.target.value) as ImportQuality)} className={inputCls} aria-label={t('add.quality')}>
                 {IMPORT_QUALITIES.map(q => <option key={q} value={q}>{qualityLabel(q)}</option>)}

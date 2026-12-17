@@ -21,16 +21,42 @@ use pill::{is_google, is_local, valid_error_kind, valid_id, CMD_HOST, HOME, LABE
 
 // Async: creating a window from a synchronous command deadlocks on Windows.
 #[tauri::command]
-pub async fn open_youtube_window(app: AppHandle, lang: String, langs: Vec<LangOption>, text: PillText) -> Result<(), String> {
+pub async fn open_youtube_window(
+  app: AppHandle,
+  lang: String,
+  langs: Vec<LangOption>,
+  text: PillText,
+  video: Option<String>,
+  list: Option<String>,
+) -> Result<(), String> {
   #[cfg(mobile)]
   return Err("unsupported".into());
   #[cfg(desktop)]
-  open_desktop(app, lang, langs, text)
+  open_desktop(app, lang, langs, text, first_page(video.as_deref(), list.as_deref())?)
+}
+
+// Where the window goes: YouTube's home, or one video (a playlist's 「预览」), built from
+// checked ids only so the main window can never steer it anywhere else.
+fn first_page(video: Option<&str>, list: Option<&str>) -> Result<Url, String> {
+  let Some(v) = video else { return Url::parse(HOME).map_err(|e| e.to_string()) };
+  if !valid_id(v) {
+    return Err("bad video id".into());
+  }
+  let list = list.filter(|l| (2..=64).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+  let url = match list {
+    Some(l) => format!("https://www.youtube.com/watch?v={v}&list={l}"),
+    None => format!("https://www.youtube.com/watch?v={v}"),
+  };
+  Url::parse(&url).map_err(|e| e.to_string())
 }
 
 #[cfg(desktop)]
-fn open_desktop(app: AppHandle, lang: String, langs: Vec<LangOption>, text: PillText) -> Result<(), String> {
+fn open_desktop(app: AppHandle, lang: String, langs: Vec<LangOption>, text: PillText, page: Url) -> Result<(), String> {
   if let Some(w) = app.get_webview_window(LABEL) {
+    // Already open: a preview goes to its video; the plain entry leaves the page as it is.
+    if page.as_str() != HOME {
+      w.navigate(page).map_err(|e| e.to_string())?;
+    }
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
@@ -45,7 +71,6 @@ fn open_desktop(app: AppHandle, lang: String, langs: Vec<LangOption>, text: Pill
 
   let nav_app = app.clone();
   let win_app = app.clone();
-  let home = Url::parse(HOME).map_err(|e| e.to_string())?;
   // Tauri lets the window's first origin read the asset protocol (every file the app may
   // play). Start on an address no page can ever have: not youtube.com, and not about:blank
   // either (on a Mac its origin is "null", which any sandboxed iframe also has).
@@ -90,7 +115,7 @@ fn open_desktop(app: AppHandle, lang: String, langs: Vec<LangOption>, text: Pill
     builder = builder.data_directory(crate::whisper_setup::parts_dir().with_file_name("youtube-web"));
   }
   let window = builder.build().map_err(|e| e.to_string())?;
-  window.navigate(home).map_err(|e| e.to_string())?;
+  window.navigate(page).map_err(|e| e.to_string())?;
   crate::yt_update::maybe_update();
   Ok(())
 }

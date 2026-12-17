@@ -16,6 +16,8 @@ export const mock = {
   youtubeTool: false,
   // open_youtube_window: what the main window handed over (the window itself only exists in the app)
   youtubeWindow: null as Args | null,
+  // youtube_playlist: set to make every playlist read fail with this text (e.g. 'playlist:ERROR: …')
+  playlistFail: null as string | null,
   // youtube_pick_done: the main window's answers to "youtube-pick" ({ id, ok })
   youtubePicksDone: [] as Args[],
   // list_gpus: the cards a Windows PC would report

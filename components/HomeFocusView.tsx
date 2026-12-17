@@ -15,7 +15,8 @@ const HomeFocusView: React.FC<{
   total: number;
   props: HomeLayoutProps;
   onOpenLibrary: () => void;
-}> = ({ lead, pending, thumbs, total, props, onOpenLibrary }) => {
+  extraLink?: React.ReactNode; // beside 「全部素材」: the YouTube playlists entry (docs/youtube.md「播放清单」)
+}> = ({ lead, pending, thumbs, total, props, onOpenLibrary, extraLink }) => {
   const t = useT();
   const heading = !lead ? 'home.focusPreparing'
     : lead.kind === 'single' && props.finished(entryRecord(lead)) ? 'home.focusAgain' : 'home.focusLast';
@@ -69,7 +70,7 @@ const HomeFocusView: React.FC<{
           <ShelfList entries={pending} props={props} label={t('home.focusPreparing')} />
         </div>
       )}
-      <div className="mt-8 flex justify-center">
+      <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
           onClick={onOpenLibrary}
@@ -88,6 +89,7 @@ const HomeFocusView: React.FC<{
           <span className="text-mute tabular-nums">{total}</span>
           <ChevronRight size={15} className="text-mute" />
         </button>
+        {extraLink}
       </div>
     </div>
   );

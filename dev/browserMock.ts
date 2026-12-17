@@ -23,6 +23,8 @@
  *   the open dialog for a zip returns `pick` or the last one saved. `__MOCK__.putBackup(path,
  *   { manifest, data })` plants one (a bad backup); `__MOCK__.failUnpack('msg')` makes every
  *   backup_unpack fail (survives reloads; `failUnpack(null)` stops it).
+ * - YouTube playlists: `youtube_playlist` answers from dev/fixtures/youtube-playlist.json once
+ *   `youtubeTool` is true; `playlistFail = 'playlist:…'` makes reads fail.
  * - Rust commands are logged to `window.__MOCK__.calls`; fake import progress
  *   with `window.__MOCK__.emit('import-progress', {...})`.
  * - vite aliases @tauri-apps/plugin-http to this file, hence the `fetch` export;

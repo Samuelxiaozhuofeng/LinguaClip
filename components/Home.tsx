@@ -36,6 +36,9 @@ import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
 import HomeFocusView from './HomeFocusView';
 import HomeLibraryView from './HomeLibraryView';
+import HomePlaylistLink from './HomePlaylistLink';
+import PlaylistHub from './PlaylistHub';
+import { useYouTubeEntry } from '../utils/youtube';
 import HomeMarkBanner, { type WatchExitHint } from './HomeMarkBanner';
 import type { HomeLayoutProps } from './HomeLayoutParts';
 import type { WatchInitialReplay } from '../utils/markReplayPure';
@@ -76,6 +79,11 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
   const [pickingPodcast, setPickingPodcast] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false); // 「一键续学」→ 全部素材; resets whenever Home remounts
+  // 「YouTube 清单」 (docs/youtube.md「播放清单」): null = closed; url = a list to open straight away.
+  const [playlist, setPlaylist] = useState<{ url?: string } | null>(null);
+  const ytOn = useYouTubeEntry();
+  const playlistOn = ytOn && playlist !== null;
+  const openPlaylists = useCallback((url?: string) => setPlaylist({ url }), []);
   const [dragOver, setDragOver] = useState(false);
   const [prep, setPrep] = useState<Map<string, PrepInfo>>(new Map());
   const [cloze, setCloze] = useState<Map<string, PrepInfo>>(new Map());
@@ -355,10 +363,17 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
     ['article', 'home.filterArticle', counts.article],
     ...(pictureWordsOn ? [['image', 'picture.filterLabel', counts.image] as [LibraryFilter, DictKey, number]] : []),
   ];
+  const pickSeg = (v: LibraryFilter | 'playlist') => {
+    if (v === 'playlist') { openPlaylists(); return; }
+    setPlaylist(null); setLibraryOpen(true); setFilter(v);
+  };
   const filterSeg = showFilter ? (
-    <Seg<LibraryFilter> size="sm" value={activeFilter} onChange={setFilter} options={filterTabs.map(([value, key, n]) => ({
-      value, label: <span className="inline-flex items-center gap-1.5">{t(key)}<span className="text-mute tabular-nums">{n}</span></span>,
-    }))} />
+    <Seg<LibraryFilter | 'playlist'> size="sm" value={playlistOn ? 'playlist' : activeFilter} onChange={pickSeg} options={[
+      ...filterTabs.map(([value, key, n]) => ({
+        value, label: <span className="inline-flex items-center gap-1.5">{t(key)}<span className="text-mute tabular-nums">{n}</span></span>,
+      })),
+      ...(ytOn ? [{ value: 'playlist' as const, label: t('playlist.filter') }] : []),
+    ]} />
   ) : null;
 
   // The one lead (「上次学习」): never depends on the filter.
@@ -390,7 +405,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
           <p className="text-3xl font-semibold text-ink">{t('home.dropRelease')}</p>
         </div>
       )}
-      {adding && <AddVideo initialPath={adding.path} initialSrt={adding.srt ?? null} onClose={closeAdd} onPractice={rec => { if (filter === 'podcast' || filter === 'article') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
+      {adding && <AddVideo initialPath={adding.path} initialSrt={adding.srt ?? null} onClose={closeAdd} onOpenPlaylist={ytOn ? url => { closeAdd(); openPlaylists(url); } : undefined} onPractice={rec => { if (filter === 'podcast' || filter === 'article') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
       {addingArticle && <AddArticle onClose={closeArticle} onCreated={rec => { setAddingArticle(false); loadVideos(); if (filter !== 'all' && filter !== 'article') setFilter('all'); onResume(rec, LearningMode.DICTATION); }} />}
       {homePic.modals(t)}
       {pickingPodcast && PodcastPicker && <PodcastPicker onClose={closePodcast} onOpen={r => { setPickingPodcast(false); if (filter === 'video' || filter === 'article') setFilter('all'); onResume(r, lastMode(r)); }} />}
@@ -403,16 +418,18 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
         </div>
       ) : videos === null ? (
         <div className="pt-24 flex justify-center text-mute"><Loader2 className="animate-spin" size={20} /></div>
+      ) : playlistOn ? (
+        <PlaylistHub initialUrl={playlist.url} filterSeg={filterSeg} records={allRecords} jobLabel={jobLabel} onOpenRecord={v => onResume(v, lastMode(v))} onBack={() => setPlaylist(null)} />
       ) : allEmpty ? (
-        <HomeEmpty kind="all" onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
+        <HomeEmpty kind="all" onOpenPlaylists={() => openPlaylists()} onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
       ) : libraryOpen ? (
         <HomeLibraryView entries={entries} allEntries={allEntries} records={allRecords} filterSeg={filterSeg} props={layoutProps}
           onBack={() => setLibraryOpen(false)} onShowAll={() => setFilter('all')}
           typeEmpty={<HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : activeFilter === 'image' ? 'picture' : 'video'}
-            onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
+            onOpenPlaylists={() => openPlaylists()} onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
             podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />} />
       ) : (
-        <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)}
+        <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)} extraLink={<HomePlaylistLink onOpen={() => openPlaylists()} />}
           pending={allEntries.filter(e => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)))}
           thumbs={allEntries.filter(e => entryRecord(e).id !== homeLeadRecord?.id && !(e.kind === 'single' && (e.record.importJob || isPictureGenPending(e.record)))).slice(0, 3)} />
       )}
