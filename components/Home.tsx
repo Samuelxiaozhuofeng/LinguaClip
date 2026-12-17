@@ -3,7 +3,7 @@ import { MoreHorizontal, Loader2 } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
 import { getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, type LibraryFilter } from '../utils/storage';
-import { cardFinished, cardModeKey, cardWhere } from '../utils/lastWayCard';
+import { cardFinished, cardModeKey, cardWhere, continueModeLabel } from '../utils/lastWayCard';
 import { isImage, isTextOnly } from '../utils/mediaKind';
 import { epubSupported, fileNameFromPath, isPictureFile, isVideoFile, listenDragDrop } from '../utils/desktop';
 import { groupBookshelf } from '../utils/bookChapters';
@@ -20,7 +20,7 @@ import { calcPictureProgress } from '../utils/picture/progress';
 import { usePicturePaste } from '../hooks/usePicturePaste';
 import { canCloze } from '../utils/aiDrills';
 import { getPrepJob, prepStatus, prepareBreakdowns, subscribePrep } from '../utils/breakdownPrep';
-import { Listen, PodcastPicker } from '@pro';
+import { Listen, PodcastPicker, Reader } from '@pro';
 import { clozeStatus, getClozeJob, linesOf, prepareCloze, subscribeCloze } from '../utils/clozePrep';
 import { getSegJob, subscribeSeg } from '../utils/jaSegments';
 import { deckCounts, getAllCards, subscribeCards } from '../utils/review';
@@ -28,27 +28,28 @@ import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getSyncAudioSnapshot, subscribeSyncAudio } from '../utils/syncAudio';
 import { audioSyncBadgeText, audioSyncMenuItem } from './SyncAudioMenu';
 import { KeepOldSubtitles, retranscribeMenuItem } from './RetranscribeMenu';
-import { STAGE_KEYS, buildShelfPositions, composeShelf, entryRecord, filterCounts, matchesLibraryFilter, pickHomeLead } from './HomeShelfHelpers';
+import { STAGE_KEYS, buildShelfPositions, composeShelf, filterCounts, matchesLibraryFilter, type UnifiedShelfEntry } from './HomeShelfHelpers';
 import { deleteRecordFlow } from './homeDelete';
 import GrowthArchiveModal from './GrowthArchiveModal';
 import HomeEmpty from './HomeEmpty';
 import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
-import HomeFocusView from './HomeFocusView';
-import HomeLibraryView from './HomeLibraryView';
+import HomeMain from './HomeMain';
+import { useHomeShelf } from './useHomeShelf';
+import { getHomeNav, setHomeNav, type HomeNav } from './homeNav';
 import HomePlaylistLink from './HomePlaylistLink';
 import PlaylistHub from './PlaylistHub';
 import { useYouTubeEntry } from '../utils/youtube';
 import HomeMarkBanner, { type WatchExitHint } from './HomeMarkBanner';
 import type { HomeLayoutProps } from './HomeLayoutParts';
 import type { WatchInitialReplay } from '../utils/markReplayPure';
-import { readAllUnvisitedMarkCounts, subscribeWatchMarks } from '../utils/watchMarks';
 import { useRecordsVocabPct } from '../utils/vocabBrain';
 
 // Unified Learn shelf: videos, audio files, podcast episodes, articles, and collapsed EPUB books.
 interface HomeProps {
   onResume: (record: VideoRecord, mode: LearningMode, practiceOnly?: boolean) => void | Promise<void>;
   onReplayMarks?: (record: VideoRecord, initial: WatchInitialReplay) => void;
+  onOpenWay?: (record: VideoRecord, way: 'watch' | 'read', startSec?: number) => void; // Learn's direct watch / read-subtitles buttons
   onOtherWay: (record: VideoRecord) => void; // "…" → another way: the start panel
   onEmptyChange?: (empty: boolean) => void;
   exitHint?: WatchExitHint | null;
@@ -64,7 +65,7 @@ interface HomeProps {
 type PrepInfo = { eligible: number; missing: number };
 const SRT_EXT = /\.srt$/i;
 
-const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmptyChange, exitHint, onDismissExitHint, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled, pictureAsked, onPictureHandled, onOpenPictureSettings }) => {
+const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOpenWay, onOtherWay, onEmptyChange, exitHint, onDismissExitHint, addAsked, onAddHandled, podcastAsked, onPodcastHandled, articleAsked, onArticleHandled, epubAsked, onEpubHandled, pictureAsked, onPictureHandled, onOpenPictureSettings }) => {
   const t = useT();
   const lang = useLang();
   const audioSnap = useSyncExternalStore(subscribeSyncAudio, getSyncAudioSnapshot);
@@ -78,7 +79,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
   const [addingArticle, setAddingArticle] = useState(false);
   const [pickingPodcast, setPickingPodcast] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [libraryOpen, setLibraryOpen] = useState(false); // 「一键续学」→ 全部素材; resets whenever Home remounts
+  const [nav, setNav] = useState<HomeNav>(getHomeNav); // cover or library, its filters: kept while practising (components/homeNav.ts)
+  const patchNav = useCallback((p: Partial<HomeNav>) => { setHomeNav(p); setNav(getHomeNav()); }, []);
   // 「YouTube 清单」 (docs/youtube.md「播放清单」): null = closed; url = a list to open straight away.
   const [playlist, setPlaylist] = useState<{ url?: string } | null>(null);
   const ytOn = useYouTubeEntry();
@@ -189,18 +191,6 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
     return subscribeCards(load);
   }, []);
 
-  const [unvisitedMarks, setUnvisitedMarks] = useState<Record<string, number>>({});
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      readAllUnvisitedMarkCounts().then(m => { if (active) setUnvisitedMarks(m); }).catch(() => {});
-    };
-    load();
-    const offMarks = subscribeWatchMarks(load);
-    const offSync = subscribeSyncApplied(load);
-    return () => { active = false; offMarks(); offSync(); };
-  }, []);
-
   useEffect(() => {
     const bump = () => setPrepTick(n => n + 1);
     const offs = [subscribePrep(bump), subscribeCloze(bump), subscribeSeg(bump)];
@@ -288,16 +278,18 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
   };
 
   const menuFor = (v: VideoRecord): MenuItem[] => {
+    const own = shelf.menuItems(v);
+    const mine = own.length ? [...own, 'divider' as const] : [];
     if (isImage(v)) {
-      return pictureMenuItems(v, {
+      return [...mine, ...pictureMenuItems(v, {
         deleting: deletingId === v.id,
         onRedetect: () => homePic.redetectPicture(v),
         onRename: () => homePic.setRenamingPic(v),
         onDelete: () => handleDelete(v),
         t,
-      });
+      })];
     }
-    const items: MenuItem[] = [];
+    const items: MenuItem[] = [...mine];
     if (!v.importJob) {
       if (!isTextOnly(v)) {
         items.push({ label: t('home.otherWay'), onClick: () => onOtherWay(v) });
@@ -365,7 +357,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
   ];
   const pickSeg = (v: LibraryFilter | 'playlist') => {
     if (v === 'playlist') { openPlaylists(); return; }
-    setPlaylist(null); setLibraryOpen(true); setFilter(v);
+    setPlaylist(null); patchNav({ library: true }); setFilter(v);
   };
   const filterSeg = showFilter ? (
     <Seg<LibraryFilter | 'playlist'> size="sm" value={playlistOn ? 'playlist' : activeFilter} onChange={pickSeg} options={[
@@ -376,15 +368,20 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
     ]} />
   ) : null;
 
-  // The one lead (「上次学习」): never depends on the filter.
-  const homeLead = useMemo(() => pickHomeLead(allRecords, finished, vocabPcts), [allRecords, vocabPcts, shelfPosition, homePic.picCardSlots]); // eslint-disable-line react-hooks/exhaustive-deps
-  const homeLeadRecord = homeLead && entryRecord(homeLead);
+  const shelf = useHomeShelf({
+    onPin: () => patchNav({ picked: {} }),
+    hasReader: !!Reader, shelfPosition, back: nav.library ? 'library' : 'home',
+    resumeLabel: v => (finished(v) ? t('home.finished') : continueModeLabel(v, cardMode(v), t)),
+    onResume: v => onResume(v, lastMode(v)), onReplayMarks, onOpenWay,
+  });
+  const isPending = useCallback((e: UnifiedShelfEntry) => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)), []);
   const layoutProps: HomeLayoutProps = {
     remembered,
     onOpenArchive: () => setArchiveOpen(true),
     deletingId,
     where,
     finished,
+    watched: shelf.done,
     cardMode,
     prepLine,
     more,
@@ -392,7 +389,6 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
     jobStatus,
     onResume: v => onResume(v, lastMode(v)),
     onReplayMarks,
-    unvisitedMarks,
     onOpenChapter: openChapter,
     onOpenToc: openToc,
     onDeleteBook: handleDeleteBook,
@@ -422,23 +418,21 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOtherWay, onEmpt
         <PlaylistHub initialUrl={playlist.url} filterSeg={filterSeg} records={allRecords} jobLabel={jobLabel} onOpenRecord={v => onResume(v, lastMode(v))} onBack={() => setPlaylist(null)} />
       ) : allEmpty ? (
         <HomeEmpty kind="all" onOpenPlaylists={() => openPlaylists()} onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined} onAddPodcast={PodcastPicker ? () => setPickingPodcast(true) : undefined} onOpenStarter={r => onResume(r, lastMode(r))} />
-      ) : libraryOpen ? (
-        <HomeLibraryView entries={entries} allEntries={allEntries} records={allRecords} filterSeg={filterSeg} props={layoutProps}
-          onBack={() => setLibraryOpen(false)} onShowAll={() => setFilter('all')}
+      ) : (
+        <HomeMain shelf={shelf} nav={nav} patchNav={patchNav} allEntries={allEntries} entries={entries} records={allRecords}
+          isPending={isPending} finished={finished} props={layoutProps} filterSeg={filterSeg} onResetType={() => setFilter('all')}
+          extraLink={<HomePlaylistLink onOpen={() => openPlaylists()} />}
           typeEmpty={<HomeEmpty kind={activeFilter === 'podcast' ? 'podcast' : activeFilter === 'article' ? 'article' : activeFilter === 'image' ? 'picture' : 'video'}
             onOpenPlaylists={() => openPlaylists()} onAddLocal={() => setAdding({ path: null })} onAddPicture={pictureWordsOn ? () => homePic.openAddPicture(null) : undefined} onAddArticle={() => setAddingArticle(true)} onAddEpub={epubSupported() ? () => { handleImportEpub().catch(console.error); } : undefined}
             podcastPicker={PodcastPicker ? <PodcastPicker onOpen={r => onResume(r, lastMode(r))} /> : null} onOpenStarter={r => onResume(r, lastMode(r))} />} />
-      ) : (
-        <HomeFocusView lead={homeLead} total={counts.all} props={layoutProps} onOpenLibrary={() => setLibraryOpen(true)} extraLink={<HomePlaylistLink onOpen={() => openPlaylists()} />}
-          pending={allEntries.filter(e => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)))}
-          thumbs={allEntries.filter(e => entryRecord(e).id !== homeLeadRecord?.id && !(e.kind === 'single' && (e.record.importJob || isPictureGenPending(e.record)))).slice(0, 3)} />
       )}
       {tocBook && <BookTocModal group={tocBook} vocabPcts={vocabPcts} deleting={deletingId === tocBook.bookId} onSelect={openChapter} onDeleteBook={handleDeleteBook} onClose={closeToc} />}
       {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
+      {shelf.toastView}
       {onReplayMarks && onDismissExitHint && (
         <HomeMarkBanner
           hint={exitHint ?? null}
-          onReplay={h => { onDismissExitHint(); onReplayMarks(h.record, { mode: 'session', session: h.session }); }}
+          onReplay={h => { onDismissExitHint(); onReplayMarks(h.record, { mode: 'session', session: h.session, back: nav.library ? 'library' : 'home' }); }}
           onDismiss={onDismissExitHint}
         />
       )}

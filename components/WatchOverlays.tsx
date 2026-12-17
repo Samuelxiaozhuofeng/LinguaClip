@@ -18,7 +18,7 @@ import { isFullscreen, setFullscreen } from '../utils/desktop';
 import { IS_WINDOWS } from '../utils/platform';
 import WayBar from './WayBar';
 import type { StudyWay } from '../utils/studyWays';
-import { useT } from '../utils/i18n';
+import { useT, type DictKey } from '../utils/i18n';
 import type { LoopTimes } from '../utils/loop';
 import type { DictLang } from '../utils/dictionary';
 import { lineCardsFor, subscribeCards, type ReviewCard } from '../utils/review';
@@ -207,6 +207,7 @@ export const WatchOverlays: React.FC<{
     queue: WatchMark[];
     savedW: number;
     fromSummary: boolean;
+    backKeys?: { bar: DictKey; end: DictKey } | null;
     onClose: () => void;
     onExit: () => void;
     onReplayRest: (rest: WatchMark[]) => void;
@@ -304,6 +305,7 @@ export const WatchOverlays: React.FC<{
           inReviewIds={inReviewIds}
           savedW={markReplayEnd.savedW}
           fromSummary={markReplayEnd.fromSummary}
+          backKeys={markReplayEnd.backKeys}
           onClose={markReplayEnd.onClose}
           onExit={markReplayEnd.onExit}
           onReplayRest={markReplayEnd.onReplayRest}

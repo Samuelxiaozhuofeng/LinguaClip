@@ -19,6 +19,7 @@ import { enMobileStudy } from './i18n/en/mobileStudy';
 import { enMobileSettings } from './i18n/en/mobileSettings';
 import { enListenReview } from './i18n/en/listenReview';
 import { enPlaylist } from './i18n/en/playlist';
+import { enHomeShelf } from './i18n/en/homeShelf';
 
 export const en = {
   ...enCore,
@@ -39,4 +40,5 @@ export const en = {
   ...enMobileSettings,
   ...enListenReview,
   ...enPlaylist,
+  ...enHomeShelf,
 } as const;

@@ -28,6 +28,7 @@ export type WatchMenuProps = {
   maskItems: MenuItem[];
   keyOf: (id: string) => string;
   legend: [string, string][];
+  onFinish?: () => void; // 「看完了」：主动结束这集的续看（docs/stats.md）
 };
 
 function SwitchRow({ label, checked, toggle, shortcut, hint }: {
@@ -47,7 +48,7 @@ function SwitchRow({ label, checked, toggle, shortcut, hint }: {
 
 export function WatchMoreMenu({
   prefs, setPrefs, toggleAutoPause, toggleBilingual, speed, setSpeed, ankiReady, ankiIdle, hasTarget,
-  toAnki, onAskTutor, onSnap, phrases, maskItems, keyOf, legend,
+  toAnki, onAskTutor, onSnap, phrases, maskItems, keyOf, legend, onFinish,
 }: WatchMenuProps) {
   const t = useT();
   const [pane, setPane] = useState<Pane | null>(null);
@@ -98,6 +99,7 @@ export function WatchMoreMenu({
         </div>
         <SwitchRow label={t('watch.autoPause')} checked={prefs.autoPause} toggle={toggleAutoPause} shortcut={keyOf('autoPause')} />
         <div className="my-1 mx-2 border-t border-line" />
+        {onFinish && <button type="button" role="menuitem" data-watch-finish className={row} onClick={onFinish}><span className="flex-1">{t('watch.markDone')}</span></button>}
         {tools.length > 0 && link('tools')}
         {link('display')}
         {link('keys')}

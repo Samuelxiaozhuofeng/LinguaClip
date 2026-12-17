@@ -22,7 +22,7 @@ import { videoSrcFromPath } from '../utils/desktop';
 import { resolveDictLang } from '../utils/resolveDictLang';
 import { settleSplits } from '../utils/jaSegments';
 import { type ReviewCard } from '../utils/review';
-import { formatTimeCode, getCondensedPlay, getWatchPos, getWatchPrefs, saveWatchPrefs, setWatchPos, WatchPrefs, WatchSubs } from '../utils/storage';
+import { formatTimeCode, getCondensedPlay, getWatchPos, getWatchPrefs, saveWatchPrefs, setWatchPos, WatchPrefs } from '../utils/storage';
 import { createCondensedGuard, guardedCondensedSeek, resetCondensedGuard } from '../utils/condensedPlay';
 import { formatCombo, useShortcuts } from '../utils/shortcuts';
 import { useSpeed } from '../utils/speedPref';
@@ -37,12 +37,12 @@ import { WatchShadowOverlay, useWatchShadowing } from './ShadowingBar';
 import { useWatchChrome } from '../hooks/useWatchChrome';
 import { useLightPhrases } from '../pro/useLightPhrases';
 import { useWatchTurn } from '../hooks/useWatchTurn';
+import { useWatchToggles } from '../hooks/useWatchToggles';
+import { replayBackKeys, useWatchDone } from '../hooks/useWatchDone';
 import { markIdOf } from '../utils/watchMarksPure';
 
 // Watch mode: full-window video with overlay subtitles, mark & mark-replay, lookup, Anki,
 // and end-of-episode summary. Its own page: the practice session and its progress are untouched.
-
-const SUBS: WatchSubs[] = ['show', 'blur', 'hide'];
 
 export type WatchExitInfo = { newMarks: number; session: number };
 
@@ -92,6 +92,8 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
     saveWatchPrefs(patch);
   };
   const toast = useToast();
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
   const maskItems = useMaskMenu(record.id, 'watch.peek', true);
   const say = (key: DictKey) => toast.say(t(key));
 
@@ -121,6 +123,9 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
   const markReplayActiveRef = useRef(false);
   const replayRestoreHold = useRef(false); // 退出回听停在 W：这次程序性暂停不算句尾，跟读留白不起倒计时，直到再开播
   const watchPosDirtyRef = useRef(!initialReplay);
+  const watchDone = useWatchDone(record.id, toast.say);
+  const doneRef = useRef(watchDone.mark);
+  doneRef.current = watchDone.mark;
   const [loaded, setLoaded] = useState(false);
   const shadow = useWatchShadowing({ held: () => turnHeld.current || markReplayActiveRef.current,
     videoRef, target, lang: dictLang, playing,
@@ -176,7 +181,9 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
       if (pos > 0 && pos < v.duration - 3) rawSeek(pos);
     }
     v.play().catch(() => {});
+    doneRef.current(false); // 正常开播 = 重看：结束续看的「看完」撤掉
   }, [rawSeek, record.id, startSec]);
+  const leaveFallback = useCallback(() => onExitRef.current(), []);
   const onLoaded = () => {
     const v = videoRef.current;
     if (!v) return;
@@ -217,7 +224,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
       setSummary(false);
       if (prefs.list) setPrefs({ list: false });
     },
-    onRestoreWatch: (w, fromSum) => {
+    onRestoreWatch: (w, fromSum, jumping) => {
       const v = videoRef.current;
       replayRestoreHold.current = true; markReplayActiveRef.current = false; // 同步改镜像，退出后第一次渲染就不挡 M / G
       if (v) settleVideoForWatchRestore(v, speed);
@@ -227,15 +234,18 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
       const at = lineAt(lines, w);
       onCur(at, at >= 0 && w < lines[at].endTime);
       watchPosDirtyRef.current = false;
-      if (fromSum) setSummary(true);
+      if (jumping) watchDone.mark(false);
+      else if (fromSum) setSummary(true);
       else toast.say(t('watch.replayBackToast', { time: formatTimeCode(w), key: key('play') }));
     },
     onToast: msg => toast.say(msg),
+    onStandaloneExit: () => onExit(exitInfo()),
     initialReplay,
     loaded,
-    onInitialFallback: startNormalPlayback,
+    onInitialFallback: initialReplay ? leaveFallback : startNormalPlayback, // 独立回听没有标记可放：回入口，不改开看剧
   });
   markReplayActiveRef.current = markReplay.active;
+  const backKeys = replayBackKeys(markReplay.standalone ? (initialReplay?.back ?? 'home') : undefined);
 
   const onTime = () => {
     if (turnHeld.current) return;
@@ -297,27 +307,14 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
     if (ankiStatus === 'success' || ankiStatus === 'error') toast.say(`Anki · ${t(ankiStatus === 'success' ? 'common.added' : 'common.failed')}`);
   }, [ankiStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const cycleSubs = () => {
-    const subs = SUBS[(SUBS.indexOf(prefs.subs) + 1) % SUBS.length];
-    setPrefs({ subs });
-    say(`watch.subs_${subs}` as DictKey);
-  };
-  const toggleAutoPause = () => {
-    setPrefs({ autoPause: !prefs.autoPause });
-    say(prefs.autoPause ? 'watch.autoPauseOff' : 'watch.autoPauseOn');
-  };
-  const onToggleLoop = () => {
-    const on = loop.toggleLoop();
-    const times = loop.times ? t('transport.loopN', { n: loop.times }) : t('transport.loopForever');
-    toast.say(on ? t('watch.loopOn', { times }) : t('watch.loopOff'));
-  };
+  const { cycleSubs, toggleAutoPause, onToggleLoop } = useWatchToggles({ prefs, setPrefs, loop, say, sayText: toast.say });
 
   // --- Summary & Exit ---
   const exitInfo = (): WatchExitInfo | undefined =>
     watchMarks.sessionMarks.length > 0 ? { newMarks: watchMarks.sessionMarks.length, session: watchMarks.session } : undefined;
   const leave = () => {
     if (busy()) return;
-    if (markReplay.activeRef.current) markReplay.exit();
+    if (markReplay.activeRef.current) { markReplay.exit(); if (markReplay.standalone) return; } // 独立回听的 exit 自己回入口
     onExit(exitInfo());
   };
   const switchWay = (way: StudyWay) => {
@@ -334,6 +331,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
     loop.clearGap();
     loop.resetPlays();
     setWatchPos(record.id, 0);
+    watchDone.mark(true);
     setSummary(true);
     if (!relistenRecorded.current) {
       relistenRecorded.current = true;
@@ -428,7 +426,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
       {markReplay.active && markReplay.currentItem ? (
         <MarkReplayBar
           videoId={record.id} record={liveRecord} helper={markReplay} ja={dictLang === 'ja'} lang={dictLang} queue={markReplay.queue} index={markReplay.index} current={markReplay.currentItem}
-          savedW={markReplay.savedW} fromSummary={markReplay.fromSummary} playing={playing} busy={replayDisabled}
+          savedW={markReplay.savedW} fromSummary={markReplay.fromSummary} backKeys={backKeys} playing={playing} busy={replayDisabled}
           subsPref={prefs.markReplaySubs} showingSubs={markReplay.showingSubs} effectiveRate={markReplay.effectiveRate}
           slowed={markReplay.slowed} loopOn={markReplay.loopOn} canUnaid={markReplay.canUnaid}
           contextLine={markReplay.contextLine} hasPrevNeighbor={markReplay.hasPrevNeighbor} hasNextNeighbor={markReplay.hasNextNeighbor}
@@ -462,6 +460,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
             ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
             onAskTutor={tutorReady ? panels.openWatchTutor : undefined} onSnap={snap.items.length ? snap.run : undefined}
             phrases={light.toggle} maskItems={maskItems} keyOf={key} legend={legend}
+            onFinish={() => { if (busy()) return; holdStill(); videoRef.current?.pause(); watchDone.mark(true); setSummary(true); }}
           />
         </>
       )}
@@ -469,7 +468,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
 
       <WatchOverlays
         record={liveRecord} dictLang={dictLang} lines={lines} curAt={cur.at} prefs={prefs} listPct={listPct}
-        onJump={i => { if (markReplay.activeRef.current) markReplay.exit(); jump(i); }}
+        onJump={i => { if (markReplay.activeRef.current) markReplay.exitToWatch(); jump(i); }}
         onResizeList={(pct, done) => { setListPct(pct); if (done) setPrefs({ listPct: pct }); }}
         onCloseList={() => setPrefs({ list: false })} onEditLine={panels.openEditLine}
         marks={watchMarks.marks} markStatus={watchMarks.status} markSession={watchMarks.session}
@@ -479,17 +478,17 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
         onClearUnderstood={watchMarks.clearUnderstood}
         onReplayMarks={(q, fromId, opts) => markReplay.start(q, fromId, opts)}
         markReplayEnd={markReplay.active && markReplay.ended ? {
-          queue: markReplay.queue, savedW: markReplay.savedW, fromSummary: markReplay.fromSummary,
+          queue: markReplay.queue, savedW: markReplay.savedW, fromSummary: markReplay.fromSummary, backKeys,
           onClose: markReplay.closeEnd, onExit: markReplay.exit, onReplayRest: markReplay.replayRemaining,
         } : null}
         summary={summary} mySaved={mySaved} looked={panels.looked} onExit={leave}
-        onRestart={() => { relistenRecorded.current = false; relistenBase.current = { mine: watchMarks.sessionMarkIds.size, looked: panels.looked.length }; setSummary(false); seek(0, true); }} onCloseSummary={() => setSummary(false)}
+        onRestart={() => { watchDone.mark(false); relistenRecorded.current = false; relistenBase.current = { mine: watchMarks.sessionMarkIds.size, looked: panels.looked.length }; setSummary(false); seek(0, true); }} onCloseSummary={() => setSummary(false)}
         onSummaryJump={line => { setSummary(false); seek(line.startTime, true); }}
         onSummaryWord={w => panels.onWord(w.word, w.line, true)} onStartDrillCards={cards => setDrill(cards)}
         def={def} lookLine={panels.lookLine.current} recording={recording} ankiReady={ankiReady}
         onCloseLookup={panels.closeLookup} onWordToAnki={panels.wordToAnki} onExplain={explain} onKeepWord={panels.keepWord}
         onAskTutorFromDef={tutorReady ? panels.openDefTutor : undefined}
-        drill={drill} onCloseDrill={() => setDrill(null)} summaryTop={turn.summaryTop} defFooter={turn.defFooter(def.word)}
+        drill={drill} onCloseDrill={() => setDrill(null)} summaryTop={<>{watchDone.undoView}{turn.summaryTop}</>} defFooter={turn.defFooter(def.word)}
         tutorTarget={tutorTarget} onCloseTutor={panels.closeTutor}
         editIndex={editIndex} onSavedEdit={panels.onSavedEdit} onCloseEdit={panels.closeEditLine}
       />

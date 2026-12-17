@@ -135,7 +135,7 @@ export const AiAfterImportFold: React.FC<{
           <SettingSwitchRow
             id="s-ai-mark-prep"
             label={t('settingsAI.markPrep')}
-            hint={t('settingsAI.markPrepHint')}
+            hint={<>{t('settingsAI.markPrepHint')}<br />{t('settingsAI.markPrepVoiceHint')}</>}
             checked={config.markPrepBreakdown !== false}
             disabled={!aiReady}
             highlighted={highlightId === 's-ai-mark-prep'}

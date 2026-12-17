@@ -18,6 +18,7 @@ import SpeakDrill from './SpeakDrill';
 import { MicIcon } from './SpeakDrillHome';
 import StoryStudioModal from './StoryStudioModal';
 import { entryRecord, pickHomeLead } from './HomeShelfHelpers';
+import { getHomeShelf, offHome } from '../utils/homeShelfPrefs';
 import { useT, getLang } from '../utils/i18n';
 
 // A library page (sentences, or words): start reviewing what is due, the week ahead, every card below.
@@ -102,8 +103,9 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
         return v.completionRate >= 100;
       }
     };
-    // Same pick as the Learn home's 「上次学习」 card (pickHomeLead); a finished one offers nothing.
-    const e = pickHomeLead(records.filter(r => !!r.subtitleText), isFinished);
+    // Only suggest unfinished material still on Learn. Manual cover changes stay on Learn.
+    const shelf = getHomeShelf();
+    const e = pickHomeLead(records.filter(r => !!r.subtitleText && !offHome(r.id, shelf) && shelf.done[r.id] === undefined), isFinished);
     const v = e && entryRecord(e);
     return v && !isFinished(v) ? v : undefined;
   }, [records, t]);

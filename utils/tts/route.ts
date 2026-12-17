@@ -212,7 +212,7 @@ export function createTtsRouter(deps: TtsRouteDeps = {}) {
         code,
         voice,
         1,
-        false,
+        true, // Edge too: mark prep (utils/markPrepVoice.ts) readies block sounds that must survive a restart / go offline
       );
       return { audio, source: 'edge' };
     } catch (e) {

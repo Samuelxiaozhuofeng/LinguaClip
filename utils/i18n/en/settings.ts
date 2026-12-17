@@ -76,6 +76,7 @@ export const enSettings = {
   'settingsAI.breakdownVoice_original': 'Original audio',
   'settingsAI.markPrep': 'Prepare marked lines in advance',
   'settingsAI.markPrepHint': 'Lines you mark with S / A while watching are broken down in the background about 30 s after you stop marking, so Break it down in replay opens at once.',
+  'settingsAI.markPrepVoiceHint': 'Each block\'s audio is generated ahead too. With a paid voice service this is billed up front per block.',
   'settingsAI.autoCloze': 'Prepare blanks automatically',
   'settingsAI.autoPhrases': "Find this episode's phrases in the reader (phrasal verbs, idioms, collocations)",
   'settingsAI.autoPhrasesHint': 'Extracts phrases the first time you open the reader, then reuses the cache.',

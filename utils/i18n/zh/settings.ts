@@ -78,6 +78,7 @@ export const zhSettings: Record<keyof typeof enSettings, string> = {
   'settingsAI.breakdownVoice_original': '影片原声',
   'settingsAI.markPrep': '标记后预先拆好',
   'settingsAI.markPrepHint': '看剧按 S / A 标记的句子，停手约 30 秒后在后台拆好，回听点「拆开教我」不用等。',
+  'settingsAI.markPrepVoiceHint': '每块的发音也会提前生成好。用付费发音服务时会按块提前计费。',
   'settingsAI.autoCloze': '自动挖空',
   'settingsAI.autoPhrases': '先读字幕时找本集词组（动词短语、习语搭配）',
   'settingsAI.autoPhrasesHint': '首次打开先读字幕时自动挑出词组，之后直接复用缓存。',

@@ -36,7 +36,8 @@ import { getLoop, pageLoopHeld, setLoopOn, useLoop } from './utils/loop';
 import { countLine } from './utils/today';
 import { deleteCards, keepOrphans, orphanCards } from './utils/review';
 import { startClips } from './utils/clips';
-import { setCustomPos } from './utils/storage';
+import { getWatchPrefs, setCustomPos } from './utils/storage';
+import { resetHomeNav } from './components/homeNav';
 import { initAutoAddDefault } from './utils/autoAddReview';
 import { initMarkReviewDefault } from './utils/markReviewPref';
 import { subscribeAddArticle, subscribeArticleUpdated } from './utils/importArticle';
@@ -306,6 +307,16 @@ export default function App() {
     void openPractice(record, record.learningMode ?? LearningMode.DICTATION, { kind: 'watch', initialReplay }).catch(console.error);
   }, [openPractice]);
 
+  // Learn's direct buttons (docs/stats.md「桌面学习页」): watch / read subtitles without the start panel, and back to Learn after.
+  const handleOpenWay = useCallback((record: VideoRecord, way: 'watch' | 'read', startSec?: number) => {
+    setWatchExitHint(null);
+    const lm = record.learningMode ?? LearningMode.DICTATION;
+    const choice = way === 'watch' ? { kind: 'watch' as const } : { kind: 'read' as const, by: getWatchPrefs().readBy };
+    void openPractice(record, lm, choice, startSec).then(ok => {
+      if (ok && way === 'read') setReading(r => (r && r.record.id === record.id ? { ...r, direct: true } : r));
+    }).catch(console.error);
+  }, [openPractice]);
+
   const handleWatchExit = (info?: WatchExitInfo) => {
     const rec = watching?.record;
     setWatchExitHint(rec && info && info.newMarks > 0 ? { record: rec, count: info.newMarks, session: info.session } : null);
@@ -327,24 +338,24 @@ export default function App() {
       onPractice={() => { setListening(null); goHome(); setPanel({ record: listening.record, lm: listening.lm }); }}
       onOpen={r => { setListening(null); goHome(); handleResume(r); }} />
   ) : appState === AppState.READ && reading && Reader ? (
-    // Done reading: text-only articles return directly to Home; media items return to pick practice.
-    <Reader key={reading.record.id} record={reading.record} by={reading.by} startSec={reading.startSec} hasListen={!!Listen}
+    // Direct reading goes back to its entry. Keep the practice picker for panel launches.
+    <Reader key={reading.record.id} record={reading.record} by={reading.by} direct={reading.direct} startSec={reading.startSec} hasListen={!!Listen}
       onSwitchWay={(w, sec) => switchWay(reading.record, w, sec)}
       onExit={n => {
         const rec = reading.record;
-        const skipPanel = isTextOnly(rec) || !!reading.audioMissing;
+        const skipPanel = isTextOnly(rec) || !!reading.audioMissing || !!reading.direct;
         setReading(null);
         goHome();
         if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });
       }} />
   ) : appState !== AppState.PRACTICE ? (
-    <Shell active={appState} onNav={s => { setWatchExitHint(null); setSettingsPage(undefined); setSettingsFolds(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
+    <Shell active={appState} onNav={s => { setWatchExitHint(null); resetHomeNav(); setSettingsPage(undefined); setSettingsFolds(undefined); setAppState(s); }} hideAdd={isLearn && homeEmpty}
       onAddLocal={() => { setAppState(AppState.UPLOAD); setAddAsked(true); }}
       onAddPicture={() => { setAppState(AppState.UPLOAD); setPictureAsked(true); }}
       onAddPodcast={PodcastPicker ? () => { setAppState(AppState.UPLOAD); setPodcastAsked(true); } : undefined}>
       {appState === AppState.SETTINGS ? <Settings initialPage={settingsPage} initialFolds={settingsFolds} /> :
        appState === AppState.LIBRARY || appState === AppState.CARDS ? <ReviewPage initialDeck={appState === AppState.CARDS ? 'word' : 'line'} onResume={handleResume} onOpenSettings={() => { setSettingsPage('ai'); setSettingsFolds(undefined); setAppState(AppState.SETTINGS); }} /> :
-       <Home onResume={(r, m, p) => { setWatchExitHint(null); return handleResume(r, m, p); }} onReplayMarks={handleReplayMarks} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
+       <Home onResume={(r, m, p) => { setWatchExitHint(null); return handleResume(r, m, p); }} onReplayMarks={handleReplayMarks} onOpenWay={handleOpenWay} onOtherWay={otherWay} onEmptyChange={setHomeEmpty}
          exitHint={watchExitHint} onDismissExitHint={() => setWatchExitHint(null)}
          addAsked={addAsked} onAddHandled={() => setAddAsked(false)}
          podcastAsked={podcastAsked} onPodcastHandled={() => setPodcastAsked(false)}

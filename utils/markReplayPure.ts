@@ -4,7 +4,10 @@ import { lineCardId } from './reviewSchedule';
 import { lineAt } from './srtParser';
 import { groupMarksBySession, isMarkUnvisited, markIdOf, type MarkStatusPatch, type MarkUnderstood, type WatchMark } from './watchMarksPure';
 
-export type WatchInitialReplay = { mode: 'all' } | { mode: 'session'; session: number };
+// 从看剧页以外直接进回听（学习页 / 素材库 / 退出浮条）= 独立回听：结束与退出都直接回到 `back` 那一页，不回观看位置。
+// all = 没回听的（全听过就全部）；every = 全部标记（首页「回听全部 N 句」）；session = 某次看剧标的。
+export type ReplayBack = 'home' | 'library';
+export type WatchInitialReplay = ({ mode: 'all' } | { mode: 'every' } | { mode: 'session'; session: number }) & { back?: ReplayBack };
 
 export const MARK_REPLAY_LEAD_SEC = 0.15;
 export const MARK_REPLAY_RATES = [0.5, 0.75, 1, 1.25] as const;
@@ -16,6 +19,7 @@ export function resolveInitialReplayQueue(
   currentSession: number,
 ): WatchMark[] {
   if (marks.length === 0) return [];
+  if (initial.mode === 'every') return marks.slice();
   if (initial.mode === 'session') {
     const ses = marks.filter(m => m.session === initial.session);
     return ses.length ? ses : marks.slice();
@@ -268,6 +272,7 @@ export interface ReplayUiState {
   index: number;
   savedW: number;
   fromSummary: boolean;
+  standalone: boolean; // 从看剧页以外进来：退出 = 离开看剧页回入口
   ended: boolean;
   showingSubs: boolean;
   rate: number;

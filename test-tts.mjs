@@ -457,6 +457,34 @@ const baseCfg = (over = {}) => ({
 }
 
 // =========================================================================
+// 4b. Edge results also land on disk: a fresh router (App restarted) offline still plays them
+// =========================================================================
+{
+  const disk = new Map();
+  let edgeCalls = 0;
+  let online = true;
+  const make = () => M.createTtsRouter({
+    supported: () => true,
+    getConfig: () => ({ ...M.DEFAULT_TTS_CONFIG, mode: 'edge' }),
+    edgeSynthesize: async () => { edgeCalls++; return online ? bytesOf(3, 4) : null; },
+    diskGet: async k => disk.get(k) ?? null,
+    diskPut: async (k, ext, b64) => { disk.set(k, { ext, b64 }); },
+    recordError: () => {},
+    clearError: () => {},
+  });
+  const first = await make().synthesize('looking for a way out', 'en');
+  assert.ok(first.audio, 'Edge synthesizes');
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(disk.size, 1, 'Edge result is written to the disk cache');
+  online = false;
+  const before = edgeCalls;
+  const again = await make().synthesize('looking for a way out', 'en');
+  assert.ok(again.audio, 'restarted + offline: the clip comes from disk');
+  assert.deepEqual([...new Uint8Array(again.audio.bytes)], [3, 4]);
+  assert.equal(edgeCalls, before, 'no new Edge request for a cached clip');
+}
+
+// =========================================================================
 // 5. 401: no Edge fallback, no retry, nothing cached; fixing the Key works on the next click
 // =========================================================================
 {

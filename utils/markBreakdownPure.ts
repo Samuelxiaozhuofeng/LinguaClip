@@ -1,5 +1,6 @@
 // 回听「拆开教我」一块块练的纯逻辑（docs/relisten.md「回听里的求助入口」/ 2c）：该显示哪种状态、讲解点 → 每一步听写的文字、「字幕写的是…实际说的是…」。test-mark-breakdown.mjs 管。
-import { BREAKDOWN_MIN_WORDS, breakdownJoin, type BreakdownPoint, type BreakdownStep } from './aiDrills';
+import { BREAKDOWN_MIN_WORDS, breakdownJoin, type Breakdown, type BreakdownPoint, type BreakdownStep } from './aiDrills';
+import { blockWindow } from './breakdownOriginal';
 import { hasKana } from './japanese';
 import type { Word } from './resegment';
 import { tokenizeText, TokenType } from './textTokenizer';
@@ -28,6 +29,15 @@ export function drillSteps(text: string, units: string[], points: BreakdownPoint
   const join = breakdownJoin(text);
   return [...points.map(p => ({ text: pointText(units, p, join), note: p.note })), { text, note: null }];
 }
+
+// What each block (every step but the last, whole line) sounds as with the clean voice: the replay drill plays exactly
+// this and mark prep (utils/markPrepVoice.ts) prepares exactly this, so the voice cache is hit.
+export const blockVoices = (text: string, units: string[], b: Pick<Breakdown, 'lang' | 'points'>): { text: string; lang: string }[] =>
+  drillSteps(text, units, b.points).slice(0, -1).map(s => ({ text: s.text, lang: b.lang }));
+
+// Setting 「每块用影片原声」: where a block sounds in the video (null = clean voice); replay and mark prep share it.
+export const drillBlockWindow = (line: { text: string; start: number; end: number }, units: string[], p: BreakdownPoint | undefined, words: Word[] | null) =>
+  (p && line.end > line.start ? blockWindow({ start: line.start, end: line.end }, units, p, words, jaRetry(line.text)) : null);
 
 const fold = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 

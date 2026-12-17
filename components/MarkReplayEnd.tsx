@@ -20,15 +20,16 @@ const MarkReplayEnd: React.FC<{
   inReviewIds: Set<string>;
   savedW: number;
   fromSummary: boolean;
+  backKeys?: { bar: DictKey; end: DictKey } | null; // 独立回听：退出与结束都回入口
   onClose: () => void;
   onExit: () => void;
   onReplayRest: (rest: WatchMark[]) => void;
-}> = ({ videoId, queue, inReviewIds, savedW, fromSummary, onClose, onExit, onReplayRest }) => {
+}> = ({ videoId, queue, inReviewIds, savedW, fromSummary, backKeys, onClose, onExit, onReplayRest }) => {
   const t = useT();
   const summary = summarizeMarkReplay(queue, inReviewIds, videoId);
   const stats = nonZeroMarkReplayStats(summary);
   const rest = summary.notUnderstood;
-  const primaryLabel = fromSummary
+  const primaryLabel = backKeys ? t(backKeys.end) : fromSummary
     ? t('watch.replayEndBackSummary')
     : t('watch.replayEndBackWatch', { time: formatTimeCode(savedW) });
 

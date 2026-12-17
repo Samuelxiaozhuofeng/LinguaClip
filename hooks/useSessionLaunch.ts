@@ -20,7 +20,7 @@ import type { WatchInitialReplay } from '../utils/markReplayPure';
 export type PanelSession = { record: VideoRecord; lm: LearningMode; read?: number };
 export type CustomSession = { record: VideoRecord; lm: LearningMode; cfg: CustomConfig; watch: Set<number>; end: number };
 export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay };
-export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean };
+export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean; direct?: boolean }; // direct: opened straight from Learn, closing goes straight back
 export type ListenSession = { record: VideoRecord; lm: LearningMode; startSec?: number };
 
 export interface UseSessionLaunchParams {
@@ -185,9 +185,11 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
           setAppState(AppState.READ);
           return true;
         }
-        // Watching (or listening) moves the video up the shelf; its practice mode and progress stay.
-        VideoStorage.patchVideoRecord(record.id, { lastPracticed: Date.now() }).catch(console.error);
-        if (!record.podcast) setLastWay(record.id, 'watch');
+        // Browsing marks must not move a library result or replace a reading / dictation shortcut.
+        if (effectiveChoice.kind !== 'watch' || !effectiveChoice.initialReplay) {
+          VideoStorage.patchVideoRecord(record.id, { lastPracticed: Date.now() }).catch(console.error);
+          if (!record.podcast) setLastWay(record.id, 'watch');
+        }
         if (effectiveChoice.kind === 'listen') {
           setListening({ record: withPath, lm, startSec: anchorSec });
           setAppState(AppState.LISTEN);

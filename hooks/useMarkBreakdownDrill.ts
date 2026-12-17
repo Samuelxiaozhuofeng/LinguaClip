@@ -8,13 +8,12 @@ import { breakdownMemoKey, getBreakdownMemo, setBreakdownMemo } from '../utils/b
 import { canAskTutor } from '../utils/aiTutor';
 import { getLang } from '../utils/i18n';
 import { hasKana, useJaVersion } from '../utils/japanese';
-import { breakdownGate, drillSteps, spokenVsWritten } from '../utils/markBreakdownPure';
+import { blockVoices, breakdownGate, drillBlockWindow, drillSteps, spokenVsWritten } from '../utils/markBreakdownPure';
 import { type Clip, loadClip, playClip, releaseClip, stopClip } from '../utils/speech';
 import { isCustomTtsActive } from '../utils/tts/route';
 import type { Word } from '../utils/resegment';
 import { loadWords } from '../utils/wordTimes';
-import { blockWindow, breakdownVoiceOriginal } from '../utils/breakdownOriginal';
-import { jaRetry } from '../utils/wordTimesJa';
+import { breakdownVoiceOriginal } from '../utils/breakdownOriginal';
 import { listenHost } from './useListenSel';
 import { bindShadowHush, cardHoldsSound } from './markShadowGuard';
 
@@ -35,7 +34,7 @@ export function useMarkBreakdownDrill(o: {
   const [attempt, setAttempt] = useState(0);
   const seq = useRef(0);
   const clips = useRef(new Map<number, Promise<Clip | null>>());
-  const lang = useRef('');
+  const voices = useRef<{ text: string; lang: string }[]>([]); // what each block sounds as (blockVoices)
   const want = useRef(-1); // the step whose clip should sound when it arrives
   const points = useRef<BreakdownPoint[]>([]);
   const origOn = useRef(false); // the last block sound was the video's own: stopping it = pausing the main video
@@ -54,7 +53,7 @@ export function useMarkBreakdownDrill(o: {
     dropClips();
     const live = () => mine === seq.current;
     const go = (data: Breakdown) => {
-      lang.current = data.lang;
+      voices.current = blockVoices(text, units!, data);
       points.current = data.points;
       setState({ status: 'active', steps: drillSteps(text, units!, data.points), step: 0, reviewing: false, sounds: soundsOn() ? data.sounds : undefined });
     };
@@ -96,12 +95,13 @@ export function useMarkBreakdownDrill(o: {
   const differs = useMemo(() => (words ? spokenVsWritten(text, start, end, words) : null), [words, text, start, end]);
 
   // Free voices: every block's clip up front; paid TTS: each one when reached (never prefetched).
-  const clipFor = (i: number, stepText: string): Promise<Clip | null> => {
+  const clipFor = (i: number): Promise<Clip | null> => {
     let p = clips.current.get(i);
-    if (!p) {
+    const v = voices.current[i];
+    if (!p && v) {
       const mine = seq.current;
       const map = clips.current;
-      p = loadClip(stepText, lang.current).then(c => {
+      p = loadClip(v.text, v.lang).then(c => {
         if (mine !== seq.current || c.silent) {
           releaseClip(c);
           if (map.get(i) === p) map.delete(i); // a silent clip is never kept: the next play asks again
@@ -111,11 +111,11 @@ export function useMarkBreakdownDrill(o: {
       }, () => { if (map.get(i) === p) map.delete(i); return null; });
       map.set(i, p);
     }
-    return p;
+    return p ?? Promise.resolve(null);
   };
   useEffect(() => {
     if (state.status !== 'active' || isCustomTtsActive()) return;
-    state.steps.slice(0, -1).forEach((s, i) => { void clipFor(i, s.text); });
+    voices.current.forEach((_, i) => { void clipFor(i); });
   }, [state.status === 'active' && state.steps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // One sound at a time: the lookup card opening or sounding, replay moving / playing the main video silence the block
@@ -127,8 +127,7 @@ export function useMarkBreakdownDrill(o: {
   const last = !!active && active.step === active.steps.length - 1;
 
   // Setting 「每块用影片原声」: where block i sounds in the video, or null = the clean voice.
-  const winOf = (i: number) => (breakdownVoiceOriginal() && units && points.current[i] && end > start
-    ? blockWindow({ start, end }, units, points.current[i], words, jaRetry(text)) : null);
+  const winOf = (i: number) => (breakdownVoiceOriginal() && units ? drillBlockWindow({ text, start, end }, units, points.current[i], words) : null);
 
   // Plays the current block's clean voice; false on the last step (the whole line), which the caller plays from the video.
   const playBlock = (): boolean => {
@@ -146,7 +145,7 @@ export function useMarkBreakdownDrill(o: {
     origOn.current = false;
     want.current = i;
     const mine = seq.current;
-    void clipFor(i, active.steps[i].text).then(c => {
+    void clipFor(i).then(c => {
       if (c && mine === seq.current && want.current === i && !busyRef.current && !cardHoldsSound()) playClip(c);
     });
     return true;

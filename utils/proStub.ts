@@ -13,6 +13,7 @@ export type ProReader = React.FC<{
   startSec?: number;
   hasListen?: boolean;
   onSwitchWay?: (way: StudyWay, sec: number) => void;
+  direct?: boolean;
   onExit: (looked: number) => void;
 }>;
 

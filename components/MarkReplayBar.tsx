@@ -10,7 +10,7 @@ import MarkShadowPanel from './MarkShadowPanel';
 import { MarkReviewBtn } from './MarkReviewBtn';
 import type { DictLang } from '../utils/dictionary';
 import type { MarkContextLine } from '../hooks/useMarkReplay';
-import { useT } from '../utils/i18n';
+import { useT, type DictKey } from '../utils/i18n';
 import { MARK_REPLAY_RATES } from '../utils/markReplayPure';
 import { IS_WINDOWS } from '../utils/platform';
 import { formatTimeCode, getShadowing, type MarkReplaySubs } from '../utils/storage';
@@ -42,6 +42,7 @@ const MarkReplayBar: React.FC<{
   current: WatchMark;
   savedW: number;
   fromSummary: boolean;
+  backKeys?: { bar: DictKey; end: DictKey } | null; // 独立回听：退出与结束都回入口
   playing: boolean;
   busy: boolean;
   subsPref: MarkReplaySubs;
@@ -73,7 +74,7 @@ const MarkReplayBar: React.FC<{
   onCloseContext: () => void;
   onReplaceMark: () => void;
 }> = ({
-  videoId, record, helper, ja, lang, queue, index, current, savedW, fromSummary, playing, busy: busyIn, subsPref, showingSubs,
+  videoId, record, helper, ja, lang, queue, index, current, savedW, fromSummary, backKeys, playing, busy: busyIn, subsPref, showingSubs,
   effectiveRate, slowed, loopOn, canUnaid, contextLine, hasPrevNeighbor, hasNextNeighbor, keyOf,
   onExit, onLeaveHome, onJumpDot, onChangeSubsPref, onRevealSubs, onWord, onPressWord,
   onPrev, onReplay, onTogglePlay, onNext, onSetRate, onToggleLoop, onToggleUnderstood,
@@ -90,7 +91,7 @@ const MarkReplayBar: React.FC<{
           : m.visitedAt ? t('watch.markStateVisited')
             : t('watch.markStateUnvisited')
   );
-  const backLabel = fromSummary ? t('watch.replayBackSummary') : t('watch.replayBackTo', { time: formatTimeCode(savedW) });
+  const backLabel = backKeys ? t(backKeys.bar) : fromSummary ? t('watch.replayBackSummary') : t('watch.replayBackTo', { time: formatTimeCode(savedW) });
   const peekKey = keyOf('peek');
   const unaidKey = keyOf('markUnaid');
   const understoodKey = keyOf('drillNext');
@@ -180,14 +181,14 @@ const MarkReplayBar: React.FC<{
             <ArrowLeft size={15} className="shrink-0" />
             <span>{backLabel}</span>
           </button>
-          <button
+          {!backKeys && <button
             type="button"
             onClick={e => { e.currentTarget.blur(); onLeaveHome(); }}
             disabled={busy}
             className="press h-10 px-3.5 rounded-full bg-page border border-line text-mute hover:text-ink hover:bg-shade text-[13px] font-medium shadow-card disabled:opacity-50 whitespace-nowrap"
           >
             {t('watch.replayHome')}
-          </button>
+          </button>}
         </div>
 
         <div className="h-10 px-4 rounded-full bg-page border border-line shadow-card inline-flex items-center gap-2.5 max-w-[46%] overflow-hidden">

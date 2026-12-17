@@ -20,7 +20,7 @@ import { replaceWatchMark, updateWatchMarkStatus, type MarkLine, type MarkStatus
 export type { MarkContextLine, WatchInitialReplay };
 
 const INIT_UI: ReplayUiState = {
-  active: false, queue: [], index: 0, savedW: 0, fromSummary: false, ended: false,
+  active: false, queue: [], index: 0, savedW: 0, fromSummary: false, standalone: false, ended: false,
   showingSubs: false, rate: 1, slowed: false, loopOn: false, helped: false, contextLine: null,
 };
 
@@ -38,7 +38,8 @@ export function useMarkReplay(opts: {
   blockedStart: () => boolean;
   lookupOpen: () => boolean;
   onPrepareEnter: () => void;
-  onRestoreWatch: (w: number, fromSummary: boolean) => void;
+  onRestoreWatch: (w: number, fromSummary: boolean, jumping: boolean) => void;
+  onStandaloneExit: () => void; // 独立回听结束 / 退出：直接回入口，不碰观看位置
   onToast: (msg: string) => void;
   initialReplay?: WatchInitialReplay;
   loaded: boolean;
@@ -147,20 +148,24 @@ export function useMarkReplay(opts: {
     playClip(item, uiRef.current.rate, !show);
   }, [clearLoopTimer, playClip, updateUi]);
 
-  const exit = useCallback(() => {
+  // toWatch: 独立回听里从侧栏点某句 = 转成正常看剧（回到观看位置再跳过去），不离开页面。
+  const leaveReplay = useCallback((toWatch: boolean) => {
     if (!uiRef.current.active || optsRef.current.busy()) return;
-    const { savedW, fromSummary } = uiRef.current;
+    const { savedW, fromSummary, standalone } = uiRef.current;
     clearLoopTimer();
     contextClipRef.current = null;
+    if (standalone && !toWatch) { optsRef.current.videoRef.current?.pause(); optsRef.current.onStandaloneExit(); return; } // 保持回听态直到页面卸载：位置不写、不闪回观看画面
     activeRef.current = false;
     updateUi(p => ({ ...INIT_UI, rate: p.rate }));
-    optsRef.current.onRestoreWatch(savedW, fromSummary);
+    optsRef.current.onRestoreWatch(savedW, fromSummary, toWatch);
   }, [clearLoopTimer, updateUi]);
+  const exit = useCallback(() => leaveReplay(false), [leaveReplay]);
+  const exitToWatch = useCallback(() => leaveReplay(true), [leaveReplay]);
 
   const start = useCallback((
     rawQueue: WatchMark[],
     fromId?: string,
-    enterOpts?: { fromSummary?: boolean; fromHome?: boolean; initialW?: number },
+    enterOpts?: { fromSummary?: boolean; fromHome?: boolean; initialW?: number; standalone?: boolean },
   ) => {
     const o = optsRef.current;
     if (o.blockedStart() || rawQueue.length === 0) return;
@@ -179,7 +184,7 @@ export function useMarkReplay(opts: {
     o.onPrepareEnter();
     activeRef.current = true;
     const copy = rawQueue.slice();
-    updateUi(p => ({ ...p, active: true, savedW: w, fromSummary: wasActive ? p.fromSummary : fromSum, queue: copy }));
+    updateUi(p => ({ ...p, active: true, savedW: w, fromSummary: wasActive ? p.fromSummary : fromSum, standalone: wasActive ? p.standalone : !!enterOpts?.standalone, queue: copy }));
     goTo(startIdx, copy);
   }, [clearLoopTimer, goTo, updateUi]);
 
@@ -218,7 +223,7 @@ export function useMarkReplay(opts: {
       return;
     }
     const q = resolveInitialReplayQueue(opts.marks, init, opts.markSession);
-    start(q, undefined, { fromHome: true, initialW: getWatchPos(opts.videoId) });
+    start(q, init.mode === 'every' ? q[0]?.id : undefined, { fromHome: true, initialW: getWatchPos(opts.videoId), standalone: true });
   }, [opts.initialReplay, opts.loaded, opts.markStatus, opts.marks, opts.markSession, opts.videoId, opts.onInitialFallback, start]);
 
   const finishCurrentClip = useCallback(() => {
@@ -480,7 +485,7 @@ export function useMarkReplay(opts: {
     canUnaid: ui.showingSubs && ui.helped,
     hasPrevNeighbor: prevNeighborIdx >= 0,
     hasNextNeighbor: nextNeighborIdx >= 0,
-    start, exit, checkTick, onVideoEnded, noteHelped, revealSubs, changeSubsPref,
+    start, exit, exitToWatch, checkTick, onVideoEnded, noteHelped, revealSubs, changeSubsPref,
     togglePlay, replay, setReplayRate, toggleLoop, prev, next, jumpToDot, toggleUnderstood,
     unaidedReplay, playNeighbor, replaceWithNeighbor, replayRemaining, dictationPlay, markBlind,
     closeEnd: () => updateUi(p => ({ ...p, ended: false })),

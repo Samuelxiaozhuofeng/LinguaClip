@@ -58,8 +58,9 @@ const ReaderPage: React.FC<{
   startSec?: number;
   hasListen?: boolean;
   onSwitchWay?: (way: StudyWay, sec: number) => void;
+  direct?: boolean;
   onExit: (looked: number) => void;
-}> = ({ record, by, startSec, hasListen, onSwitchWay, onExit }) => {
+}> = ({ record, by, startSec, hasListen, onSwitchWay, onExit, direct }) => {
   const t = useT();
   const [liveSubText, setLiveSubText] = useState(record.subtitleText);
   const [liveSubsAt, setLiveSubsAt] = useState(record.subsAt);
@@ -453,7 +454,7 @@ const ReaderPage: React.FC<{
           actions={<>
             {drillMissing && <span className="mr-auto text-[13px] text-mute">{t(record.generated ? 'story.noReviewSave' : 'watch.drillMissing')}</span>}
             <Btn onClick={() => setSummary(false)}>{t('reader.keepReading')}</Btn>
-            <Btn onClick={exit}>{t(hasMedia ? 'reader.pickPractice' : 'reader.done')}</Btn>
+            <Btn onClick={exit}>{t(hasMedia && !direct ? 'reader.pickPractice' : 'reader.done')}</Btn>
           </>}
           onClose={() => setSummary(false)}
           onJump={line => { setSummary(false); if (hasMedia) lineClip(line, true); else showLine(line); }}

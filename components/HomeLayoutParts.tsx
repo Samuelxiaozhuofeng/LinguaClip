@@ -20,6 +20,7 @@ export interface HomeLayoutProps {
   deletingId: string | null;
   where: (v: VideoRecord) => { text: string; pct: number };
   finished: (v: VideoRecord) => boolean;
+  watched?: (id: string) => boolean;
   cardMode: (v: VideoRecord) => string;
   prepLine: (v: VideoRecord) => React.ReactNode;
   more: (v: VideoRecord, size?: 'sm' | 'lg') => React.ReactNode;
@@ -165,7 +166,7 @@ export const EntryShell: React.FC<{
         title: v.displayName,
         meta: importing
           ? props.jobLabel(job)
-          : importError || picGenErr
+          : importError || picGenErr || props.watched?.(v.id)
             ? null
             : pic
               ? <>{w?.text ? (lead && props.finished(v) ? `${w.text} · ${label}` : w.text) : label}{props.prepLine(v)}</>

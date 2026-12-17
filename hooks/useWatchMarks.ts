@@ -194,7 +194,7 @@ export function useWatchMarks(params: {
             lineIndex: curAt, undo: res.undo, canSwitchPrev: curAt > 0,
           });
           maybeAddReview(opId, sub);
-          queueMarkPrep(videoId, sub.text);
+          queueMarkPrep(videoId, sub.text, { start: sub.startTime, end: sub.endTime });
         } else if (res.action === 'requeued') {
           showToast({
             opId, kind: 'requeued', markId: res.mark.id, start: res.mark.start, text: res.mark.text,
@@ -235,7 +235,7 @@ export function useWatchMarks(params: {
           lineIndex: toIdx, undo: res.undo, canSwitchPrev: toIdx > 0,
         });
         maybeAddReview(opId, sub);
-        queueMarkPrep(videoId, sub.text);
+        queueMarkPrep(videoId, sub.text, { start: sub.startTime, end: sub.endTime });
       } else {
         showToast({ opId, kind: 'prev_already', markId: res.mark.id, start: res.mark.start, text: res.mark.text });
       }
@@ -275,7 +275,7 @@ export function useWatchMarks(params: {
             lineIndex: prevIdx, undo: res.undo, canSwitchPrev: prevIdx > 0,
           });
           maybeAddReview(opId, sub);
-          queueMarkPrep(videoId, sub.text);
+          queueMarkPrep(videoId, sub.text, { start: sub.startTime, end: sub.endTime });
         } else if (res.action === 'requeued') {
           showToast({
             opId, kind: 'requeued', markId: res.mark.id, start: res.mark.start, text: res.mark.text,
@@ -297,6 +297,7 @@ export function useWatchMarks(params: {
         if (!res || !aliveRef.current) return;
         setStatus('ok');
         setMarks(res.marks);
+        dropMarkPrep(videoId, res.removed.text); // 侧栏取消 = 和再按 S 取消一样，没发出的讲解 / 发音都不再做
         const opId = ++opSeqRef.current;
         // 取消标记永远不碰复习卡（不变量 1）。
         showToast({

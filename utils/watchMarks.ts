@@ -4,7 +4,7 @@ import { parseSRT } from './srtParser';
 import { srtHash } from './syncClock';
 import {
   MARK_DATA_V, MARK_PREFIX, applyAddMark, applyPatchStatus, applyRemoveMark, applyReplaceMark, applyShiftMark, applyToggleMark,
-  applyUndoMark, countUnvisited, markRowId, markRowProblem, validMarksOf, videoIdFromMarkRowId,
+  applyUndoMark, countUnvisited, isValidMark, markRowId, markRowProblem, validMarksOf, videoIdFromMarkRowId,
   type MarkLine, type MarkRemapPair, type MarkStatusPatch, type MarkUndo, type WatchMark, type WatchMarkRow,
 } from './watchMarksPure';
 import { markAllLost, mergeMarkItems, relocateMarks } from './watchMarksRelocate';
@@ -81,7 +81,11 @@ export async function loadWatchMarks(videoId: string): Promise<LoadedWatchMarks>
 }
 
 // 一次按前缀读所有视频的未回听数（坏行 / 新版本行跳过，不影响其他视频）。
-export async function readAllUnvisitedMarkCounts(): Promise<Record<string, number>> {
+export const readAllUnvisitedMarkCounts = () => readAllMarkCounts(countUnvisited);
+// 每个视频的标记总数（学习页「回听全部 N 句」「我的标记」，听过的也算）。
+export const readAllMarkTotals = () => readAllMarkCounts(items => Object.values(items).filter(isValidMark).length);
+
+async function readAllMarkCounts(count: (items: WatchMarkRow['items']) => number): Promise<Record<string, number>> {
   const db = await openDb();
   const tx = db.transaction(META, 'readonly');
   const st = tx.objectStore(META);
@@ -99,7 +103,7 @@ export async function readAllUnvisitedMarkCounts(): Promise<Record<string, numbe
     if (markRowProblem(raw, id)) continue;
     const vid = videoIdFromMarkRowId(id);
     if (!vid) continue;
-    const n = countUnvisited((raw as WatchMarkRow).items);
+    const n = count((raw as WatchMarkRow).items);
     if (n > 0) out[vid] = n;
   }
   return out;

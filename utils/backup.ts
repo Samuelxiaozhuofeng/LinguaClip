@@ -28,6 +28,7 @@ const LOCAL_ONLY = [
   'linguaclip_ai_usage', REMAP_PENDING_KEY, 'linguaclip_picture_sync',
   'linguaclip_picture_superseded', // phone cache of superseded desktops (utils/picture/supersededPeers.ts)
   'linguaclip_ai_models', // fetched model list: a cache tied to this machine's AI address ("拉取模型" refills it)
+  'linguaclip_home_shelf', // Learn home display prefs: pin / off home / archive / watched / language scope (utils/homeShelfPrefs.ts)
   'linguaclip_phrase_import', // this machine agreed to paid phrase jobs after import (utils/phrasePrep.ts): never carried elsewhere
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration

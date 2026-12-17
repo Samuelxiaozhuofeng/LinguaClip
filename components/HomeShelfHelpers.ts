@@ -129,9 +129,7 @@ export function splitShelfLead(
 export const entryRecord = (e: UnifiedShelfEntry): VideoRecord => (e.kind === 'book' ? e.activeChapter : e.record);
 
 /**
- * The Learn home's one lead (「上次学习」, docs/stats.md): newest-practiced ready entry not yet finished,
- * else the newest ready one. Always from ALL records, never the shelf filter; the "Today" bar's
- * after-review resume uses the same pick.
+ * Most recently practised ready entry for the after-review shortcut, preferring unfinished material.
  */
 export function pickHomeLead(
   allRecords: VideoRecord[],

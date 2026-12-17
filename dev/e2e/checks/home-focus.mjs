@@ -1,4 +1,4 @@
-// 默认首页「一键续学」+「全部素材」（docs/stats.md）：主卡与筛选无关、电子书主卡的「目录」、语言筛选选中态、
+// 默认首页大封面 +「素材库」（docs/stats.md「桌面学习页」）：主卡与筛选无关、电子书主卡的「目录」、语言筛选选中态、
 // 导入完成后语言不符时语言筛选回「全部语言」。不进 run.mjs。用法：node dev/e2e/checks/home-focus.mjs [截图目录]
 import { open, seed, record, SAMPLE, AUDIO } from '../lib.mjs';
 
@@ -28,7 +28,7 @@ try {
 
   // 1 电子书是主卡：全部素材切到「视频」再返回，主卡「目录」仍能打开
   await see(lead.getByText('Mi libro'), '主卡 = 最近读的电子书');
-  await page.getByRole('button', { name: /全部素材/ }).click();
+  await page.getByRole('button', { name: /^素材库/ }).click();
   await lib.getByRole('radio', { name: /^视频/ }).click();
   if ((await titles()).join() !== 'Zoo (EN)') fail('「视频」筛选应只剩 Zoo (EN)');
   await page.getByRole('button', { name: '返回学习' }).click();
@@ -39,7 +39,7 @@ try {
   ok('类型筛到「视频」后返回，电子书主卡的「目录」照常弹出');
 
   // 3 选中态：选哪个哪个白底（类型筛选同样）
-  await page.getByRole('button', { name: /全部素材/ }).click();
+  await page.getByRole('button', { name: /^素材库/ }).click();
   const all = lib.getByRole('radio', { name: /^全部 / }), video = lib.getByRole('radio', { name: /^视频/ });
   if (!(await picked(video)) || await picked(all)) fail('类型筛选：「视频」应是选中样式');
   await all.click();
@@ -88,6 +88,43 @@ try {
   await gone(lib, '全部素材页');
   await page.screenshot({ path: `${t.out}/focus-home.png` });
   ok('切到复习再回来：回到大卡');
+
+  // 先听过第一句，第二句还没听。独立回听仍从头开始，离开后不覆盖阅读方式和观看位置。
+  await page.evaluate(async zoo => {
+    const marks = await import('/utils/watchMarks.ts');
+    const { parseSRT } = await import('/utils/srtParser.ts');
+    const { srtHash } = await import('/utils/syncClock.ts');
+    const { setWatchPos, setLastWay } = await import('/utils/storage.ts');
+    const lines = parseSRT(zoo.subtitleText).map(l => ({ start: l.startTime, end: l.endTime, text: l.text }));
+    for (const line of lines.slice(0, 2)) {
+      const { mark } = await marks.addWatchMark(zoo.id, { line, lines, session: 1, srt: srtHash(zoo.subtitleText) });
+      if (line === lines[0]) await marks.updateWatchMarkStatus(zoo.id, mark.id, { visitedAt: Date.now() });
+    }
+    setWatchPos(zoo.id, 10);
+    setLastWay(zoo.id, 'read');
+  }, record(SAMPLE, '.mp4', { id: 'zoo' }));
+  await page.reload();
+  await page.locator('[data-my-marks]').click();
+  const search = lib.getByRole('searchbox');
+  await search.fill('Zoo');
+  await lib.getByRole('button', { name: /^回听 2 句$/ }).click();
+  const top = page.locator('[data-mark-replay-top]');
+  await see(top.getByText(/1 \/ 2/), '从已听过的第一句开始');
+  await page.keyboard.press('ArrowRight');
+  await see(top.getByText(/2 \/ 2/), '第二句');
+  await page.keyboard.press('ArrowRight');
+  const end = page.locator('[data-mark-replay-end]');
+  await see(end, '回听小结');
+  if (/00:10/.test(await end.innerText())) fail('独立回听不应催人回到观看位置');
+  await end.getByRole('button', { name: /回到素材库/ }).click();
+  await see(lib, '回到素材库');
+  if (await search.inputValue() !== 'Zoo' || !(await picked(lib.getByRole('radio', { name: '有标记' })))) fail('回听后丢失搜索或范围');
+  const kept = await page.evaluate(async () => {
+    const { getLastWay, getWatchPos } = await import('/utils/storage.ts');
+    return getWatchPos('zoo') === 10 && getLastWay('zoo') === 'read';
+  });
+  if (!kept) fail('独立回听覆盖了观看进度或上次练法');
+  ok('全部标记从头回听，完成回素材库，保留筛选、搜索、观看位置和练法');
 
   if (t.errors.length) fail('页面报错：' + t.errors.join(' | '));
   console.log(`全部通过，截图在 ${t.out}`);

@@ -46,7 +46,7 @@ await build({
     setup(b) {
       b.onResolve({ filter: /^@tauri-apps\// }, a => ({ path: a.path, namespace: 'http' }));
       b.onLoad({ filter: /.*/, namespace: 'http' }, () => ({ contents: 'export const fetch = globalThis.fetch;' }));
-      b.onResolve({ filter: /^\.\/desktop$/ }, a => ({ path: a.path, namespace: 'desktop' }));
+      b.onResolve({ filter: /^\.\.?\/desktop$/ }, a => ({ path: a.path, namespace: 'desktop' }));
       b.onLoad({ filter: /.*/, namespace: 'desktop' }, () => ({
         contents: `import { readFileSync } from 'node:fs';
           const T = globalThis.__T; const wait = () => new Promise(r => setTimeout(r, T.ioDelay));
@@ -55,7 +55,9 @@ await build({
           export const jaDictStatus = async () => ({ installed: true, dir: 'node_modules/kuromoji/dict', bytes: 0 });
           export const readBinaryFile = async p => new Uint8Array(readFileSync(p));
           export const installJaDict = async () => {}; export const removeJaDict = async () => {};
-          export const onJaDictProgress = async () => () => {};`,
+          export const onJaDictProgress = async () => () => {};
+          export const synthesizeSpeech = async () => new Uint8Array([1]).buffer; // block voices (test-mark-prep-voice.mjs)
+          export const ttsCustomSupported = () => false;`,
         resolveDir: process.cwd(),
       }));
       b.onResolve({ filter: /^\.\/aiClient$/ }, a => ({ path: a.path, namespace: 'ai' }));
