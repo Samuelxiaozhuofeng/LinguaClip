@@ -282,7 +282,20 @@ const MarkReplayBar: React.FC<{
               <span className="tracking-[0.25em]">···</span>
               <span>{peekKey ? t('watch.replayRevealBtn', { key: peekKey }) : t('watch.replayRevealPlain')}</span>
             </button>
-            <span className="inline-flex rounded-full bg-black/65 p-0.5">{dictateBtn}</span>
+            <span className="inline-flex rounded-full bg-black/65 p-0.5">
+              {/* 盲听时直接拆：讲解里本来就有原文，打开即亮字幕（算借助过） */}
+              <button
+                type="button"
+                data-native-keys
+                data-replay-helper="breakdown"
+                disabled={busy}
+                onClick={e => { e.currentTarget.blur(); onRevealSubs(); openPanel('breakdown'); }}
+                className={helperBtnCls}
+              >
+                {t('studio.breakdown')}
+              </button>
+              {dictateBtn}
+            </span>
           </div>
         ) : (
           <WatchLine
