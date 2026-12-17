@@ -1,7 +1,6 @@
 // 看剧 / 精听「词组提示」：只读共享的本集词组（不发请求），每句最多标一处（pickLightMark），点下划线弹共享浮卡（docs/sentence-mining.md「轻标注」）。
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Check } from 'lucide-react';
-import { Btn, type MenuItem } from '../components/ui';
+import { Btn } from '../components/ui';
 import { useT } from '../utils/i18n';
 import type { Subtitle, VideoRecord } from '../types';
 import PhrasePopover, { type AnchorRect, type PhrasePlace } from './PhrasePopover';
@@ -109,13 +108,6 @@ export function useLightPhrases({ record, lines, pref, shown, lineOnScreen, paus
   // The episode's phrases as read (for「轮到你说」's rounds: no second read, no job of its own).
   return { markOf, onPhrase, notePicked, popover, toggle, data: ep.data, foreign: ep.foreign };
 }
-
-// The watch page's "…" menu row (same look as its other switches); none while there is nothing to show.
-export const lightMenuItems = (toggle: { available: boolean; on: boolean; set: (on: boolean) => void }, label: string): MenuItem[] =>
-  toggle.available ? [{
-    label: <><span className="flex-1">{label}</span>{toggle.on && <Check size={15} className="text-accent" />}</>,
-    onClick: () => toggle.set(!toggle.on),
-  }] : [];
 
 // ReaderLine takes a list of marks: the one hint, or none.
 export const lightMarks = (m: Mark | undefined): Mark[] | undefined => (m ? [m] : undefined);

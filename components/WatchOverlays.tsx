@@ -1,8 +1,9 @@
 // 看剧页浮层与设置菜单拆分子组件（B1.3）：收口列表、总结、查词、追问抽屉与字幕纠错弹窗，保持 WatchPage ≤ 500 行。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Flag, List, Maximize2, Minimize2, MoreHorizontal, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Flag, List, Maximize2, Minimize2, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
-import { Btn, Menu, type MenuItem, Seg } from './ui';
+import { Btn } from './ui';
+import { WatchLoopCount, WatchMoreMenu, type WatchMenuProps } from './WatchMenus';
 import WatchList from './WatchList';
 import WatchSummary, { type Looked } from './WatchSummary';
 import MarkReplayEnd from './MarkReplayEnd';
@@ -17,83 +18,13 @@ import { isFullscreen, setFullscreen } from '../utils/desktop';
 import { IS_WINDOWS } from '../utils/platform';
 import WayBar from './WayBar';
 import type { StudyWay } from '../utils/studyWays';
-import { type DictKey, useT } from '../utils/i18n';
-import { LOOP_TIMES, type LoopTimes, setLoopTimes } from '../utils/loop';
+import { useT } from '../utils/i18n';
+import type { LoopTimes } from '../utils/loop';
 import type { DictLang } from '../utils/dictionary';
 import { lineCardsFor, subscribeCards, type ReviewCard } from '../utils/review';
 import type { WordSaveOutcome } from '../utils/storyStudio';
-import { SPEEDS } from '../utils/speedPref';
-import { formatTimeCode, type WatchPrefs, type WatchSubs } from '../utils/storage';
+import { formatTimeCode, type WatchPrefs } from '../utils/storage';
 import { groupMarksBySession, isMarkUnvisited, type WatchMark } from '../utils/watchMarksPure';
-
-const SUBS: WatchSubs[] = ['show', 'blur', 'hide'];
-
-export const WatchMoreMenu: React.FC<{
-  prefs: WatchPrefs;
-  setPrefs: (patch: Partial<WatchPrefs>) => void;
-  toggleAutoPause: () => void;
-  toggleBilingual: () => void;
-  speed: number;
-  setSpeed: (s: number) => void;
-  loopTimes: LoopTimes;
-  ankiReady: boolean;
-  ankiIdle: boolean;
-  hasTarget: boolean;
-  toAnki: () => void;
-  onAskTutor?: () => void;
-  maskItems: MenuItem[];
-  keyOf: (id: string) => string;
-  legend: [string, string][];
-}> = ({
-  prefs, setPrefs, toggleAutoPause, toggleBilingual, speed, setSpeed, loopTimes,
-  ankiReady, ankiIdle, hasTarget, toAnki, onAskTutor, maskItems, keyOf, legend,
-}) => {
-  const t = useT();
-  const withKey = (label: string, k: string) => `${label} (${k})`;
-  const onOff = (label: string, on: boolean) => <><span className="flex-1">{label}</span>{on && <Check size={15} className="text-accent" />}</>;
-  const fullLegend: [string, string][] = onAskTutor ? [...legend, [keyOf('tutor'), t('keys.watchTutor')]] : legend;
-
-  return (
-    <Menu
-      up
-      className="w-[280px]"
-      items={[
-        { label: onOff(t('watch.autoPause'), prefs.autoPause), title: withKey(t('watch.autoPauseTitle'), keyOf('autoPause')), onClick: toggleAutoPause },
-        { label: onOff(t('watch.bilingual'), prefs.watchTrans), onClick: toggleBilingual },
-        { label: onOff(t('watch.list'), prefs.list), title: withKey(t('watch.list'), keyOf('list')), onClick: () => setPrefs({ list: !prefs.list }) },
-        { label: onOff(t('watch.pin'), prefs.pin), onClick: () => setPrefs({ pin: !prefs.pin }) },
-        ...(onAskTutor ? [{ label: t('tutor.askBtn'), title: keyOf('tutor'), disabled: !hasTarget, onClick: onAskTutor }] : []),
-        ...(ankiReady ? [{ label: t('transport.sendToAnki'), title: keyOf('anki'), disabled: !ankiIdle || !hasTarget, onClick: toAnki }] : []),
-        ...maskItems,
-        'divider',
-      ]}
-      trigger={(open, toggle) => (
-        <Btn square size="sm" flat onClick={toggle} title={t('home.more')} aria-label={t('home.more')} className={open ? '!bg-shade !text-ink' : ''}>
-          <MoreHorizontal size={18} />
-        </Btn>
-      )}
-      footer={
-        <div className="px-2.5 py-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-          {fullLegend.map(([k, label]) => (
-            <React.Fragment key={label}>
-              <span className="text-ink/80 whitespace-nowrap">{k}</span>
-              <span className="text-mute">{label}</span>
-            </React.Fragment>
-          ))}
-        </div>
-      }
-    >
-      <div className="px-2.5 py-2 flex flex-col gap-2">
-        <span className="text-xs text-mute">{t('transport.speed')}</span>
-        <Seg<number> size="sm" className="w-full [&>button]:flex-1 [&>button]:px-0" value={speed} onChange={setSpeed} options={SPEEDS.watch.map(s => ({ value: s, label: `${s}×` }))} />
-        <span className="text-xs text-mute">{t('transport.loopTimes')}</span>
-        <Seg<LoopTimes> size="sm" className="w-full [&>button]:flex-1" value={loopTimes} onChange={setLoopTimes} options={LOOP_TIMES.map(n => ({ value: n, label: n ? t('transport.loopN', { n }) : t('transport.loopForever') }))} />
-        <span className="text-xs text-mute">{withKey(t('watch.keySubs'), keyOf('subs'))}</span>
-        <Seg size="sm" className="w-full [&>button]:flex-1" value={prefs.subs} onChange={subs => setPrefs({ subs })} options={SUBS.map(s => ({ value: s, label: t(`watch.subsShort_${s}` as DictKey) }))} />
-      </div>
-    </Menu>
-  );
-};
 
 export function useWatchFullscreen() {
   const [full, setFull] = useState(false);
@@ -145,7 +76,7 @@ export const WatchHeader: React.FC<{
   );
 };
 
-export const WatchControls: React.FC<{
+export const WatchControls: React.FC<WatchMenuProps & {
   showBottom: boolean;
   time: number;
   duration: number;
@@ -154,7 +85,6 @@ export const WatchControls: React.FC<{
   isMarked: boolean;
   isSessionMarked: boolean;
   marks: WatchMark[];
-  hasTarget: boolean;
   loopOn: boolean;
   loopTimes: LoopTimes;
   full: boolean;
@@ -165,27 +95,14 @@ export const WatchControls: React.FC<{
   onToggleLoop: () => void;
   onToggleList: () => void;
   onToggleFull: () => void;
-  prefs: WatchPrefs;
-  setPrefs: (patch: Partial<WatchPrefs>) => void;
-  toggleAutoPause: () => void;
-  toggleBilingual: () => void;
-  speed: number;
-  setSpeed: (s: number) => void;
-  ankiReady: boolean;
-  ankiIdle: boolean;
-  toAnki: () => void;
-  onAskTutor?: () => void;
-  maskItems: MenuItem[];
-  keyOf: (id: string) => string;
-  legend: [string, string][];
   extra?: React.ReactNode; // a light entry beside the time (「轮到你说 · N」 after a pause by hand)
 }> = ({
-  showBottom, time, duration, playing, recording, isMarked, isSessionMarked, marks, hasTarget, loopOn, loopTimes, full, extra,
+  showBottom, time, duration, playing, recording, isMarked, isSessionMarked, marks, loopOn, loopTimes, full, extra,
   onSeek, onMark, onReplay, onTogglePlay, onToggleLoop, onToggleList, onToggleFull,
-  prefs, setPrefs, toggleAutoPause, toggleBilingual, speed, setSpeed,
-  ankiReady, ankiIdle, toAnki, onAskTutor, maskItems, keyOf, legend,
+  ...menu
 }) => {
   const t = useT();
+  const { prefs, hasTarget, keyOf } = menu;
   const withKey = (label: string, k: string) => `${label} (${k})`;
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === 'pointermove' && !e.buttons) return;
@@ -215,9 +132,11 @@ export const WatchControls: React.FC<{
           })}
         </div>
       </div>
-      <div className="mt-1 flex items-center gap-2 text-mute">
+      <div data-native-keys className="mt-1 flex items-center gap-2 text-mute [container-type:inline-size]">
         <div className="flex-1 min-w-0 flex items-center gap-1">
-          <span className="text-xs tabular-nums pr-2 whitespace-nowrap">{formatTimeCode(time)} / {formatTimeCode(duration)}</span>
+          <span className="text-xs tabular-nums whitespace-nowrap" title={`${formatTimeCode(time)} / ${formatTimeCode(duration)}`}>
+            {formatTimeCode(time)}<span className="hidden [@container(min-width:540px)]:inline pr-2"> / {formatTimeCode(duration)}</span>
+          </span>
           <Btn square size="sm" flat onClick={onMark} disabled={recording || !hasTarget}
             title={withKey(isSessionMarked ? t('watch.unmarkLine') : t('watch.markLine'), keyOf('save'))}
             aria-label={isSessionMarked ? t('watch.unmarkLine') : t('watch.markLine')}
@@ -226,7 +145,7 @@ export const WatchControls: React.FC<{
           </Btn>
           {extra}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0 text-ink">
+        <div className="relative flex items-center gap-1.5 shrink-0 text-ink">
           <Btn square flat onClick={onReplay} disabled={recording || !hasTarget} title={withKey(t('transport.replayLine'), keyOf('replay'))} className="!text-ink"><RotateCcw size={18} /></Btn>
           <button type="button" onClick={e => { e.currentTarget.blur(); onTogglePlay(); }} disabled={recording} aria-label={playing ? t('transport.pauseSpace') : t('transport.playSpace')}
             className="press w-11 h-11 rounded-full bg-accent text-white flex items-center justify-center">
@@ -234,10 +153,14 @@ export const WatchControls: React.FC<{
           </button>
           <Btn square flat onClick={onToggleLoop} disabled={recording} aria-pressed={loopOn}
             title={t('watch.loopTitle', { key: keyOf('loop') })} aria-label={t('watch.loop')}
-            className={`relative ${loopOn ? '!text-accent' : '!text-ink'}`}>
+            className={loopOn ? '!text-accent' : '!text-ink'}>
             <Repeat size={18} />
-            {loopOn && loopTimes > 0 && <span className="absolute right-0.5 bottom-0.5 text-[10px] font-semibold leading-none">{loopTimes}</span>}
           </Btn>
+          {loopOn && (
+            <div className="[@container(min-width:540px)]:absolute left-full">
+              <WatchLoopCount times={loopTimes} disabled={recording} />
+            </div>
+          )}
         </div>
         <div className="flex-1 min-w-0 flex items-center justify-end gap-2">
           <Btn square size="sm" flat onClick={onToggleList} aria-pressed={prefs.list}
@@ -253,11 +176,7 @@ export const WatchControls: React.FC<{
           <Btn square size="sm" flat onClick={onToggleFull} title={withKey(full ? t('watch.exitFullscreen') : t('watch.fullscreen'), keyOf('full'))} aria-label={full ? t('watch.exitFullscreen') : t('watch.fullscreen')}>
             {full ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
           </Btn>
-          <WatchMoreMenu
-            prefs={prefs} setPrefs={setPrefs} toggleAutoPause={toggleAutoPause} toggleBilingual={toggleBilingual}
-            speed={speed} setSpeed={setSpeed} loopTimes={loopTimes} ankiReady={ankiReady} ankiIdle={ankiIdle}
-            hasTarget={hasTarget} toAnki={toAnki} onAskTutor={onAskTutor} maskItems={maskItems} keyOf={keyOf} legend={legend}
-          />
+          <WatchMoreMenu {...menu} />
         </div>
       </div>
     </footer>

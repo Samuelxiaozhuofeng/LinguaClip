@@ -27,6 +27,8 @@ const aligned = async (what, sel) => {
 const metadata = () => page.waitForFunction(() => [...document.querySelectorAll('video')].some(v => v.videoWidth > 0));
 const menu = async item => {
   await page.getByRole('button', { name: '更多' }).last().click();
+  const display = page.getByRole('menuitem', { name: '显示选项' });
+  if (await display.count()) await display.click();
   await page.getByRole('menuitem', { name: item }).click();
 };
 const near = (a, b) => Math.abs(a - b) < 0.012;
@@ -211,7 +213,7 @@ try {
     await R.addLine({ videoId: 'v1', videoName: 'Zoo', text: 'Alright, so here we are', start: 0.55, end: 7.25 }, 'saved');
   });
   await page.reload();
-  await nav('句子');
+  await nav('复习');
   await page.getByRole('button', { name: '开始复习' }).first().click();
   await see(page.getByText('1 / 1', { exact: true }), '复习第一张');
   await metadata();
@@ -346,7 +348,7 @@ try {
   await step('R3 复习「掀开」改成单键 U：句子卡框里打 u 照常出字、不掀块', async () => {
     await setBox(BOX, { linguaclip_keys: { 'review.mask': { code: 'KeyU' } } });
     await page.reload();
-    await nav('句子');
+    await nav('复习');
     await page.getByRole('button', { name: '开始复习' }).first().click();
     await metadata();
     await see(block, '复习块');
@@ -366,7 +368,7 @@ try {
     });
     await setBox(BOX);
     await page.reload();
-    await nav('句子');
+    await nav('复习');
     await page.getByRole('button', { name: '开始复习' }).first().click();
     await metadata();
     await see(block, '复习块');
@@ -386,7 +388,7 @@ try {
     });
     await setBox(BOX);
     await page.reload();
-    await nav('句子');
+    await nav('复习');
     await page.getByRole('button', { name: '开始复习' }).first().click();
     await see(page.getByText('1 / 1', { exact: true }), '1/1');
     await metadata();

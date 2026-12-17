@@ -112,6 +112,11 @@ export function useWatchMarks(params: {
     return () => { active = false; unsub(); };
   }, [videoId]);
 
+  // 提示条换成新的或消失时清掉悬停：被点掉 / 换掉的那条收不到 mouseleave，不清的话之后每条提示都不再自动消失，
+  // A 键就一直当成「改成上一句」去挪早先的标记。
+  const toastOpId = toast?.opId;
+  useEffect(() => { setToastHovered(false); }, [toastOpId]);
+
   useEffect(() => {
     if (!toast || toastHovered) return;
     const timer = window.setTimeout(() => {

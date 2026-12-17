@@ -35,7 +35,7 @@ import { useWatchClock, useWatchLoop, watchLegend } from '../hooks/useWatchLoop'
 import { canAskTutor } from '../utils/aiTutor';
 import { WatchShadowOverlay, useWatchShadowing } from './ShadowingBar';
 import { useWatchChrome } from '../hooks/useWatchChrome';
-import { lightMenuItems, useLightPhrases } from '../pro/useLightPhrases';
+import { useLightPhrases } from '../pro/useLightPhrases';
 import { useWatchTurn } from '../hooks/useWatchTurn';
 import { markIdOf } from '../utils/watchMarksPure';
 
@@ -460,7 +460,8 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, hasR
             onToggleLoop={onToggleLoop} onToggleList={toggleList} onToggleFull={toggleFull} prefs={prefs} setPrefs={setPrefs}
             toggleAutoPause={toggleAutoPause} toggleBilingual={panels.toggleBilingual} speed={speed} setSpeed={setSpeed}
             ankiReady={ankiReady} ankiIdle={ankiStatus === 'idle'} toAnki={toAnki}
-            onAskTutor={tutorReady ? panels.openWatchTutor : undefined} maskItems={[...lightMenuItems(light.toggle, t('phrases.hints')), ...snap.items, ...maskItems]} keyOf={key} legend={legend}
+            onAskTutor={tutorReady ? panels.openWatchTutor : undefined} onSnap={snap.items.length ? snap.run : undefined}
+            phrases={light.toggle} maskItems={maskItems} keyOf={key} legend={legend}
           />
         </>
       )}
