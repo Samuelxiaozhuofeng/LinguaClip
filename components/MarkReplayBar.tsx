@@ -25,7 +25,7 @@ const helperBtnCls = 'press px-2.5 py-1 rounded-full text-xs text-white/90 hover
 export interface MarkHelperReplay {
   helped: boolean;
   ended: boolean;
-  dictationPlay: (fromRatio?: number, toRatio?: number, blind?: boolean) => void;
+  dictationPlay: (fromRatio?: number, toRatio?: number, blind?: boolean) => boolean; // false = 没放出去（视频不可用 / 被挡）
   markBlind: () => void;
   noteHelped: () => unknown;
   pauseAll: () => void; // 关循环、停邻句、暂停主视频，不重播

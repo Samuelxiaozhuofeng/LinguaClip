@@ -40,6 +40,8 @@ export interface UseVideoControllerReturn {
   togglePlay: () => void;
   handleProgressSeek: (e: React.ChangeEvent<HTMLInputElement>, sections: VideoSection[], currentSectionIndex: number, onSectionChange: (sectionIndex: number, subIndex: number) => void) => void;
   handleReplayCurrent: (autoAdvanceAfter?: boolean, fromRatio?: number, toRatio?: number, fromLoop?: boolean) => void;
+  playRange: (from: number, to: number) => boolean; // 拆开教我原声块：原样放这段秒数
+  stopRange: () => void;
 }
 
 export function useVideoController(params: UseVideoControllerParams): UseVideoControllerReturn {
@@ -79,7 +81,9 @@ export function useVideoController(params: UseVideoControllerParams): UseVideoCo
     setProgress,
     togglePlay,
     handleProgressSeek,
-    handleReplayCurrent
+    handleReplayCurrent,
+    playRange,
+    stopRange,
   } = useVideoPlayer({
     videoRef,
     subtitles,
@@ -118,7 +122,9 @@ export function useVideoController(params: UseVideoControllerParams): UseVideoCo
     setProgress,
     togglePlay,
     handleProgressSeek,
-    handleReplayCurrent
+    handleReplayCurrent,
+    playRange,
+    stopRange,
   };
 }
 

@@ -30,27 +30,42 @@ export function fitWindow(from: number, to: number, line: LineSpan): [number, nu
   return [Math.max(lo, from), to];
 }
 
-// Where the selected units sound. `words` = the record's words.json (ms), null = none.
-export function listenWindow(line: LineSpan, units: string[], sel: UnitSel, words: Word[] | null, retry?: SpanRetry): ListenWindow {
+// The selection's bare edges on the timed words, no room added (0..1 of the line): r0 / r1 = where its first unit
+// starts and its last unit ends; startOnWord / endOnWord = that edge is a whisper word's own edge (not shared out by
+// letters); `around` = the line's timed words. null = no word times, or they do not spell the line (not exact).
+export type ExactEdges = { r0: number; r1: number; startOnWord: boolean; endOnWord: boolean; around: Word[] };
+export function exactEdges(line: LineSpan, units: string[], sel: UnitSel, words: Word[] | null, retry?: SpanRetry): ExactEdges | null {
   const dur = line.end - line.start;
-  const at = (r: number) => line.start + r * dur;
   const from = Math.max(0, Math.min(sel.from, units.length - 1)), to = Math.max(from, Math.min(sel.to, units.length - 1));
   const around = dur > 0 ? wordsInLine(words, line.start, line.end) : undefined;
   // Units without a letter (a lone symbol) cannot be matched: left out, the rest still can.
   const keep = units.map((u, i) => ({ u, i })).filter(x => letterCount(x.u) > 0);
   const first = keep.findIndex(x => x.i >= from && x.i <= to);
   const last = keep.length - 1 - [...keep].reverse().findIndex(x => x.i >= from && x.i <= to);
-  if (around && first >= 0) {
-    const parts = keep.map(x => x.u);
-    const spans = wordSpans(parts, around) ?? retry?.(parts, around, dur) ?? null;
-    if (spans) {
-      const r0 = spans[first][0], r1 = spans[last][1];
-      const mid = !around.some(w => Math.abs(w.from - r0) < EPS) || !around.some(w => Math.abs(w.to - r1) < EPS);
-      const pad = mid ? MID_WORD_PAD_SEC : 0;
-      const [a, b] = fitWindow(at(r0) - WORD_LEAD_SEC - pad, at(r1) + WORD_TAIL_SEC + pad, line);
-      return { from: a, to: b, kind: 'exact' };
-    }
+  if (!around || first < 0) return null;
+  const parts = keep.map(x => x.u);
+  const spans = wordSpans(parts, around) ?? retry?.(parts, around, dur) ?? null;
+  if (!spans) return null;
+  const r0 = spans[first][0], r1 = spans[last][1];
+  return {
+    r0, r1, around,
+    startOnWord: around.some(w => Math.abs(w.from - r0) < EPS),
+    endOnWord: around.some(w => Math.abs(w.to - r1) < EPS),
+  };
+}
+
+// Where the selected units sound. `words` = the record's words.json (ms), null = none.
+export function listenWindow(line: LineSpan, units: string[], sel: UnitSel, words: Word[] | null, retry?: SpanRetry): ListenWindow {
+  const dur = line.end - line.start;
+  const at = (r: number) => line.start + r * dur;
+  const from = Math.max(0, Math.min(sel.from, units.length - 1)), to = Math.max(from, Math.min(sel.to, units.length - 1));
+  const edges = exactEdges(line, units, sel, words, retry);
+  if (edges) {
+    const pad = edges.startOnWord && edges.endOnWord ? 0 : MID_WORD_PAD_SEC;
+    const [a, b] = fitWindow(at(edges.r0) - WORD_LEAD_SEC - pad, at(edges.r1) + WORD_TAIL_SEC + pad, line);
+    return { from: a, to: b, kind: 'exact' };
   }
+  const around = dur > 0 ? wordsInLine(words, line.start, line.end) : undefined;
   // By letters: where the selection's letters sit among the line's.
   const counts = units.map(letterCount);
   const total = counts.reduce((s, n) => s + n, 0) || 1;

@@ -2,8 +2,9 @@
 // (docs/sync.md §6). Still a v1 `linguaclip-sync://` code: the WebDAV fields stay where
 // old phones read them, the AI part rides in optional `k` (AI config) / `r` (transcription
 // keys). Keys only ever travel inside this code / QR, never through WebDAV.
-import type { AIConfig, AIProfile, AiTiers } from '../types';
+import type { AIConfig, AIProfile, AiThinking, AiTiers } from '../types';
 import { AI_FEATURES, AI_PRESETS, DEFAULT_PROMPT, getAIConfig, isBadKey, normalizeBaseUrl, providerOf, saveAIConfig, setCachedModels } from './aiConfig';
+import { isThinkingLevel } from './aiThinking';
 import { getTranscribeConfig, saveTranscribeConfig, type TranscribeConfig, type TranscribeMode } from './transcribeConfig';
 import { PAIR_PREFIX, base64UrlToUtf8, decodePairCode, pairPayload, utf8ToBase64Url, type PairConfig } from './syncConfig';
 
@@ -28,11 +29,18 @@ function strMap<K extends string>(v: unknown, keys: readonly K[]): Partial<Recor
   return Object.keys(out).length ? out : undefined;
 }
 
+function cleanThinking(v: unknown): AiThinking | undefined {
+  if (!isObj(v)) return undefined;
+  const out: AiThinking = {};
+  for (const k of TIERS) { const x = v[k]; if (isThinkingLevel(x)) out[k] = x; }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function cleanProfile(v: unknown): AIProfile | undefined {
   if (!isObj(v)) return undefined;
   const p: AIProfile = {
     baseUrl: fullStr(v.baseUrl)?.trim(), apiKey: fullStr(v.apiKey)?.trim(), model: fullStr(v.model)?.trim(), segmentModel: fullStr(v.segmentModel)?.trim(),
-    featureModels: strMap(v.featureModels, AI_FEATURES), tiers: strMap(v.tiers, TIERS),
+    featureModels: strMap(v.featureModels, AI_FEATURES), tiers: strMap(v.tiers, TIERS), thinking: cleanThinking(v.thinking),
   };
   if (p.apiKey && isBadKey(p.apiKey)) p.apiKey = undefined;
   const kept = Object.fromEntries(Object.entries(p).filter(([, x]) => x !== undefined)) as AIProfile;
@@ -52,6 +60,7 @@ export function cleanAiForPair(v: unknown): Partial<AIConfig> | null {
   for (const k of FLAGS) if (typeof v[k] === 'boolean') out[k] = v[k] as boolean;
   const fm = strMap(v.featureModels, AI_FEATURES); if (fm) out.featureModels = fm;
   const tiers = strMap(v.tiers, TIERS); if (tiers) out.tiers = tiers;
+  const thinking = cleanThinking(v.thinking); if (thinking) out.thinking = thinking;
   if (isObj(v.limits)) {
     const lim: NonNullable<AIConfig['limits']> = {};
     for (const k of ['segment', 'breakdown', 'cloze'] as const) {

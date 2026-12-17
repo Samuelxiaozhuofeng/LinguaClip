@@ -43,6 +43,8 @@ export interface UseVideoPlayerReturn {
   togglePlay: () => void;
   handleProgressSeek: (e: React.ChangeEvent<HTMLInputElement>, sections: any[], currentSectionIndex: number, onSectionChange: (index: number, subIndex: number) => void) => void;
   handleReplayCurrent: (autoAdvanceAfter?: boolean, fromRatio?: number, toRatio?: number, fromLoop?: boolean) => void;
+  playRange: (from: number, to: number) => boolean;
+  stopRange: () => void;
 }
 
 export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerReturn {
@@ -304,6 +306,31 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
   }, [subtitles, currentSubtitleIndex, videoRef, onShouldAutoAdvanceChange, playbackSpeed, clearTempSlow]);
   playLineRef.current = () => handleReplayCurrent(false, 0, undefined, true);
 
+  // 拆开教我原声块（docs/breakdown.md「每块用影片原声」）：原样放 [from, to] 秒，不加留白；false = 视频不可用。
+  // stopRange 只停自己放出去、还在响的那段（别的播放不碰）。
+  const rangeEndRef = useRef<number | null>(null);
+  const playRange = useCallback((from: number, to: number): boolean => {
+    const v = videoRef.current;
+    if (!v || v.error || !(to > from)) return false;
+    clearLoop();
+    clearTempSlow();
+    v.currentTime = Math.max(0, from);
+    stopAtRef.current = to;
+    rangeEndRef.current = to;
+    setIsPlaying(true);
+    v.play().catch(() => setIsPlaying(false));
+    onShouldAutoAdvanceChange?.(false);
+    return true;
+  }, [videoRef, clearTempSlow, onShouldAutoAdvanceChange]);
+  const stopRange = useCallback(() => {
+    const mine = rangeEndRef.current !== null && stopAtRef.current === rangeEndRef.current;
+    rangeEndRef.current = null;
+    if (!mine) return;
+    stopAtRef.current = null;
+    videoRef.current?.pause();
+    setIsPlaying(false);
+  }, [videoRef]);
+
   const togglePlay = useCallback(() => {
     if (!videoRef.current) return;
 
@@ -378,6 +405,8 @@ export function useVideoPlayer(params: UseVideoPlayerParams): UseVideoPlayerRetu
     setProgress,
     togglePlay,
     handleProgressSeek,
-    handleReplayCurrent
+    handleReplayCurrent,
+    playRange,
+    stopRange,
   };
 }

@@ -20,13 +20,16 @@ const note = 'max-w-2xl w-full px-4 py-3 rounded-xl bg-shade text-left text-[15p
 const MarkBreakdownDrill: React.FC<{
   videoId: string; text: string; start: number; end: number; ja: boolean; busy: boolean;
   pauseMain: () => void;
-  onPlayLine: (fromRatio?: number, toRatio?: number) => void; // 藏着字幕放这一句（或其中一段）
+  onPlayLine: (fromRatio?: number, toRatio?: number) => boolean; // 藏着字幕放这一句（或其中一段）；false = 没放出去
   onLookup: (word: string) => void;
   onClose: () => void; // 退出拆句：字幕档不变
   onBack: () => void;  // 回到回听：关卡 + 亮出这句字幕
 }> = p => {
   const t = useT();
-  const d = useMarkBreakdownDrill({ videoId: p.videoId, text: p.text, start: p.start, end: p.end, busy: p.busy, pauseMain: p.pauseMain });
+  const d = useMarkBreakdownDrill({
+    videoId: p.videoId, text: p.text, start: p.start, end: p.end, busy: p.busy, pauseMain: p.pauseMain,
+    playOriginal: (from, to) => p.onPlayLine(from, to),
+  });
   const jaRef = useRef<HTMLInputElement | null>(null);
   const { active, last } = d;
   const step = active ? active.steps[active.step] : null;
@@ -89,7 +92,7 @@ const MarkBreakdownDrill: React.FC<{
         <span className="inline-flex items-center gap-2 text-xs text-mute">
           <Scissors size={12} />
           {active
-            ? <>{t('studio.breakdownStep', { current: active.step + 1, total: active.steps.length })} · {last ? t('studio.breakdownOriginal') : t('studio.breakdownClean')}</>
+            ? <>{t('studio.breakdownStep', { current: active.step + 1, total: active.steps.length })} · {last || d.blockOriginal ? t('studio.breakdownOriginal') : t('studio.breakdownClean')}</>
             : t('studio.breakdown')}
         </span>
         <div className="flex items-center gap-1">

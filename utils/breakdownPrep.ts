@@ -81,13 +81,14 @@ export function parseBatchResponse(content: string, lines: string[]): (Breakdown
 const skipOuterRetry = (err: unknown): boolean =>
   err instanceof AiError && (err.code === 'no_config' || err.code === 'daily_cap' || err.code === 'aborted' || err.code === 'http');
 
-async function askBatch(lines: string[], lang: 'zh' | 'en'): Promise<(Breakdown | null)[]> {
+// retries: the client's own 429 / 5xx retry (the import job / shelf keep 1; mark prep passes 0 = never retried).
+export async function askBatch(lines: string[], lang: 'zh' | 'en', retries = 1): Promise<(Breakdown | null)[]> {
   const { content } = await chat({
     feature: 'breakdown',
     messages: [{ role: 'user', content: batchPrompt(lines, lang) }],
     timeoutMs: REQUEST_TIMEOUT_MS,
     background: true,
-    retries: 1,
+    retries,
   });
   return parseBatchResponse(content, lines);
 }
@@ -99,6 +100,32 @@ export async function loadBreakdownCache(recordId: string): Promise<BreakdownCac
 // The prepared answer for one line, whatever language it was prepared in.
 export async function cachedBreakdown(recordId: string, lineText: string): Promise<Breakdown | null> {
   return (await loadBreakdownCache(recordId))?.lines[keyOf(lineText)] ?? null;
+}
+
+// --- Writing the cache: one chain per video, so the import job, the shelf and mark prep (utils/markPrep.ts) never
+// overwrite each other. Each write reads the latest file, adds only lines it does not have, then writes it back. ---
+
+const writeChains = new Map<string, Promise<void>>();
+const dropped = new Set<string>(); // the record's files are going to the Trash: no write may put the file back
+
+// `otherLang`: the file holds the other note language — 'replace' starts it afresh (a job asked in this language),
+// 'skip' leaves it alone. `ok` is checked right before writing (a cancelled job, a line that is gone).
+export function mergeBreakdownCache(
+  recordId: string, lang: 'zh' | 'en', add: Record<string, Breakdown>, otherLang: 'replace' | 'skip', ok: () => boolean = () => true,
+): Promise<void> {
+  const run = (writeChains.get(recordId) ?? Promise.resolve()).then(async () => {
+    if (dropped.has(recordId) || !ok()) return;
+    const latest = await loadBreakdownCache(recordId);
+    if (latest && latest.lang !== lang && otherLang === 'skip') return;
+    const cache: BreakdownCache = latest && latest.lang === lang ? latest : { v: 1, lang, lines: {} };
+    let added = !latest || latest.lang !== lang;
+    for (const [k, b] of Object.entries(add)) if (!cache.lines[k]) { cache.lines[k] = b; added = true; }
+    if (!added || dropped.has(recordId) || !ok()) return;
+    await writeCacheText(recordId, 'breakdown', JSON.stringify(cache));
+  }).catch(() => {});
+  writeChains.set(recordId, run);
+  void run.then(() => { if (writeChains.get(recordId) === run) writeChains.delete(recordId); });
+  return run;
 }
 
 // --- Running jobs: module-level so leaving the shelf does not stop them ---
@@ -115,10 +142,16 @@ export function getPrepJob(recordId: string): PrepJob | undefined {
 // Before a record's files go to the Trash: stop saving, and wait out a write
 // already on its way so it cannot put the file back afterwards.
 export async function cancelPrep(recordId: string): Promise<void> {
+  dropped.add(recordId);
   const job = jobs.get(recordId);
-  if (!job) return;
-  job.cancelled = true;
-  await job.saving;
+  if (job) job.cancelled = true;
+  await job?.saving;
+  await writeChains.get(recordId);
+}
+
+// The record is in use again (a new job, marks being prepared while watching it): writes may land again.
+export function allowPrepWrites(recordId: string): void {
+  dropped.delete(recordId);
 }
 
 export function subscribePrep(fn: () => void): () => void {
@@ -130,6 +163,7 @@ export function subscribePrep(fn: () => void): () => void {
 // saving after every batch so practice can use a half-done job.
 export async function prepareBreakdowns(recordId: string, subtitleText: string, lang: 'zh' | 'en'): Promise<void> {
   if (jobs.has(recordId)) return;
+  allowPrepWrites(recordId);
   const job: PrepJob = { done: 0, total: 0 };
   jobs.set(recordId, job);
   notify();
@@ -141,12 +175,11 @@ export async function prepareBreakdowns(recordId: string, subtitleText: string, 
     for (let i = 0; i < missing.length; i += PREP_BATCH_LINES) batches.push(missing.slice(i, i + PREP_BATCH_LINES));
     job.total = batches.length;
     notify();
-    // Writes are chained so an older snapshot never lands after a newer one.
+    // Each batch is merged into the latest file (mergeBreakdownCache): lines others wrote meanwhile stay.
     job.saving = Promise.resolve();
-    const save = () => {
+    const save = (add: Record<string, Breakdown>) => {
       if (job.cancelled) return;
-      const body = JSON.stringify(cache);
-      job.saving = job.saving!.then(() => (job.cancelled ? undefined : writeCacheText(recordId, 'breakdown', body))).catch(() => {});
+      job.saving = mergeBreakdownCache(recordId, lang, add, 'replace', () => !job.cancelled);
     };
     await Promise.all(batches.map(lines => withAiSlot('breakdown', async () => {
       if (job.cancelled) return;
@@ -156,8 +189,9 @@ export async function prepareBreakdowns(recordId: string, subtitleText: string, 
           try { answers = await askBatch(lines, lang); } catch { /* these lines fall back to asking on click */ }
         }
       }
-      answers.forEach((a, i) => { if (a) cache.lines[lines[i]] = a; });
-      if (answers.some(Boolean)) save();
+      const add: Record<string, Breakdown> = {};
+      answers.forEach((a, i) => { if (a) add[lines[i]] = cache.lines[lines[i]] = a; });
+      if (answers.some(Boolean)) save(add);
       job.done++;
       notify();
     })));

@@ -108,6 +108,8 @@ export interface AnkiConfig {
 // One provider's own settings, kept so switching providers back and forth on the
 // phone does not lose a key or the model picks (mobile/settings/AiSection.tsx).
 export type AiTiers = { fast?: string; tutor?: string; batch?: string };
+// Per-tier thinking level (utils/aiThinking.ts); unset = low.
+export type AiThinking = Partial<Record<'fast' | 'tutor' | 'batch', 'low' | 'medium' | 'high' | 'default'>>;
 
 export interface AIProfile {
   baseUrl?: string;
@@ -116,6 +118,7 @@ export interface AIProfile {
   segmentModel?: string;
   featureModels?: AIConfig['featureModels'];
   tiers?: AiTiers;
+  thinking?: AiThinking;
   models?: string[]; // last fetched model list
 }
 
@@ -129,9 +132,12 @@ export interface AIConfig {
   provider?: 'openai' | 'claude' | 'gemini' | 'custom'; // phone AI tab preset (utils/aiConfig.ts AI_PRESETS)
   featureModels?: Partial<Record<'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords', string>>; // per-job model; empty = fallback (aiConfig.modelFor)
   tiers?: AiTiers;      // three-tier model routing: fast / tutor / batch (utils/aiConfig.ts)
+  thinking?: AiThinking; // per-tier reasoning_effort level, whitelisted models only (utils/aiThinking.ts)
   profiles?: Partial<Record<'openai' | 'claude' | 'gemini' | 'custom', AIProfile>>; // what each provider had when the phone switched away from it
   autoBreakdown?: boolean; // prepare breakdowns as soon as an import finishes
   breakdownSounds?: boolean; // breakdowns also point out what makes the line hard to hear (docs/breakdown.md); default on
+  breakdownVoice?: 'tts' | 'original'; // 拆开教我每块放什么：标准发音（缺省）/ 影片原声（docs/breakdown.md）
+  markPrepBreakdown?: boolean; // 看剧 S / A 新增标记后在后台预先拆好（docs/breakdown.md）；默认开
   autoCloze?: boolean;     // prepare cloze blanks as soon as an import finishes
   autoKeywords?: boolean; // this episode's keywords after an import (utils/keywordPrep.ts)
   autoPhrases?: boolean; // the reader finds this episode's phrases (utils/phrasePrep.ts)

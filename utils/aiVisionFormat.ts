@@ -111,6 +111,7 @@ export type BuiltVisionReq = {
   url: string;
   headers: Record<string, string>;
   body: string;
+  sentThinking?: boolean; // body carries reasoning_effort: a 400 resends once without it (docs/ai-providers.md)
   parse: (raw: unknown) => { content: string; model: string; usage?: RawVisionUsage };
 };
 

@@ -33,7 +33,7 @@ await build({
           export const useEffect = () => {};
         `,
       }));
-      b.onResolve({ filter: /\/(aiDrills|breakdownPrep|speech|tts\/route|i18n)$/ }, a => ({ path: a.path, namespace: 'stub' }));
+      b.onResolve({ filter: /\/(aiDrills|breakdownPrep|speech|tts\/route|i18n|breakdownOriginal|wordTimes)$/ }, a => ({ path: a.path, namespace: 'stub' }));
       b.onLoad({ filter: /aiDrills$/, namespace: 'stub' }, () => ({ contents: `
         export const BREAKDOWN_MIN_WORDS = 5;
         export const askBreakdown = async () => ({ lang: 'es', points: [] });
@@ -42,6 +42,9 @@ await build({
         export const spaceWords = t => t.split(' ');
         export const buildSteps = () => [{ text: 'paso uno' }, { text: 'paso dos' }, { text: 'la frase entera' }];
       ` }));
+      // Clean voice only here (the original-audio blocks are test-breakdown-original.mjs's).
+      b.onLoad({ filter: /breakdownOriginal$/, namespace: 'stub' }, () => ({ contents: 'export const breakdownVoiceOriginal = () => false; export const blockWindow = () => null;' }));
+      b.onLoad({ filter: /wordTimes$/, namespace: 'stub' }, () => ({ contents: 'export const loadWords = async () => null;' }));
       b.onLoad({ filter: /breakdownPrep$/, namespace: 'stub' }, () => ({ contents: 'export const cachedBreakdown = async () => null;' }));
       b.onLoad({ filter: /route$/, namespace: 'stub' }, () => ({ contents: 'export const isCustomTtsActive = () => true;' }));
       b.onLoad({ filter: /i18n$/, namespace: 'stub' }, () => ({ contents: "export const getLang = () => 'zh';" }));

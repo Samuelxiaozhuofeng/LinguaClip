@@ -123,7 +123,7 @@ const Studio: React.FC = () => {
   // Active across LISTENING and INPUT so breakdown can start while playing; leaving
   // (feedback, seek, new line) drops any breakdown, so a late AI answer cannot land elsewhere.
   const canType = !isBlur && (mode === PracticeMode.INPUT || mode === PracticeMode.LISTENING);
-  const bd = useBreakdown(canType ? currentSub : undefined, videoId);
+  const bd = useBreakdown(canType ? currentSub : undefined, videoId, { playRange: actions.onPlayRange, stopRange: actions.onStopRange });
 
   const timedWords = useTimedWords(videoId, currentSub?.startTime ?? 0, currentSub?.endTime ?? 0);
   const bdActive = bd.state.status === 'active' ? bd.state : null;
@@ -380,7 +380,7 @@ const Studio: React.FC = () => {
                 <div className="w-full flex flex-col items-center gap-4">
                   <div className="flex items-center gap-3 text-xs text-mute">
                     <span className="inline-flex items-center gap-1.5"><Scissors size={12} /> {t('studio.breakdownStep', { current: bdActive.step + 1, total: bdActive.steps.length })}</span>
-                    <span>{bdLast ? t('studio.breakdownOriginal') : t('studio.breakdownClean')}</span>
+                    <span>{bdLast || bd.stepOriginal ? t('studio.breakdownOriginal') : t('studio.breakdownClean')}</span>
                     <Btn size="sm" flat onClick={bd.cancel} title={t('studio.breakdownQuitTitle')}>{t('studio.breakdownQuit')}</Btn>
                   </div>
                   <DictationLine

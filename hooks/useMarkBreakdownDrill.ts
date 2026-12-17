@@ -1,8 +1,10 @@
 // 回听「拆开教我」一块块练的取数与块发音（docs/relisten.md「回听里的求助入口」）：先读提前拆好的缓存（只西文），再现问，结果只在内存；
-// 每块用 utils/speech 的标准发音（付费发音按需合成、silent 不留），换句 / 关卡 / 卸载时停掉并释放，迟到的结果丢掉。不写任何数据。
+// 每块用 utils/speech 的标准发音（付费发音按需合成、silent 不留），换句 / 关卡 / 卸载时停掉并释放，迟到的结果丢掉；
+// 设置「每块用影片原声」且这块算得准（utils/breakdownOriginal.ts）时改放主视频里这段原声。不写任何数据。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { askBreakdown, askSounds, breakdownUnits, soundsOn, type Breakdown, type BreakdownPoint, type BreakdownStep } from '../utils/aiDrills';
 import { cachedBreakdown } from '../utils/breakdownPrep';
+import { breakdownMemoKey, getBreakdownMemo, setBreakdownMemo } from '../utils/breakdownMemo';
 import { canAskTutor } from '../utils/aiTutor';
 import { getLang } from '../utils/i18n';
 import { hasKana, useJaVersion } from '../utils/japanese';
@@ -11,6 +13,8 @@ import { type Clip, loadClip, playClip, releaseClip, stopClip } from '../utils/s
 import { isCustomTtsActive } from '../utils/tts/route';
 import type { Word } from '../utils/resegment';
 import { loadWords } from '../utils/wordTimes';
+import { blockWindow, breakdownVoiceOriginal } from '../utils/breakdownOriginal';
+import { jaRetry } from '../utils/wordTimesJa';
 import { listenHost } from './useListenSel';
 import { bindShadowHush, cardHoldsSound } from './markShadowGuard';
 
@@ -18,10 +22,11 @@ export type MarkDrillState =
   | { status: 'loading' | 'dict' | 'short' | 'no_ai' | 'failed' }
   | { status: 'active'; steps: BreakdownStep[]; step: number; reviewing: boolean; sounds?: BreakdownPoint[] };
 
-// This session's answers (Japanese is never cached on disk; neither is a fresh answer here): per video, units and UI language.
-const memo = new Map<string, Breakdown>();
 
-export function useMarkBreakdownDrill(o: { videoId: string; text: string; start: number; end: number; busy: boolean; pauseMain: () => void }) {
+export function useMarkBreakdownDrill(o: {
+  videoId: string; text: string; start: number; end: number; busy: boolean; pauseMain: () => void;
+  playOriginal: (fromRatio: number, toRatio: number) => boolean; // 主视频放这句的一段；false = 没放出去
+}) {
   const { videoId, text, start, end } = o;
   const jaVersion = useJaVersion();
   const jaV = hasKana(text) ? jaVersion : 0; // a Western line never splits differently: no re-ask when the dictionary changes
@@ -32,6 +37,8 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
   const clips = useRef(new Map<number, Promise<Clip | null>>());
   const lang = useRef('');
   const want = useRef(-1); // the step whose clip should sound when it arrives
+  const points = useRef<BreakdownPoint[]>([]);
+  const origOn = useRef(false); // the last block sound was the video's own: stopping it = pausing the main video
   const busyRef = useRef(o.busy);
   busyRef.current = o.busy;
 
@@ -48,12 +55,13 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
     const live = () => mine === seq.current;
     const go = (data: Breakdown) => {
       lang.current = data.lang;
+      points.current = data.points;
       setState({ status: 'active', steps: drillSteps(text, units!, data.points), step: 0, reviewing: false, sounds: soundsOn() ? data.sounds : undefined });
     };
     void (async () => {
       setState({ status: 'loading' });
-      const key = units && `${videoId}\n${getLang()}\n${units.join('\u0001')}`;
-      const mem = key ? memo.get(key) : undefined;
+      const key = units && breakdownMemoKey(videoId, getLang(), units);
+      const mem = key ? getBreakdownMemo(key) : undefined;
       if (mem) { go(mem); return; }
       // The prepared cache is keyed by spaceWords: Western lines only.
       const prepared = !hasKana(text) ? await cachedBreakdown(videoId, text).catch(() => null) : null;
@@ -63,7 +71,7 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
         if (!(soundsOn() && prepared.sounds === undefined && canAskTutor())) return;
         const extra = await askSounds(units, getLang()).catch(() => null);
         if (!live() || !extra) return;
-        if (key) memo.set(key, { ...prepared, sounds: extra });
+        if (key) setBreakdownMemo(key, { ...prepared, sounds: extra });
         setState(s => (s.status === 'active' ? { ...s, sounds: extra } : s));
         return;
       }
@@ -72,7 +80,7 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
       const fresh = await askBreakdown(units!, getLang()).catch(() => null);
       if (!live()) return;
       if (!fresh) { setState({ status: canAskTutor() ? 'failed' : 'no_ai' }); return; }
-      memo.set(key!, fresh);
+      setBreakdownMemo(key!, fresh);
       go(fresh);
     })();
     return () => { seq.current++; dropClips(); };
@@ -118,13 +126,24 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
   const active = state.status === 'active' ? state : null;
   const last = !!active && active.step === active.steps.length - 1;
 
+  // Setting 「每块用影片原声」: where block i sounds in the video, or null = the clean voice.
+  const winOf = (i: number) => (breakdownVoiceOriginal() && units && points.current[i] && end > start
+    ? blockWindow({ start, end }, units, points.current[i], words, jaRetry(text)) : null);
+
   // Plays the current block's clean voice; false on the last step (the whole line), which the caller plays from the video.
   const playBlock = (): boolean => {
     if (!active || last) return false;
     if (o.busy || listenHost().busy()) return true;
     listenHost().yieldToMain(); // an open lookup card and anything else sounding goes quiet first
-    o.pauseMain();
+    o.pauseMain(); // also stops a block still sounding from the video
     const i = active.step;
+    const win = winOf(i);
+    if (win) {
+      want.current = -1;
+      stopClip();
+      if (o.playOriginal((win.from - start) / (end - start), (win.to - start) / (end - start))) { origOn.current = true; return true; }
+    }
+    origOn.current = false;
     want.current = i;
     const mine = seq.current;
     void clipFor(i, active.steps[i].text).then(c => {
@@ -137,12 +156,16 @@ export function useMarkBreakdownDrill(o: { videoId: string; text: string; start:
   // false once the last step is done.
   const next = (): boolean => {
     if (!active || last) return false;
-    want.current = -1;
-    stopClip();
+    silence();
     setState(s => (s.status === 'active' ? { ...s, step: s.step + 1, reviewing: false } : s));
     return true;
   };
-  const silence = () => { want.current = -1; stopClip(); };
+  const silence = () => {
+    want.current = -1;
+    stopClip();
+    if (origOn.current) { origOn.current = false; o.pauseMain(); }
+  };
 
-  return { state, active, last, units, differs, playBlock, review, next, silence, retry: () => setAttempt(a => a + 1) };
+  const blockOriginal = !!active && !last && !!winOf(active.step);
+  return { state, active, last, units, differs, blockOriginal, playBlock, review, next, silence, retry: () => setAttempt(a => a + 1) };
 }

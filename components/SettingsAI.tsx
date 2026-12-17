@@ -11,6 +11,7 @@ import { Btn, Field, Seg, Stamp, inputCls } from './ui';
 import SettingsFold from './SettingsFold';
 import { highlightCls, SettingsCard, SettingsPageHeader } from './SettingsRows';
 import { AiAfterImportFold } from './SettingsAIImport';
+import { AiThinkingLevels } from './SettingsAIThinking';
 import SettingsPicture from './SettingsPicture';
 import { SyncPairModal } from './SyncPairModal';
 import { getSyncConfig } from '../utils/syncConfig';
@@ -79,7 +80,7 @@ export interface SettingsAIProps {
 
 // Settings → AI (docs/settings.md, docs/ai-providers.md):
 // Top optional banner (quiet "ready" bar once connected), Connection card (provider / URL / key / fast model),
-// folded Model tiers + usage + advanced (incl. segment model), and folded Auto-tidy after import (6 switches).
+// folded Model tiers + thinking levels + usage + advanced (incl. segment model), and folded Auto-tidy after import (6 switches).
 const SettingsAI: React.FC<SettingsAIProps> = ({
   config,
   onPatch,
@@ -329,6 +330,8 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
               </Field>
             </div>
           </div>
+
+          <AiThinkingLevels config={config} onPatch={onPatch} highlighted={highlightId === 's-ai-thinking'} />
 
           <div id="s-ai-segment" className={`scroll-mt-10 ${highlightCls(highlightId === 's-ai-segment')}`}>
             <Field label={t('settingsAI.segmentModel')} hint={t('settingsAI.segmentModelHint')}>

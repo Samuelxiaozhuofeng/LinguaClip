@@ -124,6 +124,23 @@ export const AiAfterImportFold: React.FC<{
             highlighted={highlightId === 's-ai-breakdown-sounds'}
             onChange={(v) => onPatch({ breakdownSounds: v })}
           />
+          <SettingControlRow id="s-ai-breakdown-voice" highlighted={highlightId === 's-ai-breakdown-voice'}
+            label={t('settingsAI.breakdownVoice')} hint={t('settingsAI.breakdownVoiceHint')}>
+            <div className={aiReady ? '' : 'opacity-50 pointer-events-none'} aria-disabled={!aiReady || undefined}>
+              <Seg<'tts' | 'original'> size="sm" value={config.breakdownVoice === 'original' ? 'original' : 'tts'}
+                onChange={v => onPatch({ breakdownVoice: v })}
+                options={(['tts', 'original'] as const).map(v => ({ value: v, label: t(`settingsAI.breakdownVoice_${v}`) }))} />
+            </div>
+          </SettingControlRow>
+          <SettingSwitchRow
+            id="s-ai-mark-prep"
+            label={t('settingsAI.markPrep')}
+            hint={t('settingsAI.markPrepHint')}
+            checked={config.markPrepBreakdown !== false}
+            disabled={!aiReady}
+            highlighted={highlightId === 's-ai-mark-prep'}
+            onChange={(v) => onPatch({ markPrepBreakdown: v })}
+          />
           <SettingSwitchRow
             id="s-ai-ja-check"
             label={t('settingsAI.jaCheck')}

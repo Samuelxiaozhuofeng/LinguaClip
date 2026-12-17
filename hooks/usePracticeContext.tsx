@@ -57,6 +57,8 @@ export interface PracticeContextActions {
   onReplayCurrent: (autoAdvanceAfter?: boolean, fromRatio?: number, toRatio?: number, fromLoop?: boolean) => void;
   onToggleLoop: () => void;
   onSetStepReplay: (play: (() => void) | null) => void; // non-null: replays call this instead
+  onPlayRange: (from: number, to: number) => boolean | null; // 拆开教我原声块：原样放这段；false = 视频不可用，null = Anki 录音中不放
+  onStopRange: () => void; // 停掉上面放出去、还在响的那段
   onSkip: (direction: 'prev' | 'next') => void;
   onProgressSeek: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onToggleSaveCurrent: () => void;

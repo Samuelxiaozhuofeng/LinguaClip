@@ -272,6 +272,8 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     findAll(node.props?.children, pred, out);
     return out;
   };
+  // Model pickers only (the thinking-level dropdowns sit between the tiers and the segment model).
+  const isModelSelect = n => n.type === 'select' && !String(n.props['aria-label'] ?? '').includes(UI.t('settingsAI.thinking'));
   const applyPatch = (patch) => {
     const next = { ...UI.getAIConfig(), ...patch };
     setCfg(next);
@@ -285,7 +287,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini'], advancedOpen: true,
   }));
   // Order in SettingsAI when advanced fold is open: [0]=tiers.fast, [1]=tiers.tutor, [2]=tiers.batch, [3]=segmentModel
-  const segSelect = findAll(segTree, n => n.type === 'select')[3];
+  const segSelect = findAll(segTree, isModelSelect)[3];
   assert.equal(segSelect.props.value, 'gpt-4o-mini', 'SettingsAI segmentModel picker surfaces legacy segmentModel');
   segSelect.props.onChange({ target: { value: 'gpt-4.1-mini' } });
   assert.equal(UI.getAIConfig().segmentModel, '', 'changing line-splitting model clears legacy segmentModel');
@@ -301,7 +303,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
     cachedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini', 'o3-mini'], advancedOpen: true,
   }));
-  const selects = findAll(aiTree, n => n.type === 'select');
+  const selects = findAll(aiTree, isModelSelect);
   // Order in SettingsAI (with advanced fold open): [0]=tiers.fast, [1]=tiers.tutor, [2]=tiers.batch
   assert.equal(selects[0].props.value, 'gpt-4o');
   assert.equal(selects[2].props.value, 'gpt-4o-mini', 'tiers.batch picker surfaces legacy segmentModel to match modelFor');
@@ -317,7 +319,7 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
     cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], advancedOpen: true,
   }));
-  const selects2 = findAll(aiTree2, n => n.type === 'select');
+  const selects2 = findAll(aiTree2, isModelSelect);
   selects2[1].props.onChange({ target: { value: 'o3-mini' } });
   assert.equal(UI.getAIConfig().segmentModel, '', 'setting tiers.tutor clears legacy segmentModel');
   assert.equal(UI.modelFor('breakdown'), 'o3-mini');
@@ -326,8 +328,16 @@ assert.deepEqual(swBackClaude.config.tiers, { fast: 'claude-haiku', tutor: 'clau
     config: UI.getAIConfig(), onPatch: applyPatch, onReplace: setCfg,
     cachedModels: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], advancedOpen: true,
   }));
-  findAll(aiTree3, n => n.type === 'select')[1].props.onChange({ target: { value: '' } });
+  findAll(aiTree3, isModelSelect)[1].props.onChange({ target: { value: '' } });
   assert.equal(UI.modelFor('breakdown'), 'gpt-4o', 'clearing tiers.tutor falls back to main model, never legacy segmentModel');
+
+  // (b2) Thinking levels: three dropdowns (everyday / tutor / batch), unset shows low, a pick patches only that tier.
+  const thinkSel = findAll(aiTree3, n => n.type === 'select' && !isModelSelect(n));
+  assert.equal(thinkSel.length, 3);
+  assert.deepEqual(thinkSel.map(n => n.props.value), ['low', 'low', 'low']);
+  thinkSel[1].props.onChange({ target: { value: 'default' } });
+  assert.deepEqual(UI.getAIConfig().thinking, { tutor: 'default' });
+  assert.equal(UI.modelFor('breakdown'), 'gpt-4o', 'picking a thinking level leaves models alone');
 
   // (c) Mobile AiSection: editing Default Model syncs tiers.fast when present (restored desktop backup).
   setCfg({

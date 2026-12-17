@@ -10,6 +10,7 @@ import {
   subscribeWatchMarks, toggleWatchMark, undoWatchMark, updateWatchMarkStatus,
   type MarkLine, type MarkUndo, type WatchMark,
 } from '../utils/watchMarks';
+import { abandonMarkPrep, dropMarkPrep, queueMarkPrep } from '../utils/markPrep';
 
 export type MarkToastKind =
   | 'added'
@@ -70,6 +71,8 @@ export function useWatchMarks(params: {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
   }, []);
+  // 标记后预先拆好（utils/markPrep.ts）：离开看剧页 / 换视频时没发出去的丢掉。
+  useEffect(() => () => abandonMarkPrep(videoId), [videoId]);
 
   const refreshMarks = useCallback(() => {
     let active = true;
@@ -191,6 +194,7 @@ export function useWatchMarks(params: {
             lineIndex: curAt, undo: res.undo, canSwitchPrev: curAt > 0,
           });
           maybeAddReview(opId, sub);
+          queueMarkPrep(videoId, sub.text);
         } else if (res.action === 'requeued') {
           showToast({
             opId, kind: 'requeued', markId: res.mark.id, start: res.mark.start, text: res.mark.text,
@@ -198,6 +202,7 @@ export function useWatchMarks(params: {
           });
         } else {
           // 取消标记永远不碰复习卡（不变量 1）。
+          dropMarkPrep(videoId, sub.text);
           showToast({
             opId, kind: 'removed', markId: res.mark.id, start: res.mark.start, text: res.mark.text,
             undo: res.undo, canSwitchPrev: false,
@@ -216,6 +221,7 @@ export function useWatchMarks(params: {
     if (!sub) return;
     canceledOpsRef.current.add(active.opId);
     if (active.cardRes) void undoAddLine(active.cardRes, 'saved').catch(console.error);
+    if (active.text) dropMarkPrep(videoId, active.text);
     try {
       const toLine: MarkLine = { start: sub.startTime, end: sub.endTime, text: sub.text };
       const res = await shiftWatchMark(videoId, { fromUndo: active.undo, toLine, session, srt, lines: markLines });
@@ -229,6 +235,7 @@ export function useWatchMarks(params: {
           lineIndex: toIdx, undo: res.undo, canSwitchPrev: toIdx > 0,
         });
         maybeAddReview(opId, sub);
+        queueMarkPrep(videoId, sub.text);
       } else {
         showToast({ opId, kind: 'prev_already', markId: res.mark.id, start: res.mark.start, text: res.mark.text });
       }
@@ -268,6 +275,7 @@ export function useWatchMarks(params: {
             lineIndex: prevIdx, undo: res.undo, canSwitchPrev: prevIdx > 0,
           });
           maybeAddReview(opId, sub);
+          queueMarkPrep(videoId, sub.text);
         } else if (res.action === 'requeued') {
           showToast({
             opId, kind: 'requeued', markId: res.mark.id, start: res.mark.start, text: res.mark.text,
@@ -307,6 +315,7 @@ export function useWatchMarks(params: {
       if (!active || !active.undo) return;
       canceledOpsRef.current.add(active.opId);
       if (active.cardRes) void undoAddLine(active.cardRes, 'saved').catch(console.error);
+      if (active.kind !== 'removed' && active.text) dropMarkPrep(videoId, active.text);
       try {
         const res = await undoWatchMark(videoId, active.undo, { srt, lines: markLines });
         if (!aliveRef.current) return;

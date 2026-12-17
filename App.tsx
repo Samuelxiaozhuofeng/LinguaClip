@@ -158,7 +158,7 @@ export default function App() {
   const {
     videoRef, videoSrc, setVideoSrc, isPlaying, volume, playbackSpeed, slowReplay, lineSlowed, speedFlash, progress,
     setIsPlaying, setVolume, setPlaybackSpeed, togglePlay,
-    handleProgressSeek: videoPlayerHandleProgressSeek, handleReplayCurrent,
+    handleProgressSeek: videoPlayerHandleProgressSeek, handleReplayCurrent, playRange, stopRange,
   } = useVideoController({
     subtitles, currentSubtitleIndex, mode, shouldAutoAdvance, learningMode, blurPlaybackMode,
     watch: custom?.watch.size ? custom.watch : null,
@@ -371,6 +371,7 @@ export default function App() {
         }),
         onToggleSavedList: setShowSavedList, onTogglePlay: unlessRecording(togglePlayOrStep),
         onReplayCurrent: unlessRecording(replayCurrent), onToggleLoop: unlessRecording(toggleLoop),
+        onPlayRange: (from: number, to: number) => (recording ? null : playRange(from, to)), onStopRange: stopRange,
         onSetStepReplay: setStepReplay, onSkip: unlessRecording(handleSkip), onProgressSeek: unlessRecording(handleProgressSeek),
         onToggleSaveCurrent: toggleSaveCurrent, onAddToAnki: handleAddToAnki, onWordToAnki: handleWordToAnki,
         onNextSection: unlessRecording(handleNextSectionClick), onStopAfterSection: stopAfterSection,

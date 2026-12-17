@@ -407,17 +407,20 @@ export function useMarkReplay(opts: {
   }, [passGate, playClip, updateUi]);
 
   // 听写 / 跟读面板（docs/relisten.md 2b）：放这一句或其中一段（0..1），同一套曝光断开 / busy 判断；blind = 藏着字幕放（跟读亮着字幕放传 false）。
-  const dictationPlay = useCallback((fromRatio = 0, toRatio?: number, blind = true) => {
+  // 返回是否放出去了（拆开教我放原声块：false = 视频不可用 / 被挡，退回标准发音）。
+  const dictationPlay = useCallback((fromRatio = 0, toRatio?: number, blind = true): boolean => {
     const st = uiRef.current;
     const item = st.active && !st.ended ? st.queue[st.index] : null;
-    if (!item || !passGate()) return;
+    if (!item || !passGate()) return false;
     const rate = st.slowed ? 0.75 : st.rate;
-    if (fromRatio <= 0 && toRatio === undefined) { playClip(item, rate, blind); return; }
+    if (fromRatio <= 0 && toRatio === undefined) { playClip(item, rate, blind); return true; }
+    const v = optsRef.current.videoRef.current;
+    if (!v || v.error) return false;
     clearLoopTimer();
     const span = item.end - item.start;
     if (!clipFinishedRef.current) clipInterruptedRef.current = true;
     contextClipRef.current = { start: item.start + span * fromRatio, end: toRatio === undefined ? item.end : item.start + span * toRatio };
-    replaySeek(contextClipRef.current.start, true, rate);
+    return replaySeek(contextClipRef.current.start, true, rate);
   }, [clearLoopTimer, passGate, playClip, replaySeek]);
   const markBlind = useCallback(() => {
     const item = uiRef.current.active ? uiRef.current.queue[uiRef.current.index] : null;
