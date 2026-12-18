@@ -330,8 +330,8 @@ export default function App() {
       onJumpToVideo={(rec, sec) => { void openPractice(rec, rec.learningMode ?? LearningMode.DICTATION, { kind: 'watch' }, sec).catch(console.error); }}
       onOpenPictureSettings={() => { setPictureRecord(null); openPictureSettings(); }} />
   ) : appState === AppState.WATCH && watching ? (
-    <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} initialReplay={watching.initialReplay} hasReader={!!Reader} hasListen={!!Listen}
-      onSwitchWay={(w, sec) => switchWay(watching.record, w, sec)} onExit={handleWatchExit} />
+    <WatchPage key={watching.record.id} record={watching.record} startSec={watching.startSec} initialReplay={watching.initialReplay} hasReader={!!Reader} hasListen={!!Listen} kept={watching.kept}
+      onSwitchWay={watching.kept ? undefined : (w, sec) => switchWay(watching.record, w, sec)} onExit={handleWatchExit} />
   ) : appState === AppState.LISTEN && listening && Listen ? (
     <Listen key={listening.record.id} record={listening.record} startSec={listening.startSec} hasReader={!!Reader}
       onSwitchWay={(w, sec) => switchWay(listening.record, w, sec)} onExit={() => { setListening(null); goHome(); }}
@@ -339,11 +339,11 @@ export default function App() {
       onOpen={r => { setListening(null); goHome(); handleResume(r); }} />
   ) : appState === AppState.READ && reading && Reader ? (
     // Direct reading goes back to its entry. Keep the practice picker for panel launches.
-    <Reader key={reading.record.id} record={reading.record} by={reading.by} direct={reading.direct} startSec={reading.startSec} hasListen={!!Listen}
-      onSwitchWay={(w, sec) => switchWay(reading.record, w, sec)}
+    <Reader key={reading.record.id} record={reading.record} by={reading.by} direct={reading.direct} startSec={reading.startSec} hasListen={!!Listen} keptSound={reading.kept}
+      onSwitchWay={reading.kept ? undefined : (w, sec) => switchWay(reading.record, w, sec)}
       onExit={n => {
         const rec = reading.record;
-        const skipPanel = isTextOnly(rec) || !!reading.audioMissing || !!reading.direct;
+        const skipPanel = isTextOnly(rec) || !!reading.audioMissing || !!reading.direct || !!reading.kept;
         setReading(null);
         goHome();
         if (!skipPanel) setPanel({ record: rec, lm: reading.lm, read: n });

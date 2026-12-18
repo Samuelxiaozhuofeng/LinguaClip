@@ -1,6 +1,6 @@
 // 读字幕释义卡 / 词组浮卡底部的「这句」操作：收藏句 ｜ 回看这句 ｜ ···（听这句、这句中文、简化、接着问、纠正字幕）。
 import React, { useState } from 'react';
-import { Clapperboard, MoreHorizontal, Star } from 'lucide-react';
+import { AudioLines, Clapperboard, MoreHorizontal, Star, Volume2 } from 'lucide-react';
 import type { Subtitle } from '../types';
 import { useT } from '../utils/i18n';
 
@@ -10,6 +10,9 @@ export interface ReaderLineActionsProps {
   onSave: (line: Subtitle) => void;
   onView?: (line: Subtitle) => void; // no picture (text article / audio missing): no "replay"
   onListen: (line: Subtitle) => void;
+  // Original file gone (docs/keep-audio.md §5): this line's sound is its kept original ('orig') or a synthetic voice ('synth'),
+  // shown as its own labelled button. Unset = the usual「听这句」under ···.
+  listenKind?: 'orig' | 'synth';
   transOpen?: boolean | null; // null / undefined: this line can't be translated (no AI, nothing cached)
   onTrans?: (line: Subtitle) => void;
   simplifyOpen?: boolean;
@@ -23,7 +26,7 @@ const btn = 'h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[13px] 
 const chip = 'h-7 px-2.5 rounded-full border border-line bg-paper text-[12.5px] text-ink hover:bg-shade transition-colors whitespace-nowrap';
 
 const ReaderLineActions: React.FC<ReaderLineActionsProps> = ({
-  line, saved, onSave, onView, onListen, transOpen, onTrans, simplifyOpen, onSimplify, onAskTutor, onEditLine, onLeave,
+  line, saved, onSave, onView, onListen, listenKind, transOpen, onTrans, simplifyOpen, onSimplify, onAskTutor, onEditLine, onLeave,
 }) => {
   const t = useT();
   const [more, setMore] = useState(false);
@@ -40,6 +43,13 @@ const ReaderLineActions: React.FC<ReaderLineActionsProps> = ({
             <Clapperboard size={15} />{t('reader.replayLine')}
           </button>
         )}
+        {listenKind && (
+          <button type="button" data-listen-kind={listenKind} onClick={e => { e.currentTarget.blur(); onListen(line); }}
+            aria-label={t(listenKind === 'orig' ? 'reader.listenOrigAria' : 'reader.listenSynthAria')} title={t(listenKind === 'orig' ? 'reader.listenOrigAria' : 'reader.listenSynthAria')}
+            className={`${btn} ${listenKind === 'synth' ? 'border border-dashed border-line text-mute' : ''}`}>
+            {listenKind === 'orig' ? <Volume2 size={15} /> : <AudioLines size={15} />}{t(listenKind === 'orig' ? 'reader.listenOrig' : 'reader.listenSynth')}
+          </button>
+        )}
         <button type="button" aria-expanded={more} onClick={e => { e.currentTarget.blur(); setMore(m => !m); }}
           title={t('reader.lineMoreShort')} aria-label={t('reader.lineMoreShort')}
           className={`${btn} ml-auto ${more ? '!bg-shade' : ''}`}>
@@ -48,7 +58,7 @@ const ReaderLineActions: React.FC<ReaderLineActionsProps> = ({
       </div>
       {more && (
         <div className="flex flex-wrap gap-1.5 px-1 pb-0.5">
-          <button type="button" className={chip} onClick={() => onListen(line)}>{t('reader.listenLine')}</button>
+          {!listenKind && <button type="button" className={chip} onClick={() => onListen(line)}>{t('reader.listenLine')}</button>}
           {transOpen != null && onTrans && (
             <button type="button" className={chip} aria-pressed={transOpen} onClick={() => onTrans(line)}>{t(transOpen ? 'reader.lineTransHide' : 'reader.lineTrans')}</button>
           )}

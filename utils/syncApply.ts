@@ -198,6 +198,10 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
   if (goneVideoIds.length || movedVideos.length || revisedVideos.length) {
     void import('./watchMarks').then(m => m.syncWatchMarksBatch({ gone: goneVideoIds, moved: movedVideos, revised: revisedVideos })).catch(e => console.error('[watchMarks] sync batch failed:', e));
   }
+  // 原声清单（本机）：换 id 跟着搬，素材被同步删掉只改 orphan，片段一个不删（docs/keep-audio.md §7）。
+  if (goneVideoIds.length || movedVideos.length) {
+    void import('./keepAudioIds').then(m => m.syncKeepAudioBatch({ gone: goneVideoIds, moved: movedVideos })).catch(e => console.error('[keepAudio] sync batch failed:', e));
+  }
 
   // 4. Cards & sync metadata: single incremental readwrite transaction with concurrent re-merge.
   const neededClipMap = new Map<string, PendingClipEntry>(

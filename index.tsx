@@ -39,6 +39,8 @@ const boot = async () => {
   await resumePendingRemap().catch(console.error);
   render();
   afterStart();
+  // Kept original sound: tidy up whatever a crash interrupted last time (docs/keep-audio.md §6), in the background.
+  void import('./utils/keepAudioRecoveryRun').then(m => m.recoverKeepJobsAtStart()).catch(console.error);
 };
 
 // Plain-browser `npm run dev`: fake the Tauri shell (dev/browserMock.ts) first.

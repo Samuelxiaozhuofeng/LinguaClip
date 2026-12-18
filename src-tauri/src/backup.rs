@@ -1,5 +1,5 @@
 // Backup and restore (docs/backup.md): one zip with manifest.json + data.json,
-// plus — for a backup the user saves by hand — the AI caches and card clips from
+// plus — for a backup the user saves by hand — the AI caches, card clips and kept original sound (backup_kept.rs) from
 // the own dir under `files/`. Automatic and before-restore backups live in
 // <own dir>/backups. The frontend (utils/backupData.ts, utils/restore.ts) decides
 // what goes in and which old ones to drop; here we only read, write and copy files.
@@ -14,12 +14,14 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::cache::{valid_id, valid_kind};
 use crate::clips::safe_name;
 use crate::paths::own_dir;
+use crate::backup_images::referenced_images_from_data;
 use crate::picture::valid_picture_name;
 
 // Android never stores desktop picture originals under <ownDir>/images/ (docs/picture.md red line 9).
 const ALLOW_IMAGES: bool = !cfg!(target_os = "android");
 
 const STAGED: &str = "restore-staged.zip";
+const KEPT: &str = crate::backup_kept::DIR;
 const MANIFEST_MAX: u64 = 1 << 20;
 const DATA_MAX: u64 = 500 << 20;
 
@@ -30,7 +32,8 @@ struct Limits {
   total: u64,
   count: usize,
 }
-const LIMITS: Limits = Limits { entry: 200 << 20, total: 20 << 30, count: 200_000 };
+pub(crate) const ENTRY_MAX: u64 = 200 << 20;
+const LIMITS: Limits = Limits { entry: ENTRY_MAX, total: 20 << 30, count: 200_000 };
 
 fn backups_dir(own: &Path) -> PathBuf {
   own.join("backups")
@@ -41,6 +44,10 @@ fn backups_dir(own: &Path) -> PathBuf {
 // `allow_images`: true on desktop (packs/unpacks `files/images/<32hex>.jpg`), false on Android.
 fn target(entry: &str, allow_images: bool) -> Option<PathBuf> {
   let rest = entry.strip_prefix("files/")?;
+  // Kept original sound (docs/keep-audio.md §7): <32 hex>.m4a only, desktop and Android alike.
+  if let Some(name) = rest.strip_prefix("kept-audio/") {
+    return crate::keep_audio::name_ok(name, "m4a").then(|| Path::new(KEPT).join(name));
+  }
   if let Some(name) = rest.strip_prefix("clips/") {
     return safe_name(name).ok().map(|n| Path::new("clips").join(n));
   }
@@ -51,45 +58,17 @@ fn target(entry: &str, allow_images: bool) -> Option<PathBuf> {
   (valid_id(id) && valid_kind(kind)).then(|| PathBuf::from(rest))
 }
 
-fn is_picture_record_val(v: &serde_json::Value) -> bool {
-  if v.get("mediaKind").and_then(|m| m.as_str()) == Some("image") {
-    return true;
-  }
-  v.get("id")
-    .and_then(|id| id.as_str())
-    .and_then(|s| s.strip_prefix("img-"))
-    .and_then(|rest| rest.split_once('-'))
-    .map(|(lang, tail)| lang.len() >= 2 && lang.bytes().all(|b| b.is_ascii_lowercase()) && !tail.is_empty())
-    .unwrap_or(false)
-}
-
-// Fallback extraction of referenced image filenames from backup `data.json` when caller omits `images`.
-fn referenced_images_from_data(data: &str) -> Vec<String> {
-  let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
-    return vec![];
-  };
-  let Some(videos) = val.get("videos").and_then(|v| v.as_array()) else {
-    return vec![];
-  };
-  let mut set = BTreeSet::new();
-  for v in videos {
-    if !is_picture_record_val(v) {
-      continue;
-    }
-    if let Some(name) = v.get("picture").and_then(|p| p.get("image")).and_then(|i| i.as_str()) {
-      if valid_picture_name(name) {
-        set.insert(name.to_string());
-      }
-    }
-  }
-  set.into_iter().collect()
-}
-
 // Caches beside the videos, the card clips, and ONLY the explicitly referenced picture images
 // (never scanning `images/`, so photos from deleted scenes never leak into a later backup),
 // filtered by whitelist and `max` bytes. An unreadable folder that exists fails the backup.
+#[cfg(test)]
 fn pack_list(own: &Path, max: u64, images: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
-  let mut out = vec![];
+  pack_list_kept(own, max, images, &[])
+}
+
+// …and the kept original sound files the frontend named (only those, never a scan of kept-audio/).
+fn pack_list_kept(own: &Path, max: u64, images: &[String], kept: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+  let mut out = crate::backup_kept::pack_entries(own, max, kept)?;
   for (prefix, dir) in [("files/", own.to_path_buf()), ("files/clips/", own.join("clips"))] {
     let rd = match fs::read_dir(&dir) {
       Ok(rd) => rd,
@@ -136,19 +115,23 @@ fn pack_list(own: &Path, max: u64, images: &[String]) -> Result<Vec<(String, Pat
   Ok(out)
 }
 
-fn tmp_of(dest: &Path) -> PathBuf {
-  let mut name = dest.file_name().unwrap_or_default().to_os_string();
-  name.push(".tmp");
-  dest.with_file_name(name)
+// A new temporary file beside `dest`: random name, created exclusively (an existing file or link under the name fails
+// instead of being truncated or followed — a user's own `<name>.tmp` is never touched).
+fn tmp_beside(dest: &Path) -> Result<(PathBuf, File), String> {
+  let dir = dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+  crate::keep_audio_fs::create_tmp(dir, "tmp")
 }
 
-// <dest>.tmp first, renamed once whole: a file under the real name is never half written.
-fn write_zip(dest: &Path, manifest: &str, data: &str, files: &[(String, PathBuf)]) -> Result<(), String> {
-  let tmp = tmp_of(dest);
+// A random temporary file first (written through the handle it was created with), renamed once whole: a file under
+// the real name is never half written. `check` looks at the finished temporary zip before it is published (kept
+// sound: backup_kept.rs); its error drops the zip.
+pub(crate) type ZipCheck<'a> = &'a mut dyn FnMut(&Path) -> Result<(), String>;
+fn write_zip(dest: &Path, manifest: &str, data: &str, files: &[(String, PathBuf)], check: ZipCheck) -> Result<(), String> {
+  let (tmp, file) = tmp_beside(dest)?;
   let res = (|| -> Result<(), String> {
     let s = |e: zip::result::ZipError| e.to_string();
     let io = |e: std::io::Error| e.to_string();
-    let mut z = ZipWriter::new(File::create(&tmp).map_err(io)?);
+    let mut z = ZipWriter::new(file);
     let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
     for (name, text) in [("manifest.json", manifest), ("data.json", data)] {
@@ -159,7 +142,8 @@ fn write_zip(dest: &Path, manifest: &str, data: &str, files: &[(String, PathBuf)
       z.start_file(name.as_str(), if name.ends_with(".json") { deflate } else { stored }).map_err(s)?;
       std::io::copy(&mut File::open(path).map_err(io)?, &mut z).map_err(io)?;
     }
-    z.finish().map_err(s)?.sync_all().map_err(io)
+    z.finish().map_err(s)?.sync_all().map_err(io)?;
+    check(&tmp)
   })();
   match res {
     Ok(()) => fs::rename(&tmp, dest).map_err(|e| e.to_string()),
@@ -179,7 +163,14 @@ fn name_for(kind: &str) -> Result<String, String> {
   }
 }
 
-fn write_in(
+// Without kept sound (the tests' shorthand); the command itself calls write_kept.
+#[cfg(test)]
+fn write_in(own: &Path, dest: Option<String>, kind: &str, manifest: &str, data: &str, files: bool, images: Option<&[String]>) -> Result<PathBuf, String> {
+  write_kept(own, dest, kind, manifest, data, files, images, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_kept(
   own: &Path,
   dest: Option<String>,
   kind: &str,
@@ -187,6 +178,22 @@ fn write_in(
   data: &str,
   files: bool,
   images: Option<&[String]>,
+  kept: &[String],
+) -> Result<PathBuf, String> {
+  write_checked(own, dest, kind, manifest, data, files, images, kept, &mut |_| Ok(()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_checked(
+  own: &Path,
+  dest: Option<String>,
+  kind: &str,
+  manifest: &str,
+  data: &str,
+  files: bool,
+  images: Option<&[String]>,
+  kept: &[String],
+  check: ZipCheck,
 ) -> Result<PathBuf, String> {
   let dest = match dest {
     Some(d) => {
@@ -211,7 +218,7 @@ fn write_in(
     } else {
       vec![]
     };
-    pack_list(own, LIMITS.entry, &ref_images)?
+    pack_list_kept(own, LIMITS.entry, &ref_images, kept)?
   } else {
     vec![]
   };
@@ -220,12 +227,12 @@ fn write_in(
   if manifest.len() as u64 > MANIFEST_MAX || data.len() as u64 > DATA_MAX || total > LIMITS.total || list.len() + 2 > LIMITS.count {
     return Err("tooBig".into());
   }
-  write_zip(&dest, manifest, data, &list)?;
+  write_zip(&dest, manifest, data, &list, check)?;
   Ok(dest)
 }
 
 // A file directly inside backups/ (restore reads only from there).
-fn inside(own: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn inside(own: &Path, path: &Path) -> Result<PathBuf, String> {
   let dir = backups_dir(own).canonicalize().map_err(|_| "missing:backup".to_string())?;
   let p = path.canonicalize().map_err(|_| "missing:backup".to_string())?;
   if p.parent() == Some(dir.as_path()) && p.is_file() {
@@ -241,8 +248,8 @@ fn stage_in(own: &Path, path: &str) -> Result<String, String> {
   let dir = backups_dir(own);
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
   let dest = dir.join(STAGED);
-  let tmp = tmp_of(&dest);
-  if let Err(e) = fs::copy(path, &tmp).and_then(|_| fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()) {
+  let (tmp, mut out) = tmp_beside(&dest)?;
+  if let Err(e) = File::open(path).and_then(|mut src| std::io::copy(&mut src, &mut out)).and_then(|_| out.sync_all()) {
     let _ = fs::remove_file(&tmp);
     return Err(e.to_string());
   }
@@ -250,7 +257,7 @@ fn stage_in(own: &Path, path: &str) -> Result<String, String> {
   Ok(dest.to_string_lossy().into_owned())
 }
 
-fn open(path: &Path) -> Result<ZipArchive<File>, String> {
+pub(crate) fn open(path: &Path) -> Result<ZipArchive<File>, String> {
   ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|_| "badZip".to_string())
 }
 
@@ -267,7 +274,7 @@ fn read_text(z: &mut ZipArchive<File>, name: &str, max: u64) -> Result<String, S
   Ok(s)
 }
 
-fn manifest_of(path: &Path) -> Result<String, String> {
+pub(crate) fn manifest_of(path: &Path) -> Result<String, String> {
   read_text(&mut open(path)?, "manifest.json", MANIFEST_MAX)
 }
 
@@ -277,7 +284,7 @@ fn ours(name: &str) -> bool {
 
 // Zips in backups/: every *.zip (`staged` = with restore-staged.zip), or with `only_ours`
 // just our own names (auto / pre, plus the staged copy when `staged`).
-fn zips(own: &Path, staged: bool, only_ours: bool) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) fn zips(own: &Path, staged: bool, only_ours: bool) -> std::io::Result<Vec<PathBuf>> {
   let mut out = vec![];
   for e in fs::read_dir(backups_dir(own))? {
     let p = e?.path();
@@ -324,12 +331,18 @@ fn read_in(own: &Path, path: &str) -> Result<Contents, String> {
 
 // Only whitelisted entries, each to the path we build (never the zip's own path);
 // same name overwritten, nothing else in the own dir touched.
-fn unpack_in(own: &Path, path: &str) -> Result<u32, String> {
-  unpack_limited(own, path, &LIMITS, ALLOW_IMAGES)
+// `skip_kept`: the desktop restore already staged, checked and published the kept sound (backup_kept.rs).
+fn unpack_in(own: &Path, path: &str, skip_kept: bool) -> Result<u32, String> {
+  unpack_with(own, path, &LIMITS, ALLOW_IMAGES, skip_kept)
+}
+
+#[cfg(test)]
+fn unpack_limited(own: &Path, path: &str, lim: &Limits, allow_images: bool) -> Result<u32, String> {
+  unpack_with(own, path, lim, allow_images, false)
 }
 
 // Over any limit = the whole unpack fails (files already written stay: same names, whole files).
-fn unpack_limited(own: &Path, path: &str, lim: &Limits, allow_images: bool) -> Result<u32, String> {
+fn unpack_with(own: &Path, path: &str, lim: &Limits, allow_images: bool, skip_kept: bool) -> Result<u32, String> {
   let mut z = open(&inside(own, Path::new(path))?)?;
   if z.len() > lim.count {
     return Err("tooBig:entries".into());
@@ -342,12 +355,24 @@ fn unpack_limited(own: &Path, path: &str, lim: &Limits, allow_images: bool) -> R
       continue;
     }
     let Some(rel) = target(e.name(), allow_images) else { continue };
-    let dest = own.join(rel);
-    let dir = dest.parent().ok_or("invalid path")?;
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = tmp_of(&dest);
+    // Kept sound (named by its content) is published by backup_kept::publish_unpacked below.
+    let kept = rel.strip_prefix(KEPT).ok().and_then(|n| n.to_str()).map(String::from);
+    if kept.is_some() && skip_kept {
+      continue;
+    }
+    // …into the real kept-audio/ (never a linked one), resolved from the real own dir.
+    let dest = match kept.as_deref() {
+      Some(n) => crate::keep_audio_fs::safe_sub(own, KEPT)?.join(n),
+      None => own.join(rel),
+    };
+    let dir = dest.parent().ok_or("invalid path")?.to_path_buf();
+    if kept.is_none() {
+      fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    // A random name created exclusively (never through a file or link already there).
+    let (tmp, file) = crate::keep_audio_fs::create_tmp(&dir, if kept.is_some() { "part" } else { "tmp" })?;
     // take(): the bytes really written count, not what the entry claims its size is.
-    let res = File::create(&tmp).map_err(|e| e.to_string()).and_then(|mut f| {
+    let res = Ok::<File, String>(file).and_then(|mut f| {
       let got = std::io::copy(&mut (&mut e).take(lim.entry + 1), &mut f).map_err(|e| e.to_string())?;
       total += got;
       if got > lim.entry {
@@ -361,6 +386,12 @@ fn unpack_limited(own: &Path, path: &str, lim: &Limits, allow_images: bool) -> R
     if let Err(err) = res {
       let _ = fs::remove_file(&tmp);
       return Err(err);
+    }
+    if let Some(name) = kept.as_deref() {
+      if crate::backup_kept::publish_unpacked(&tmp, &dest, name)? {
+        n += 1;
+      }
+      continue;
     }
     fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
     n += 1;
@@ -406,7 +437,7 @@ fn remove_in(own: &Path, names: &[String]) -> Result<(), String> {
   Ok(())
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
   tauri::async_runtime::spawn_blocking(move || f(&own_dir()?)).await.map_err(|e| e.to_string())?
 }
 
@@ -418,9 +449,10 @@ pub async fn backup_write(
   data: String,
   files: bool,
   images: Option<Vec<String>>,
+  kept: Option<Vec<String>>,
 ) -> Result<String, String> {
   blocking(move |own| {
-    write_in(own, dest, &kind, &manifest, &data, files, images.as_deref())
+    write_kept(own, dest, &kind, &manifest, &data, files, images.as_deref(), kept.as_deref().unwrap_or(&[]))
       .map(|p| p.to_string_lossy().into_owned())
   })
   .await
@@ -442,8 +474,8 @@ pub async fn backup_read(path: String) -> Result<Contents, String> {
 }
 
 #[tauri::command]
-pub async fn backup_unpack(path: String) -> Result<u32, String> {
-  blocking(move |own| unpack_in(own, &path)).await
+pub async fn backup_unpack(path: String, skip_kept: Option<bool>) -> Result<u32, String> {
+  blocking(move |own| unpack_in(own, &path, skip_kept == Some(true))).await
 }
 
 #[tauri::command]
@@ -459,3 +491,7 @@ pub async fn backup_remove(names: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 #[path = "backup_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "backup_tmp_tests.rs"]
+mod tmp_tests;

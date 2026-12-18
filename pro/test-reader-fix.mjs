@@ -122,7 +122,7 @@ await build({
       };
       stub(/^react$/, 'react', reactShimSrc);
       stub(/^react\/jsx-runtime$/, 'jsx-runtime', jsxRuntimeSrc);
-      stub(/^lucide-react$/, 'lucide', `const I = () => null; export { I as ArrowLeft, I as Loader2, I as Play, I as Volume2, I as X, I as Check, I as Plus, I as ChevronLeft, I as Clapperboard, I as MoreHorizontal, I as Star };`);
+      stub(/^lucide-react$/, 'lucide', `const I = () => null; export { I as ArrowLeft, I as Loader2, I as Play, I as Volume2, I as X, I as Check, I as Plus, I as ChevronLeft, I as Clapperboard, I as MoreHorizontal, I as Star, I as AudioLines };`);
       stub(/\/desktop$|^@tauri-apps\//, 'desktop', `
         export const readCacheText = async (id, kind) => globalThis.__rfCache.get(id + '.' + kind) ?? null;
         export const writeCacheText = async (id, kind, text) => { globalThis.__rfCache.set(id + '.' + kind, text); };

@@ -15,12 +15,14 @@ import { withExclusiveRestoreLock } from '../utils/picture/localLocks';
 import { decodeMobilePictureBackup, exportMobilePictureBackup } from '../utils/picture/mobileBackup';
 import { markSyncDirty } from '../utils/syncConfig';
 import { t } from '../utils/i18n';
-import { BackupProblem, checkMobile, fromDesktopBackup, keepsLocalPictures, makeBackup, parseBackup, planLocal, type MobileBackup } from './backup';
+import { BackupProblem, checkMobile, fromDesktopBackup, keepsLocalPictures, makeBackup, parseBackup, planLocal, type KeptPending, type MobileBackup } from './backup';
 import { isAndroidNative } from './platform/androidBridge';
 import { cleanupAndroidStagedZip, exportAndroidBackupZip, pickAndroidBackup, prepareAndroidRestore, unpackAndroidZip } from './platform/desktop';
 import { RESTORE_LOCK, deleteCopy, getCopy, readAllCache, replaceAllCache } from './store';
 import { prepareUndoPlan, readPendingWithIntent, stageRestorePlan, type PendingWithIntent, type RestoreIntent, type StageRestoreDeps } from './restorePlan';
 import { exprCount } from '../utils/speakDrill/exprModel';
+import { keptRestoreFiles } from '../utils/keepAudioBackup';
+import { checkPickedKept, unpackZipWithKept, type PickedKept } from './keptRestore';
 
 const LOCK = RESTORE_LOCK;
 const RESULT_KEY = 'linguaclip_phone_restore_result';
@@ -225,10 +227,13 @@ export async function snapshot(opts?: { skipPictures?: boolean }): Promise<Mobil
 
 // Share sheet (iPhone: "Save to Files") when it takes files, else a download.
 // On Android native, writes a desktop-compatible .zip (with optional API keys + clips) and opens system share.
-export async function exportBackup(opts?: { includeKeys?: boolean }): Promise<{ videos: number; cards: number; omittedPictures?: number } | null> {
+export async function exportBackup(opts?: { includeKeys?: boolean }): Promise<{ videos: number; cards: number; omittedPictures?: number; keptMissing?: number } | null> {
   if (isAndroidNative()) {
     const res = await exportAndroidBackupZip(opts?.includeKeys ?? true);
-    return res ? { videos: res.videos, cards: res.cards, ...(res.omittedPictures ? { omittedPictures: res.omittedPictures } : {}) } : null;
+    return res ? {
+      videos: res.videos, cards: res.cards,
+      ...(res.omittedPictures ? { omittedPictures: res.omittedPictures } : {}), ...(res.keptMissing ? { keptMissing: res.keptMissing } : {}),
+    } : null;
   }
   const { backup: b, omittedPictures } = await buildSnapshotWithInfo();
   const date = new Date(b.at).toLocaleDateString('sv-SE'); // this phone's date, YYYY-MM-DD
@@ -262,6 +267,7 @@ export interface PickedBackup {
   backup: MobileBackup;
   zip?: string;
   cross?: boolean;
+  kept?: PickedKept; // the zip's kept original sound, checked (mobile/keptRestore.ts)
 }
 
 // Android native picker accepting desktop/Android `.zip` and PWA `.json` backups.
@@ -275,7 +281,8 @@ export async function pickAndReadAndroidBackup(): Promise<PickedBackup | null> {
   try {
     const rawBackup = fromDesktopBackup(picked.manifest, picked.data, picked.appVersion, { crossPlatform: cross });
     const backup: MobileBackup = { ...rawBackup, videos: filterMobileVideos(rawBackup.videos) };
-    return { backup, zip: picked.stagedZip, cross };
+    const kept = await checkPickedKept(picked.stagedZip, picked.manifest, { videos: rawBackup.videos, reviewMeta: rawBackup.review.meta });
+    return { backup, zip: picked.stagedZip, cross, kept };
   } catch (e) {
     await cleanupAndroidStagedZip().catch(console.error);
     throw e;
@@ -297,7 +304,7 @@ const stageDeps = (): StageRestoreDeps => ({
 // The user said yes: keep the current state, stage the backup atomically, then reload into the restore.
 // Any failure leaves any existing `pre` untouched. Another window already restoring (its marker is
 // there) = its copies are left alone, this one just reloads.
-export const startRestore = (b: MobileBackup, opts?: { zip?: string; cross?: boolean }): Promise<void> => locked(async () => {
+export const startRestore = (b: MobileBackup, opts?: { zip?: string; cross?: boolean; kept?: KeptPending }): Promise<void> => locked(async () => {
   await stageRestorePlan(b, opts, stageDeps());
   return reloading(); // the lock goes with the page
 });
@@ -317,7 +324,8 @@ async function run(p: PendingWithIntent): Promise<void> {
     ? null
     : (b.pictures ? decodeMobilePictureBackup(b.pictures) : { scenes: [], images: new Map<string, Blob>() });
   if (p.use === 'staged' && p.zip) {
-    await unpackAndroidZip(p.zip);
+    // kept original sound first (staged, decoded, published), then the rest — never unpacked straight over kept-audio/
+    await unpackZipWithKept(p.zip, p.kept, b.review.meta, { restoreFiles: keptRestoreFiles, unpack: unpackAndroidZip });
   }
   const videos = filterMobileVideos(b.videos);
   await replaceAllVideos(videos);

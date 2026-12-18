@@ -11,6 +11,8 @@ import { isPictureId } from './picture/ids';
 import { checkMobilePictureBackup, type MobilePictureBackup } from './picture/mobileBackup';
 import { EXPR_ROWS, exprRowProblem } from './speakDrill/exprModel';
 import { MARK_PREFIX, markRowProblem } from './watchMarksPure';
+import { KEEP_PREFIX, keepRowProblem } from './keepAudioPure';
+import { keptClosure, keptManifestProblem, type KeptRef } from './keepAudioRefs';
 
 export const FORMAT = 1;
 export const STAGED = 'restore-staged.zip';
@@ -30,6 +32,12 @@ const LOCAL_ONLY = [
   'linguaclip_ai_models', // fetched model list: a cache tied to this machine's AI address ("拉取模型" refills it)
   'linguaclip_home_shelf', // Learn home display prefs: pin / off home / archive / watched / language scope (utils/homeShelfPrefs.ts)
   'linguaclip_phrase_import', // this machine agreed to paid phrase jobs after import (utils/phrasePrep.ts): never carried elsewhere
+  'linguaclip_keep_jobs', // kept-original-sound job log per episode (utils/keepAudioJobs.ts): phases, file identity, errors of this machine only
+  'linguaclip_keep_sync', // kept-sound-to-phone progress per WebDAV target (utils/keepSyncState.ts): uploads, watermarks, pending remote deletes of this desktop
+  'linguaclip_keep_sync.bad', // an unreadable progress set aside by 「重置发送进度」 (utils/keepSyncState.ts), kept for recovery on this machine
+  'linguaclip_keep_send_exclude', // which kept-sound episodes this desktop does NOT send to the phone (utils/keepSyncState.ts): a per-desktop choice, like the progress
+  'linguaclip_keep_send_exclude.bad', // an unreadable send list set aside before the user picked again
+  'linguaclip_app_made', // originals this machine's imports downloaded / converted itself (utils/keepAudioMade.ts): proof of ownership for moving one to the Trash, never travels
 ];
 // Platform-specific keys: kept in same-platform backups, skipped during cross-platform migration
 // so desktop shortcuts and mobile hints never overwrite or wipe each other.
@@ -66,6 +74,7 @@ export const DEVICE_ONLY = [
   'linguaclip_drill_cloud_noticed',
   'import_trash_original',
   'linguaclip_anki_config', // desktop AnkiConnect settings; AnkiDroid export has its own fixed deck
+  'linguaclip_keep_visual', // kept-picture level when freeing space (utils/keepVisual.ts): desktop only
 ];
 // In backups, but a restore only fills them in when missing: never overwritten, never removed.
 // `linguaclip_saved_lines` is the read-only original the old-bookmark move reads (utils/reviewLegacy.ts).
@@ -89,6 +98,7 @@ export interface Manifest {
   hadLicense: boolean;
   files: boolean;
   clips: string[];
+  keptAudio?: KeptRef[]; // kept original sound the data's keep_audio rows use (docs/keep-audio.md §7); packed in hand-made ones
 }
 
 export interface Data {
@@ -105,6 +115,7 @@ export interface Pending {
   use: 'staged' | 'pre';
   tries: number;
   disablePictureToPhone?: boolean;
+  keptAccepted?: string[]; // kept sound files the user saw listed as missing / damaged and restored anyway
 }
 
 // The clip files these cards use (manifest `clips`, and what the clip sweep keeps).
@@ -134,6 +145,7 @@ const isUserAssetMetaId = (id: unknown): boolean =>
     || id.startsWith('vocab_anki:')
     || id.startsWith('speaking_')
     || id.startsWith(MARK_PREFIX)
+    || id.startsWith(KEEP_PREFIX)
     || id === 'sync_ledger'
   );
 
@@ -244,6 +256,8 @@ export const checkBackup = (
   if (!num(manifest.createdAt) || !str(manifest.ownDir) || !num(manifest.videos) || !num(manifest.cards)) return bad('manifest');
   if (typeof manifest.files !== 'boolean' || typeof manifest.hadLicense !== 'boolean') return bad('manifest');
   if (!Array.isArray(manifest.clips) || !manifest.clips.every(plainName)) return bad('manifest.clips');
+  const keptBad = keptManifestProblem(manifest.keptAudio);
+  if (keptBad) return bad(keptBad);
   if (!isObj(data)) return bad('data');
   const { videos, cards, reviewMeta, localStorage: ls, mobilePictures } = data;
   if (!Array.isArray(videos) || !Array.isArray(cards) || !Array.isArray(reviewMeta)) return bad('data');
@@ -261,6 +275,15 @@ export const checkBackup = (
     const p = markRowProblem(row, row.id);
     if (p && p !== 'newer') return bad(`reviewMeta.${row.id}.${p}`);
   }
+  // 原声清单行（keep_audio:*，docs/keep-audio.md §2.1）：整行严格校验，坏行拒整份备份；v > 1 原样放行。
+  for (const row of reviewMeta) {
+    if (!isObj(row) || typeof row.id !== 'string' || !row.id.startsWith(KEEP_PREFIX)) continue;
+    const p = keepRowProblem(row, row.id);
+    if (p && p !== 'newer') return bad(`reviewMeta.${row.id}.${p}`);
+  }
+  // Their references against manifest.keptAudio: same name, other hash / size (or rows contradicting each other) = refused.
+  const keptConflict = keptClosure(manifest, reviewMeta).problem;
+  if (keptConflict) return bad(keptConflict);
   if (!isObj(ls) || !Object.values(ls).every(str)) return bad('localStorage');
   if (mobilePictures !== undefined) {
     const picBad = checkMobilePictureBackup(mobilePictures);

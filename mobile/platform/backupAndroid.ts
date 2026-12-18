@@ -22,7 +22,7 @@ async function androidOwnDir(): Promise<string> {
 
 export async function exportAndroidBackupZip(
   includeKeys: boolean,
-): Promise<{ videos: number; cards: number; path: string; omittedPictures?: number } | null> {
+): Promise<{ videos: number; cards: number; path: string; omittedPictures?: number; keptMissing?: number } | null> {
   const [videos, review, appVersion, ownDir, tmpDir, pic] = await Promise.all([
     getAllVideosFromDB(),
     readAll(),
@@ -69,6 +69,8 @@ export async function exportAndroidBackupZip(
     cards: manifest.cards,
     path: zipPath,
     ...(pic.omittedScenes > 0 ? { omittedPictures: pic.omittedScenes } : {}),
+    // 不打包原声片段：名单在 manifest.keptAudio 里，结果明确告诉用户原声不完整（docs/keep-audio.md §7）
+    ...(manifest.keptAudio?.length ? { keptMissing: manifest.keptAudio.length } : {}),
   };
 }
 
@@ -130,8 +132,9 @@ export async function pickAndroidBackup(): Promise<
   }
 }
 
-export const unpackAndroidZip = (stagedZip: string): Promise<number> =>
-  invoke<number>('backup_unpack', { path: stagedZip });
+// skipKept: the kept original sound was already checked and published by mobile/keptRestore.ts — leave those entries alone.
+export const unpackAndroidZip = (stagedZip: string, skipKept = false): Promise<number> =>
+  invoke<number>('backup_unpack', { path: stagedZip, skipKept });
 
 export const cleanupAndroidStagedZip = async (): Promise<void> => {
   await invoke('backup_remove', { names: ['restore-staged.zip'] }).catch(() => {});

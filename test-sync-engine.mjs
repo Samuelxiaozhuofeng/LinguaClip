@@ -175,6 +175,7 @@ const cloud = {
   },
 };
 
+const keepTouched = [];
 globalThis.__SYNC_BRIDGE__ = {
   syncWebdavSupported: () => true,
   syncWebdavTest: async () => {
@@ -184,6 +185,7 @@ globalThis.__SYNC_BRIDGE__ = {
     return { ok: true, remoteRoot: 'https://dav.jianguoyun.com/dav/LinguaClip/LinguaClipSync/', existingDevices };
   },
   syncWebdavList: async (_cfg, subpath) => {
+    if (String(subpath).startsWith('keep')) keepTouched.push(subpath); // 原声发到手机默认关：一次都不许碰 keep/
     cloud.reqCount++;
     if (cloud.forceError) throw new Error(cloud.forceError);
     if (cloud.onList) await cloud.onList(subpath);
@@ -197,6 +199,7 @@ globalThis.__SYNC_BRIDGE__ = {
     return out;
   },
   syncWebdavGetGz: async (_cfg, relPath) => {
+    if (String(relPath).startsWith('keep')) keepTouched.push(relPath); // 原声发到手机默认关：一次都不许碰 keep/
     cloud.reqCount++;
     if (cloud.forceError) throw new Error(cloud.forceError);
     const entry = cloud.files.get(relPath);
@@ -205,12 +208,14 @@ globalThis.__SYNC_BRIDGE__ = {
     return entry.content;
   },
   syncWebdavPutGz: async (_cfg, relPath, content) => {
+    if (String(relPath).startsWith('keep')) keepTouched.push(relPath); // 原声发到手机默认关：一次都不许碰 keep/
     cloud.reqCount++;
     if (cloud.forceError) throw new Error(cloud.forceError);
     if (cloud.onPutGz) await cloud.onPutGz(relPath, content);
     return cloud.put(relPath, content);
   },
   syncWebdavDelete: async (_cfg, relPath) => {
+    if (String(relPath).startsWith('keep')) keepTouched.push(relPath); // 原声发到手机默认关：一次都不许碰 keep/
     cloud.reqCount++;
     cloud.files.delete(relPath);
   },
@@ -1625,4 +1630,5 @@ const runOptsFor = (dev, over = {}) => ({
   console.log('PASS 「我的表达」 a synced subtitle revision moves sources and voids old exposure');
 }
 
+assert.deepEqual(keepTouched, [], 'keepAudioToPhone off (default): zero keep/ list / get / put / delete across every scenario');
 console.log('test-sync-engine: all 15 scenarios passed (including L2b audio relay A/B/C & R2 race/protocol regressions)');

@@ -1,4 +1,5 @@
 import { VideoRecord } from '../types';
+import { noteAppMade } from './keepAudioMadeRun';
 import { dialog } from '../components/Dialog';
 import {
   cancelImportCommand, fileNameFromPath, importToolsCommand, isAudioPath, needsConvert, onImportProgress,
@@ -332,6 +333,7 @@ async function applyProgress(payload: ImportProgressPayload): Promise<void> {
       if (finished.importJob.error) notifyYouTubeError(rec.importJob.source, finished.importJob.error);
       return;
     }
+    void noteAppMade(rec.importJob.source, videoPath, rec.id); // proof (with the file's identity) this machine made it (docs/keep-audio.md §6)
     if (rec.importJob.trashOriginal) await trashOriginal(rec.id, rec.importJob.source, videoPath);
     startAutoPrep(finished);
     return;

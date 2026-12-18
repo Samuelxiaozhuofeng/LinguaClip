@@ -288,6 +288,8 @@ const Settings: React.FC<{ initialPage?: SettingsPageId; initialFolds?: string[]
             onAnkiOpenChange={v => setFoldOpen('data-anki', v)}
             keysOpen={!!openFolds['data-keys']}
             onKeysOpenChange={v => setFoldOpen('data-keys', v)}
+            keptOpen={!!openFolds['data-kept']}
+            onKeptOpenChange={v => setFoldOpen('data-kept', v)}
             highlightId={highlightId}
             anki={
               <SettingsAnki

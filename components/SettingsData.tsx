@@ -3,6 +3,7 @@ import { openExternal } from '../utils/desktop';
 import SettingsFold from './SettingsFold';
 import SettingsSync from './SettingsSync';
 import BackupRow from './BackupRow';
+import SettingsKeptAudio from './SettingsKeptAudio';
 import SettingsShortcuts from './SettingsShortcuts';
 import { UpdateRow } from './UpdateUI';
 import { ProFooter } from '@pro';
@@ -22,6 +23,8 @@ interface SettingsDataProps {
   onAnkiOpenChange: (open: boolean) => void;
   keysOpen: boolean;
   onKeysOpenChange: (open: boolean) => void;
+  keptOpen: boolean;
+  onKeptOpenChange: (open: boolean) => void;
   highlightId: string | null;
 }
 
@@ -38,6 +41,8 @@ const SettingsData: React.FC<SettingsDataProps> = ({
   onAnkiOpenChange,
   keysOpen,
   onKeysOpenChange,
+  keptOpen,
+  onKeptOpenChange,
   highlightId,
 }) => {
   const t = useT();
@@ -51,6 +56,8 @@ const SettingsData: React.FC<SettingsDataProps> = ({
           <BackupRow />
         </div>
       </SettingsCard>
+
+      <SettingsKeptAudio open={keptOpen} onOpenChange={onKeptOpenChange} highlighted={highlightId === 's-kept-audio'} />
 
       <SettingsSync
         id="s-sync"

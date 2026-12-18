@@ -7,7 +7,10 @@ import { resolveAnchorPos, sectionLengthOf } from './useWaySwitch';
 import type { UsePracticeSessionReturn } from './usePracticeSession';
 import type { UseVideoHistoryReturn } from './useVideoHistory';
 import * as VideoStorage from '../utils/videoStorage';
-import { pathExists, pickVideoPath, videoSrcFromPath } from '../utils/desktop';
+import { videoSrcFromPath } from '../utils/desktop';
+import { originalHere } from '../utils/keepAudioCaps';
+import { relinkOriginal, routeMissingVideo } from './keptLaunch';
+import type { KeepAudioRow } from '../utils/keepAudioPure';
 import { isImage, isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import { patchPictureMeta } from '../utils/picture/store';
 import { parseSRT } from '../utils/srtParser';
@@ -19,8 +22,9 @@ import type { WatchInitialReplay } from '../utils/markReplayPure';
 
 export type PanelSession = { record: VideoRecord; lm: LearningMode; read?: number };
 export type CustomSession = { record: VideoRecord; lm: LearningMode; cfg: CustomConfig; watch: Set<number>; end: number };
-export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay };
-export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean; direct?: boolean }; // direct: opened straight from Learn, closing goes straight back
+// kept: the original file is gone and this runs on the episode's kept original sound (docs/keep-audio.md §5): standalone replay only.
+export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay; kept?: KeepAudioRow };
+export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean; direct?: boolean; kept?: KeepAudioRow }; // direct: opened straight from Learn, closing goes straight back
 export type ListenSession = { record: VideoRecord; lm: LearningMode; startSec?: number };
 
 export interface UseSessionLaunchParams {
@@ -150,20 +154,24 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
       const isArticle = mediaKindOf(record) === 'article';
       let videoPath = record.videoPath;
       let articleAudioMissing = false;
+      let kept: KeepAudioRow | undefined; // original gone, its kept sound used instead (no file dialog)
 
-      if (!textOnly && (!videoPath || !(await pathExists(videoPath)))) {
+      // 原片要在、且（有原声清单时）就是当时那个文件：别的文件放回旧路径按片段模式走，提示重新关联（docs/keep-audio.md §5）。
+      if (!textOnly && !(await originalHere({ id: record.id, videoPath }))) {
         if (stale()) return false;
         if (isArticle) {
           // TTS-upgraded article whose .mp3 is absent on this device: fall back to text reader with Regenerate TTS.
           articleAudioMissing = true;
           videoPath = undefined;
         } else {
-          const ok = await dialog.confirm(t('app.pickVideoTitle'), t('app.pickVideoBody', { name: record.videoFileName }), { ok: t('app.pickVideoOk') });
-          if (!ok || stale()) return false;
-          const picked = await pickVideoPath();
-          if (!picked || stale()) return false;
-          videoPath = picked;
-          await VideoStorage.patchVideoRecord(record.id, { videoPath });
+          const route = await routeMissingVideo(record, choice);
+          if (route.kind === 'cancel' || stale()) return false;
+          if (route.kind === 'kept') { kept = route.row; videoPath = undefined; }
+          else {
+            const picked = await relinkOriginal(record, stale);
+            if (!picked || stale()) return false;
+            videoPath = picked;
+          }
         }
       }
       if (stale()) return false;
@@ -180,8 +188,8 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
         clearViews(); customRef.current = null; setCustom(null); setPracticeRecord(null); setShowComplete(false); setIsPlaying(false);
         const withPath = videoPath ? { ...record, videoPath } : { ...record, videoPath: undefined };
         if (effectiveChoice.kind === 'read') { // before practice: the record is left as it is, only the last way is kept
-          if (!record.podcast) setLastWay(record.id, 'read');
-          setReading({ record: withPath, lm, by: effectiveChoice.by, startSec: anchorSec, audioMissing: articleAudioMissing });
+          if (!record.podcast && !kept) setLastWay(record.id, 'read');
+          setReading({ record: withPath, lm, by: effectiveChoice.by, startSec: anchorSec, audioMissing: articleAudioMissing, kept });
           setAppState(AppState.READ);
           return true;
         }
@@ -195,7 +203,8 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
           setAppState(AppState.LISTEN);
           return true;
         }
-        setWatching({ record: withPath, startSec: anchorSec, initialReplay: effectiveChoice.initialReplay });
+        if (kept && !effectiveChoice.initialReplay) return false; // kept sound: standalone replay only (routeMissingVideo already said so)
+        setWatching({ record: withPath, startSec: anchorSec, initialReplay: effectiveChoice.initialReplay, kept });
         setAppState(AppState.WATCH);
         return true;
       }

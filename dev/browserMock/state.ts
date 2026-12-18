@@ -25,6 +25,21 @@ export const mock = {
   // device_info: set another id to act as a second computer (license seats)
   device: { id: 'browser-dev-device-0001', name: 'Browser (dev)' },
   clipFail: null as string | null, // set to make cut_clip fail with this message
+  // keep_audio_* (dev/browserMock/keepAudio.ts): fail = next cut / verify / commit fails with this text; tracks / size / dur override the probe
+  // damaged = kept-audio names whose bytes went bad (hash / decode fail: backup and restore checks)
+  // trash = keep_audio_trash answer: null = moved (the path joins `gone`), 'fail' = the Trash refuses, 'replaced' = the file changed (keep:ident)
+  // where = keep_audio_where overrides per path ({ inOwn, nlink, canon, ino }); free = bytes free (null = unknown)
+  // grantTtlMs = how long a keep_audio_authorize grant lives (0 = already expired; dev/browserMock/keepRelease.ts); grants are used once
+  // trashDelayMs = keep_audio_trash takes this long (to click 取消 while a batch is confirming)
+  // presence = keep_audio_presence overrides per path ('present' | 'absent' | 'unknown'; default: `gone` → absent, else present)
+  keepAudio: {
+    fail: null as string | null, tracks: null as unknown[] | null, size: null as number | null, dur: null as number | null, damaged: null as string[] | null,
+    trash: null as null | 'fail' | 'replaced', where: {} as Record<string, Record<string, unknown>>, free: 100e9 as number | null,
+    grantTtlMs: 30 * 60_000, presence: {} as Record<string, 'present' | 'absent' | 'unknown'>, trashDelayMs: 0,
+    video: null as boolean | null, // probe's picture track (null = has one); false = sound-only source, keep_visual_make refuses
+  },
+  // paths that act as moved away (an original file gone: docs/keep-audio.md §5); fs exists says false for them
+  gone: [] as string[],
   probe: { duration: 19, video: 'h264', audio: 'ac3', subtitles: [] as unknown[] },
   update: null as null | 'fail' | { version: string; body: string },
   updateFail: null as null | 'download' | 'install',

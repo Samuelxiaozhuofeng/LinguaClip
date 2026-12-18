@@ -48,8 +48,10 @@ export const hasListenFace = (card: ReviewCard | undefined | null): boolean =>
 // 这个片段在这张卡现在的声音来源里放不放得出来：放的是原视频 → 能；放的是卡自己的片段文件（视频删了）→ 时间要落在文件里。
 // 片段文件只知道从哪开始（clip.from）；文件名带 [from-to] 的新片段知道到哪，老片段只认到句尾（宁可说放不了，也不放错地方）。
 const EPS = 0.02;
-export function focusPlayable(f: Pick<Focus, 'from' | 'to'>, card: Pick<ReviewCard, 'end' | 'clip'>, src: { path: string; offset: number } | null | undefined): boolean {
+export function focusPlayable(f: Pick<Focus, 'from' | 'to'>, card: Pick<ReviewCard, 'end' | 'clip'>, src: { path: string; offset: number; span?: { from: number; to: number } } | null | undefined): boolean {
   if (!src || !(f.from < f.to) || f.from < 0) return false;
+  // Kept original sound (docs/keep-audio.md §5): only inside the line's own logical segment.
+  if (src.span) return f.from >= src.span.from - EPS && f.to <= src.span.to + EPS;
   const clip: Clip | undefined = card.clip;
   if (!clip || !src.path.endsWith(clip.file)) return true;
   const span = parseClipSpanFromFile(clip.file);

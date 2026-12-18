@@ -8,6 +8,7 @@ import {
   type MarkLine, type MarkRemapPair, type MarkStatusPatch, type MarkUndo, type WatchMark, type WatchMarkRow,
 } from './watchMarksPure';
 import { markAllLost, mergeMarkItems, relocateMarks } from './watchMarksRelocate';
+import { localVerTouch } from './keepSyncMerge';
 
 export * from './watchMarksPure';
 export * from './watchMarksRelocate';
@@ -112,6 +113,7 @@ async function readAllMarkCounts(count: (items: WatchMarkRow['items']) => number
 type RowCtx = { srt?: string; lines?: readonly MarkLine[] };
 
 // 单视频单事务读改写：若传入 srt + lines 且旧行 srt 不一致，先整行重定位再改；空则删行。
+// 这集有协议版本表（keep_ver，手机回传过）时，同一事务里按本机新建 / 删除调整它（localVerTouch）；版本表坏 = 不碰它，标记照写。
 function mutateRow<R>(
   videoId: string,
   ctx: RowCtx,
@@ -126,7 +128,14 @@ function mutateRow<R>(
     let out: { items: Record<string, unknown>; result: R; write?: boolean } | null = null;
     let fail: WatchMarksError | null = null;
     let relocated = false;
-    const req = st.get(rowId);
+    let touched: { before: Record<string, unknown>; after: Record<string, unknown> } | null = null;
+    const req = st.get(rowId), vq = st.get(KEEP_VER_PREFIX + videoId);
+    vq.onsuccess = () => {
+      const vraw = vq.result;
+      if (!touched || fail || vraw === undefined || !verRowOk(vraw)) return;
+      const next = localVerTouch(touched.before, touched.after, vraw.marks as MarkVers, now);
+      if (next) st.put({ id: KEEP_VER_PREFIX + videoId, v: 1, marks: next });
+    };
     req.onsuccess = () => {
       try {
         const raw = req.result;
@@ -142,7 +151,9 @@ function mutateRow<R>(
           relocated = true;
         }
         const nextSrt = ctx.srt || curSrt;
+        const before = row ? { ...row.items } : {};
         out = edit(curItems, nextSrt);
+        touched = { before, after: out ? out.items : curItems };
         if (!out) {
           if (relocated) {
             if (Object.keys(curItems).length) st.put({ id: rowId, v: MARK_DATA_V, srt: curSrt, items: curItems });
@@ -265,6 +276,63 @@ export async function replaceWatchMark(
       result: { action: r.action, mark: r.mark, marks: validMarksOf(r.items) },
     };
   });
+}
+
+// 手机回传的标记操作（utils/keepSyncDesktop.ts）：单事务读改写一集的标记表；edit 返回 null = 不写。不重定位。
+export async function editWatchMarks(videoId: string, edit: (items: Record<string, unknown>) => Record<string, unknown> | null, now = Date.now()): Promise<void> {
+  await mutateRow(videoId, {}, now, items => { const next = edit(items); return next ? { items: next, result: true } : null; });
+}
+
+// 手机回传的标记操作（docs/keep-audio.md §8）：同一事务里读改写 watch_marks:<id> 与它的协议版本表 keep_ver:<id>
+// （{ id, v: 1, marks: { [markId]: { at, dev, u?, del? } } }，同库 meta，随备份走、不在电脑之间同步）。任一行坏 / 新版本 = 抛错不写。
+export const KEEP_VER_PREFIX = 'keep_ver:';
+export type MarkVers = Record<string, { at: number; dev: string; u?: number; del?: true }>;
+const finite = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+/** 版本表逐条严格校验：at 有限数、dev 字符串、u 可缺或有限数、del 可缺或 true；任一条不对 = 整张表坏（整集不应用）。 */
+const verEntryOk = (e: unknown) => {
+  if (typeof e !== 'object' || e === null || Array.isArray(e)) return false;
+  const r = e as Record<string, unknown>;
+  return finite(r.at) && typeof r.dev === 'string' && (r.u === undefined || finite(r.u)) && (r.del === undefined || r.del === true);
+};
+function verRowOk(vraw: unknown): vraw is { v: 1; marks: MarkVers } {
+  const r = vraw as { v?: unknown; marks?: unknown } | null;
+  return typeof r === 'object' && r !== null && r.v === 1 && typeof r.marks === 'object' && r.marks !== null && !Array.isArray(r.marks) && Object.values(r.marks).every(verEntryOk);
+}
+export function editWatchMarksVersioned(
+  videoId: string,
+  edit: (items: Record<string, unknown>, vers: MarkVers, rowSrt: string) => { items: Record<string, unknown>; vers: MarkVers } | null,
+): Promise<void> {
+  const rowId = markRowId(videoId), verId = KEEP_VER_PREFIX + videoId;
+  return withSharedRestoreLock(async () => {
+    const db = await openDb().catch(e => { throw new WatchMarksError('idb', String(e)); });
+    const tx = db.transaction(META, 'readwrite');
+    const st = tx.objectStore(META);
+    let fail: WatchMarksError | null = null, wrote = false;
+    const rq = st.get(rowId), vq = st.get(verId);
+    vq.onsuccess = () => {
+      try {
+        const raw = rq.result, vraw = vq.result as { v?: unknown; marks?: unknown } | undefined;
+        const prob = markRowProblem(raw, rowId);
+        if (prob) throw new WatchMarksError(prob === 'newer' ? 'newer' : 'bad', `${rowId}: ${prob}`);
+        if (vraw !== undefined && !verRowOk(vraw)) {
+          throw new WatchMarksError(vraw && typeof vraw === 'object' && typeof vraw.v === 'number' && vraw.v > 1 ? 'newer' : 'bad', `${verId} unreadable`);
+        }
+        const row = raw as WatchMarkRow | undefined;
+        const srt = row && typeof row.srt === 'string' ? row.srt : '';
+        const out = edit(row ? { ...row.items } : {}, { ...((vraw?.marks ?? {}) as MarkVers) }, srt);
+        if (!out) return;
+        if (Object.keys(out.items).length) st.put({ id: rowId, v: MARK_DATA_V, srt, items: out.items }); else if (row) st.delete(rowId);
+        st.put({ id: verId, v: 1, marks: out.vers });
+        wrote = true;
+      } catch (e) {
+        fail = e instanceof WatchMarksError ? e : new WatchMarksError('idb', String(e));
+        try { tx.abort(); } catch { /* already finishing */ }
+      }
+    };
+    try { await done(tx); } catch (e) { throw fail ?? new WatchMarksError('idb', String(e)); }
+    if (fail) throw fail;
+    if (wrote) notify(videoId);
+  }, () => { throw new WatchMarksError('restore', 'restore pending'); });
 }
 
 // 删视频直接删行（坏行 / 新版本行一并删，不查骨架）。

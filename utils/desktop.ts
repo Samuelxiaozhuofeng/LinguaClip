@@ -141,6 +141,9 @@ export const cutClip = (src: string, from: number, to: number, name: string, kin
 export const sweepClips = (keep: string[]) => invoke<number>('sweep_clips', { keep });
 export const clipsInfo = () => invoke<{ dir: string; bytes: number }>('clips_info');
 export const clipPath = async (file: string) => join(await ownDir(), 'clips', file);
+// Kept original sound (docs/keep-audio.md): <own dir>/kept-audio/<sha32>.m4a; the commands are in desktopKeep.ts.
+export const keptAudioPath = async (file: string) => join(await ownDir(), 'kept-audio', file);
+export * from './desktopKeep';
 export async function resolveCardClipSrc(clipFile: string): Promise<string | null> {
   if (!clipFile || clipFile.includes('/') || clipFile.includes('\\') || clipFile.includes('..')) return null;
   const full = await clipPath(clipFile);
@@ -149,12 +152,12 @@ export async function resolveCardClipSrc(clipFile: string): Promise<string | nul
 
 // Backups (src-tauri/src/backup.rs, docs/backup.md). `dest` set = a backup the user saves by hand;
 // unset = into <own dir>/backups as today's automatic one ("auto") or a before-restore one ("pre").
-export const backupWrite = (dest: string | null, kind: 'auto' | 'pre', manifest: string, data: string, files: boolean, images?: string[]) =>
-  invoke<string>('backup_write', { dest, kind, manifest, data, files, ...(images ? { images } : {}) });
+export const backupWrite = (dest: string | null, kind: 'auto' | 'pre', manifest: string, data: string, files: boolean, images?: string[], kept?: string[]) =>
+  invoke<string>('backup_write', { dest, kind, manifest, data, files, ...(images ? { images } : {}), ...(kept ? { kept } : {}) });
 export const backupStage = (path: string) => invoke<string>('backup_stage', { path });
 export const backupList = () => invoke<{ path: string; manifest: string }[]>('backup_list');
 export const backupRead = (path: string) => invoke<{ manifest: string; data: string }>('backup_read', { path });
-export const backupUnpack = (path: string) => invoke<number>('backup_unpack', { path });
+export const backupUnpack = (path: string, skipKept?: boolean) => invoke<number>('backup_unpack', { path, ...(skipKept ? { skipKept } : {}) });
 export const backupKeptClips = () => invoke<string[] | null>('backup_kept_clips');
 export const backupRemove = (names: string[]) => invoke<void>('backup_remove', { names });
 const BACKUP_FILTER = { name: 'LinguaClip', extensions: ['zip'] };
@@ -304,7 +307,7 @@ export type UploadedSyncAudio = { file: string; sha256: string; bytes: number; d
 export const syncWebdavSupported = (): boolean => true;
 export const syncWebdavTest = (config: WebDavConfig): Promise<WebDavTestResult> =>
   invoke<WebDavTestResult>('sync_webdav_test', { config });
-export type SyncWebdavListSubpath = 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab' | 'pictures' | `pictures/${string}`;
+export type SyncWebdavListSubpath = 'devices' | 'subs' | 'caches' | 'clip-packs' | 'audio' | 'vocab' | 'pictures' | `pictures/${string}` | 'keep' | `keep/${string}`;
 export const syncWebdavList = (
   config: WebDavConfig,
   subpath: SyncWebdavListSubpath,

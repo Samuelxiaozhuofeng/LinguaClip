@@ -18,6 +18,7 @@ import SpeakDrill from './SpeakDrill';
 import { MicIcon } from './SpeakDrillHome';
 import StoryStudioModal from './StoryStudioModal';
 import { entryRecord, pickHomeLead } from './HomeShelfHelpers';
+import { useKeptStates } from '../hooks/useKeptStates';
 import { getHomeShelf, offHome } from '../utils/homeShelfPrefs';
 import { useT, getLang } from '../utils/i18n';
 
@@ -63,6 +64,7 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
   const t = useT();
   const cards = useCards();
   const records = useRecords(cards);
+  const keptStates = useKeptStates(records); // only kept original sound left: never suggested to continue (docs/keep-audio.md §5)
   const [deck, setDeck] = useState<Deck>(initialDeck);
   useEffect(() => { setDeck(initialDeck); }, [initialDeck]);
   const [session, setSession] = useState<{ cards: ReviewCard[]; deck: Deck | 'all' } | null>(null);
@@ -105,10 +107,10 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
     };
     // Only suggest unfinished material still on Learn. Manual cover changes stay on Learn.
     const shelf = getHomeShelf();
-    const e = pickHomeLead(records.filter(r => !!r.subtitleText && !offHome(r.id, shelf) && shelf.done[r.id] === undefined), isFinished);
+    const e = pickHomeLead(records.filter(r => !!r.subtitleText && !offHome(r.id, shelf) && shelf.done[r.id] === undefined && !keptStates.has(r.id)), isFinished);
     const v = e && entryRecord(e);
     return v && !isFinished(v) ? v : undefined;
-  }, [records, t]);
+  }, [records, keptStates, t]);
 
   const recordById = useMemo(
     () => (records ? new Map(records.map(r => [r.id, r])) : null),

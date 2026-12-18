@@ -72,7 +72,10 @@ const BackupRow: React.FC = () => {
         const body = unclipped > 0
           ? `${base}\n${t(getPracticeConfig().saveClips ? 'm.w4BackupClipsPending' : 'm.w4BackupNoClips', { n: unclipped })}`
           : base;
-        await dialog.alert(t('backup.doneTitle'), body);
+        // Kept original sound missing / damaged here: the backup is written, but never called whole (docs/keep-audio.md §7).
+        const { bad, affected } = done.kept;
+        const keptNote = bad.length ? `\n\n${t('keepBackup.incomplete', { n: bad.length, names: affected.slice(0, 5).join('、') + (affected.length > 5 ? ' …' : '') })}` : '';
+        await dialog.alert(t(bad.length ? 'keepBackup.doneIncompleteTitle' : 'backup.doneTitle'), body + keptNote);
       }
     } catch (e) {
       console.error(e);
@@ -107,7 +110,7 @@ const BackupRow: React.FC = () => {
     }
     const ok = await dialog.confirm(t('restore.confirmTitle'), t('restore.confirmBody', {
       date: when(c.manifest.createdAt, lang), videos: c.manifest.videos, cards: c.manifest.cards, nowVideos: c.now.videos, nowCards: c.now.cards,
-    }) + (exprLine(c) ? `\n\n${exprLine(c)}` : ''), { ok: t('restore.confirmOk'), danger: true });
+    }) + (exprLine(c) ? `\n\n${exprLine(c)}` : '') + (c.keptText ? `\n\n${c.keptText}` : ''), { ok: t('restore.confirmOk'), danger: true });
     if (!ok) { await cancelBackup(); return; }
     await proceedRestore(c);
   });
@@ -182,6 +185,7 @@ const BackupRow: React.FC = () => {
                 })}
               </p>
               {exprLine(picConfirm.c) && <p>{exprLine(picConfirm.c)}</p>}
+              {picConfirm.c.keptText && <p>{picConfirm.c.keptText}</p>}
               <div className="rounded-xl bg-shade px-3.5 py-2.5 text-xs text-mute flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {picConfirm.turnedOff

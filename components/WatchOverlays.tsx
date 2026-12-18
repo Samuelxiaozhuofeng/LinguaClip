@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Flag, List, Maximize2, Minimize2, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
+import type { Source } from '../utils/clips';
 import { Btn } from './ui';
 import { WatchLoopCount, WatchMoreMenu, type WatchMenuProps } from './WatchMenus';
 import WatchList from './WatchList';
@@ -239,12 +240,13 @@ export const WatchOverlays: React.FC<{
   onCloseEdit: () => void;
   summaryTop?: React.ReactNode; // 「轮到你说」's line at the top of the summary
   defFooter?: React.ReactNode; // under a dragged phrase's definition:「试着说一句」
+  lineSource?: (start: number, end: number, text?: string) => Source | null; // the listen strip's sound; default = the record's video (kept sound: hooks/useKeptReplay.ts)
 }> = ({
   record, dictLang, lines, curAt, prefs, listPct, onJump, onResizeList, onCloseList, onEditLine,
   marks, markStatus, markSession, markedIdSet, inReviewIds, replayDisabled, onRemoveMark, onClearUnderstood, onReplayMarks, markReplayEnd,
   summary, mySaved, looked, onExit, onRestart, onCloseSummary, onSummaryJump, onSummaryWord, onStartDrillCards,
   def, lookLine, recording, ankiReady, onCloseLookup, onWordToAnki, onExplain, onKeepWord, onAskTutorFromDef,
-  drill, onCloseDrill, tutorTarget, onCloseTutor, editIndex, onSavedEdit, onCloseEdit, summaryTop, defFooter,
+  drill, onCloseDrill, tutorTarget, onCloseTutor, editIndex, onSavedEdit, onCloseEdit, summaryTop, defFooter, lineSource,
 }) => {
   const t = useT();
   // The listen strip's range lives as long as the card (docs/relisten.md 查词卡听辨条).
@@ -252,6 +254,7 @@ export const WatchOverlays: React.FC<{
   useEffect(() => { listenSel.setOpen(defOpen); }, [defOpen]);
   useEffect(() => () => listenSel.setOpen(false), []);
   const hole = useLineHole(defOpen);
+  const lookSource = (l: Subtitle) => (lineSource ? lineSource(l.startTime, l.endTime, l.text) : record.videoPath ? { path: record.videoPath, offset: 0 } : null);
   const sessionMarks = useMemo(() => marks.filter(m => m.session === markSession), [marks, markSession]);
   const earlierUnvisitedCount = useMemo(
     () => marks.filter(m => m.session !== markSession && isMarkUnvisited(m)).length,
@@ -357,12 +360,12 @@ export const WatchOverlays: React.FC<{
           listen={lookLine && def.word ? {
             backdrop: hole,
             strip: (clip, busy) => (
-              <ListenStrip clip={clip} videoId={record.id} source={record.videoPath ? { path: record.videoPath, offset: 0 } : null}
+              <ListenStrip clip={clip} videoId={record.id} source={lookSource(lookLine)}
                 line={{ text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime }} word={def.word!}
                 busy={busy} autoPlay={listenHost().replaying()} />
             ),
             foot: (clip, busy) => (
-              <ListenFocusRow clip={clip} busy={busy} source={record.videoPath ? { path: record.videoPath, offset: 0 } : null}
+              <ListenFocusRow clip={clip} busy={busy} source={lookSource(lookLine)}
                 line={{ videoId: record.id, videoName: record.videoFileName, videoPath: record.videoPath, text: lookLine.text, start: lookLine.startTime, end: lookLine.endTime }} />
             ),
           } : undefined}

@@ -17,6 +17,7 @@ import {
   registerAudioSyncHooks, resetAudioRuntimeState, syncAudioPhase,
 } from './syncAudio';
 import { checkPendingPictureWork, syncPicturesPhase } from './syncPictures';
+import { checkPendingKeepWork, syncKeepAudioPhase } from './syncKeepAudio';
 import { sha256Hex } from './syncClock';
 import {
   createFreshSyncState, getSyncConfig, getSyncDeviceId, getSyncState, isSafeWebDavUrl,
@@ -103,7 +104,7 @@ export async function testAndEnableSync(cfg: WebDavConfig): Promise<WebDavTestRe
 
   configEpoch++;
   const nextAutoSyncAudio = cfg.autoSyncAudio ?? prevCfg.autoSyncAudio ?? false;
-  saveSyncConfig({ ...cfg, enabled: true, autoSyncAudio: nextAutoSyncAudio, wifiOnlyAudio: cfg.wifiOnlyAudio ?? prevCfg.wifiOnlyAudio ?? true, pictureToPhone: cfg.pictureToPhone ?? prevCfg.pictureToPhone ?? true });
+  saveSyncConfig({ ...cfg, enabled: true, autoSyncAudio: nextAutoSyncAudio, wifiOnlyAudio: cfg.wifiOnlyAudio ?? prevCfg.wifiOnlyAudio ?? true, pictureToPhone: cfg.pictureToPhone ?? prevCfg.pictureToPhone ?? true, keepAudioToPhone: cfg.keepAudioToPhone ?? prevCfg.keepAudioToPhone ?? false });
   saveSyncState(targetChanged
     ? { ...createFreshSyncState(nextKey), dirty: true, ...(prevState.settingAt ? { settingAt: prevState.settingAt } : {}) }
     : { ...prevState, targetKey: nextKey, authFailed: false, failCount: 0, backoffUntil: 0, lastError: null });
@@ -187,9 +188,10 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
       && (await downloadablePendingClipsList().catch(() => [])).length > 0;
     const hasAudioWork = await hasPendingAudioWork(opts.platform, cfg, state, nowFn());
     const picCheck = await checkPendingPictureWork(opts.platform, cfg, targetKey, devId, entries, nowFn());
+    const keepCheck = await checkPendingKeepWork(opts.platform, cfg, targetKey, devId, entries, nowFn());
     const liveBeforeUnchanged = getSyncState();
     const unchanged = state.initialized && !state.dirty && !liveBeforeUnchanged.dirty && !isManual && remoteHasOwn &&
-      !hasDownloadableClips && !hasAudioWork && !picCheck.pending && getSyncDirtyGen() === startGen && configEpoch === startEpoch &&
+      !hasDownloadableClips && !hasAudioWork && !picCheck.pending && !keepCheck.pending && getSyncDirtyGen() === startGen && configEpoch === startEpoch &&
       peerEntries.length === Object.keys(state.peerEtags).length &&
       peerEntries.every(e => !!e.etag && state.peerEtags[e.name] === e.etag);
     if (unchanged) {
@@ -345,6 +347,8 @@ async function runWebDavSyncInner(opts: SyncRunOptions): Promise<SyncRunResult> 
     }
     if (configEpoch !== startEpoch) return abortDisabled();
     await syncPicturesPhase({ cfg, devId, platform: opts.platform, targetKey, peers, deviceEntries: entries, remotePictureEntries: picCheck.remoteEntries, now: nowFn(), manual: isManual, isAuthErr, isStale: () => configEpoch !== startEpoch });
+    if (configEpoch !== startEpoch) return abortDisabled();
+    await syncKeepAudioPhase({ cfg, devId, platform: opts.platform, targetKey, peers, deviceEntries: entries, peersIncomplete: skippedCount > 0, keepEntries: keepCheck.entries, now: nowFn(), manual: isManual, isAuthErr, isStale: () => configEpoch !== startEpoch });
     if (configEpoch !== startEpoch) return abortDisabled();
 
     const latestSt = getSyncState();

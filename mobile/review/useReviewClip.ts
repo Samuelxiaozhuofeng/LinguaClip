@@ -93,6 +93,15 @@ export async function findCardMedia(c: ReviewCard): Promise<FoundCardMedia> {
       }
     }
   }
+  // 安卓：原片与 clips/ 都不在 → 这句的保留原声（同步下载的或本机恢复的）。手机网页版不加载这块。
+  if (!src && isAndroidNative() && c.start >= 0 && c.end > c.start) {
+    try {
+      const kept = await (await import('../kept/cardKeptFallback')).cardKeptSrc(c);
+      if (kept) ({ src, offset } = kept);
+    } catch {
+      src = null;
+    }
+  }
   let trans: string | null = null;
   if (rec && c.deck === 'line') {
     const lines = [...parseSRT(rec.subtitleText)].sort((a, b) => a.startTime - b.startTime);

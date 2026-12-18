@@ -6,7 +6,7 @@ import { Btn, Card, Stamp } from './ui';
 import { useT } from '../utils/i18n';
 import { escHtml, withAiBlock } from '../utils/anki';
 import { useClip } from './ReviewSession';
-import type { Source } from '../utils/clips';
+import { lineSourceFor, type Source } from '../utils/clips';
 import { getAllVideoRecords, getVideoRecord } from '../utils/videoStorage';
 import { getAllCards } from '../utils/review';
 import { hasRealSourceWordCard, type WordSaveOutcome } from '../utils/storyStudio';
@@ -182,8 +182,8 @@ const DefinitionPanel: React.FC<{
   useEffect(() => {
     if (!say || !def.word) return;
     let live = true;
-    const src = say.source !== undefined ? Promise.resolve(say.source)
-      : getVideoRecord(say.videoId).then(r => (r?.videoPath ? { path: r.videoPath, offset: 0 } : null), () => null);
+    // Original gone and this line kept: its saved sound, not the silent missing file (lineSourceFor).
+    const src = say.source !== undefined ? Promise.resolve(say.source) : lineSourceFor(say.videoId, say.text, say.start, say.end);
     Promise.all([src, loadWords(say.videoId)]).then(([s, words]) => {
       if (live) setSpot({ src: s, at: locateWord({ text: say.text, startTime: say.start, endTime: say.end }, def.word!, words) });
     });

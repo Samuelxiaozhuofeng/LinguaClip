@@ -8,6 +8,8 @@ import { IS_WINDOWS } from '../utils/platform';
 import { saveBackup } from '../utils/backupData';
 import { findVideo, registerExtraKeptClips } from '../utils/clips';
 import { setClip } from '../utils/review';
+import { registerKeptAudioHolder } from '../utils/keepAudioManage';
+import { keepSyncHeld } from '../utils/keepSyncState';
 import { useT, type t as tr } from '../utils/i18n';
 import {
   createSyncExtraKeptClipsProvider, getSyncRuntimeStatus, runWebDavSync, startSyncScheduler,
@@ -16,6 +18,8 @@ import {
 
 // Prevent clip sweeps while sync is unpacking or holding pending clips.
 registerExtraKeptClips(createSyncExtraKeptClipsProvider());
+// 原声发到手机：等待上传 / 已上传待确认删除的片段算持有者，「清理没人用的文件」不删（docs/keep-audio.md §7）。
+registerKeptAudioHolder(async () => keepSyncHeld());
 
 let cachedOwnDir: string | null = null;
 let ownDirTask: Promise<string> | null = null;

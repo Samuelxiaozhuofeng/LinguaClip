@@ -47,6 +47,8 @@ import { closeTopOnBack } from './backClose';
 import { clearPendingImport, savePendingAndroidImport } from './pendingImportStore';
 import { classifySharePayload, sanitizeShareText, shareDedupeKey } from './shareHelper';
 import { SyncHost } from './SyncHost';
+import { KeptEntry } from './kept/KeptEntry';
+import { KeptPage } from './kept/KeptPage';
 import { btnPlain, errText } from './ui';
 
 type Page =
@@ -57,7 +59,8 @@ type Page =
   | { name: 'cards' }
   | { name: 'settings'; needKey?: boolean; back?: Page }
   | { name: 'study'; id: string; back: Page }
-  | { name: 'picture'; id: string; back: Page };
+  | { name: 'picture'; id: string; back: Page }
+  | { name: 'kept'; back: Page };
 
 type PendingShareImport = { reqId: number; uri: string; probe: ProbeTracksResult };
 type PendingLaunch = { go: LaunchTarget; fromUrl: boolean; id: number };
@@ -72,7 +75,7 @@ function activeTabOf(p: Page): TabId {
 }
 
 function pageBackTarget(p: Page): Page | null {
-  if (p.name === 'study' || p.name === 'picture') return p.back;
+  if (p.name === 'study' || p.name === 'picture' || p.name === 'kept') return p.back;
   if (p.name === 'episodes') return { name: 'podcast' };
   if (p.name === 'cards') return { name: 'review' };
   if (p.name === 'settings') return p.back ?? { name: 'home' };
@@ -404,7 +407,7 @@ export function App() {
   }, [load, navigate]);
 
   const studyRecord = page.name === 'study' && Array.isArray(records) ? records.find(x => x.id === page.id) : undefined;
-  const showTabBar = Array.isArray(records) && !studyRecord && page.name !== 'cards' && page.name !== 'picture';
+  const showTabBar = Array.isArray(records) && !studyRecord && page.name !== 'cards' && page.name !== 'picture' && page.name !== 'kept';
 
   const wrap = (body: React.ReactNode) => (
     <div className={`min-h-[100vh] supports-[height:1dvh]:min-h-[100dvh] flex flex-col pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${showTabBar ? 'pb-[calc(62px+env(safe-area-inset-bottom))]' : ''}`}>
@@ -460,11 +463,14 @@ export function App() {
       return wrap(<CardLibrary onBack={() => navigate({ name: 'review' })} />);
     case 'picture':
       return wrap(<PicturePractice sceneId={page.id} onBack={() => navigate(page.back)} />);
+    case 'kept':
+      return wrap(<KeptPage onBack={() => navigate(page.back)} />);
   }
 
   return wrap(<>
     <header className="pt-4 px-5 pb-2 flex items-center justify-between">
       <h1 className="text-[20px] font-semibold tracking-tight">LinguaClip</h1>
+      <KeptEntry onOpen={() => navigate(p => ({ name: 'kept', back: p }))} />
     </header>
     <Home
       records={records}

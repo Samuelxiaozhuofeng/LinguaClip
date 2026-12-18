@@ -11,11 +11,13 @@ import { getLastWay } from '../utils/storage';
 import type { ReplayBack, WatchInitialReplay } from '../utils/markReplayPure';
 import type { ShelfPos } from '../utils/lastWayCard';
 import { isPlayable, shelfActions, type ShelfAct, type ShelfState } from './homeShelfPick';
+import { useKeptStates } from '../hooks/useKeptStates';
 
 export interface ShelfActBtn { act: ShelfAct; label: string; run: () => void }
 
 export function useHomeShelf(o: {
   hasReader: boolean;
+  records: readonly VideoRecord[]; // for which ones only have kept original sound left (docs/keep-audio.md §5)
   onPin: () => void;
   shelfPosition: Map<string, ShelfPos>;
   back: ReplayBack; // where a replay started here goes back to
@@ -43,13 +45,15 @@ export function useHomeShelf(o: {
   }, [toast]);
   const say = useCallback((text: string, undo?: () => void) => setToast(s => ({ text, undo, n: (s?.n ?? 0) + 1 })), []);
 
+  const keptStates = useKeptStates(o.records);
+  const kept = useCallback((id: string) => keptStates.get(id) === 'kept', [keptStates]);
   const marks = useCallback((id: string) => totals[id] ?? 0, [totals]);
   const done = useCallback((id: string) => prefs.done[id] !== undefined, [prefs]);
   const stateOf = useCallback((v: VideoRecord): ShelfState => {
     const pos = o.shelfPosition.get(v.id);
     const way = v.podcast ? 'listen' : pos?.listen ? 'listen' : (getLastWay(v.id) === 'watch' || pos?.watch) ? 'watch' : (getLastWay(v.id) === 'read' || pos?.read) ? 'read' : 'other';
-    return { done: done(v.id), marks: marks(v.id), resumeWay: way, hasReader: o.hasReader && !!v.subtitleText && !v.importJob };
-  }, [o.shelfPosition, o.hasReader, done, marks]);
+    return { done: done(v.id), marks: marks(v.id), resumeWay: way, hasReader: o.hasReader && !!v.subtitleText && !v.importJob, kept: kept(v.id) };
+  }, [o.shelfPosition, o.hasReader, done, marks, kept]);
 
   const runAct = (v: VideoRecord, act: ShelfAct) => {
     if (act === 'resume') {
@@ -59,10 +63,11 @@ export function useHomeShelf(o: {
       else o.onResume(v);
     }
     else if (act === 'replay') o.onReplayMarks?.(v, { mode: 'every', back: o.back });
+    else if (act === 'relink') o.onOpenWay?.(v, 'watch', 0); // the launch explains the original is gone and offers relinking (hooks/keptLaunch.ts)
     else o.onOpenWay?.(v, act);
   };
   const labelOf = (v: VideoRecord, act: ShelfAct) => (act === 'resume' ? (done(v.id) ? t(v.podcast ? 'shelf.actListen' : 'shelf.menuRewatch') : o.resumeLabel(v))
-    : act === 'watch' ? t('shelf.actWatch') : act === 'replay' ? t('shelf.actReplay', { n: marks(v.id) }) : t('shelf.actRead'));
+    : act === 'watch' ? t('shelf.actWatch') : act === 'replay' ? t('shelf.actReplay', { n: marks(v.id) }) : act === 'relink' ? t('shelf.menuRelink') : t('shelf.actRead'));
   const usable = (act: ShelfAct) => act === 'resume' || (act === 'replay' ? !!o.onReplayMarks : !!o.onOpenWay);
   const actsFor = (v: VideoRecord, only?: ShelfAct | null): ShelfActBtn[] => {
     const list = only ? [only] : shelfActions(v, stateOf(v));
@@ -81,9 +86,10 @@ export function useHomeShelf(o: {
     if (isPlayable(v)) {
       if (st.marks > 0 && o.onReplayMarks) items.push({ label: t('shelf.menuReplay', { n: st.marks }), onClick: () => runAct(v, 'replay') });
       if (st.hasReader && o.onOpenWay) items.push({ label: t('shelf.menuRead'), onClick: () => runAct(v, 'read') });
+      if (st.kept && o.onOpenWay) items.push({ label: t('shelf.menuRelink'), onClick: () => runAct(v, 'relink') });
       if (st.done) {
         items.push({ label: t('shelf.menuUnfinish'), onClick: () => flip(v, 'done', false, t('shelf.toastUnfinished')) });
-        if (!v.podcast && o.onOpenWay) items.push({ label: t('shelf.menuRewatch'), onClick: () => o.onOpenWay!(v, 'watch', 0) });
+        if (!v.podcast && !st.kept && o.onOpenWay) items.push({ label: t('shelf.menuRewatch'), onClick: () => o.onOpenWay!(v, 'watch', 0) });
       } else {
         items.push({ label: t(v.podcast ? 'shelf.menuFinishListen' : 'shelf.menuFinish'), onClick: () => flip(v, 'done', true, t('shelf.toastFinished')) });
       }
@@ -116,7 +122,7 @@ export function useHomeShelf(o: {
   );
 
   return {
-    prefs, marks, done, stateOf, actsFor, menuItems, toastView,
+    prefs, marks, done, kept, keptStates, stateOf, actsFor, menuItems, toastView,
     pinnedAt: (id: string) => prefs.pin[id],
     arch: (id: string) => prefs.arch[id] !== undefined,
     off: (id: string) => offHome(id, prefs),

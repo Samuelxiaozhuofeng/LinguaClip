@@ -61,6 +61,10 @@ assert.deepEqual(H.shelfActions(vid('v'), st({ done: true, hasReader: false })),
 assert.deepEqual(H.shelfActions(vid('p', { podcast: { show: 's' } }), st({ resumeWay: 'listen' })), ['resume', 'read'], 'podcast: listen, no watch');
 assert.deepEqual(H.shelfActions(vid('t', { mediaKind: 'article', videoPath: undefined }), st()), ['resume'], 'article: just read on');
 assert.deepEqual(H.shelfActions(vid('i', { mediaKind: 'image' }), st({ marks: 1 })), ['resume'], 'picture: just open');
+// Original gone, only kept original sound (docs/keep-audio.md §5): no continue / watch, replay and read stay; nothing else = relink.
+assert.deepEqual(H.shelfActions(vid('k'), st({ kept: true, marks: 4 })), ['replay', 'read'], 'kept: replay and read only');
+assert.deepEqual(H.shelfActions(vid('k'), st({ kept: true, marks: 4, resumeWay: 'watch', done: true })), ['replay', 'read'], 'kept: never continue watching');
+assert.deepEqual(H.shelfActions(vid('k'), st({ kept: true, hasReader: false })), ['relink'], 'kept with nothing to replay or read: relink');
 
 // 3. Cover pick and rows.
 const single = (v, lp) => ({ kind: 'single', record: { ...v, lastPracticed: lp }, lastPracticed: lp });
@@ -70,12 +74,16 @@ assert.equal(pick(), 'new', 'newest leads');
 assert.equal(pick({ done: id => id === 'new' }), 'mid', 'watched steps aside');
 assert.equal(pick({ finished: v => v.id === 'new' }), 'mid', 'practised through steps aside');
 assert.equal(pick({ done: () => true }), 'new', 'everything watched: still a cover, the newest');
+assert.equal(pick({ kept: id => id === 'new' }), 'mid', 'kept sound only: not suggested to continue');
+assert.equal(pick({ kept: () => true }), 'new', 'everything kept: still a cover');
 assert.equal(pick({ pinnedAt: id => (id === 'old' ? 5 : undefined), done: id => id === 'old' }), 'old', 'a pin wins');
 assert.equal(pick({ picked: 'mid', pinnedAt: id => (id === 'old' ? 5 : undefined) }), 'mid', 'clicked into the cover wins');
 assert.equal(pick({ picked: 'gone' }), 'new', 'a picked item that left falls back');
 assert.deepEqual(H.orderRows(es, id => (id === 'old' ? 1 : undefined)).map(e => e.record.id), ['old', 'new', 'mid'], 'pinned rows first');
 const state = v => st({ marks: v.id === 'mid' ? 2 : 0, done: v.id === 'old' });
 assert.deepEqual(es.filter(e => H.fitsWay(e, 'watch', state)).map(e => e.record.id), ['new', 'mid'], 'watch way skips watched');
+assert.deepEqual(es.filter(e => H.fitsWay(e, 'watch', v => ({ ...state(v), kept: v.id === 'new' }))).map(e => e.record.id), ['mid'], 'watch way skips kept-only');
+assert.deepEqual(es.filter(e => H.fitsWay(e, 'replay', v => ({ ...state(v), kept: v.id === 'mid' }))).map(e => e.record.id), ['mid'], 'kept still replays');
 assert.deepEqual(es.filter(e => H.fitsWay(e, 'replay', state)).map(e => e.record.id), ['mid'], 'replay way = has marks');
 assert.equal(H.wayAct('replay'), 'replay');
 assert.equal(H.wayAct('recent'), null);
@@ -87,6 +95,10 @@ assert.deepEqual(lib({}), ['new', 'mid', 'old'], 'all includes archived');
 assert.deepEqual(lib({ scope: 'marks' }), ['mid']);
 assert.deepEqual(lib({ scope: 'done' }), ['old']);
 assert.deepEqual(lib({ scope: 'arch' }), ['new']);
+assert.deepEqual(lib({ scope: 'kept' }), [], 'no kept facts: nothing kept');
+const keptFacts = { ...facts, kept: id => id === 'old' };
+assert.deepEqual(es.filter(e => H.libraryMatches(e, { lang: 'all', scope: 'kept', query: '' }, keptFacts)).map(e => e.record.id), ['old'], 'kept scope');
+assert.deepEqual(es.filter(e => H.libraryMatches(e, { lang: 'all', scope: 'all', query: 'old' }, keptFacts)).map(e => e.record.id), ['old'], 'kept stays searchable');
 const talk = single(vid('talk', { subtitleText: '1\n00:00:01,000 --> 00:00:02,000\nLeave the light on for me.\n' }), 1);
 assert.equal(H.libraryMatches(talk, { lang: 'all', scope: 'all', query: 'LIGHT on' }, facts), true, 'search reaches the subtitles');
 assert.equal(H.libraryMatches(talk, { lang: 'all', scope: 'all', query: 'ferry' }, facts), false);

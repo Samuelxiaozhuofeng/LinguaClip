@@ -72,7 +72,7 @@ fn write_read_unpack_round_trip() {
   fs::create_dir_all(backups_dir(&other)).unwrap();
   let copy = backups_dir(&other).join("x.zip");
   fs::copy(&path, &copy).unwrap();
-  assert_eq!(unpack_in(&other, copy.to_str().unwrap()).unwrap(), 2);
+  assert_eq!(unpack_in(&other, copy.to_str().unwrap(), false).unwrap(), 2);
   assert_eq!(fs::read(other.join(format!("{ID}.cloze.json"))).unwrap(), b"{\"c\":1}");
   assert_eq!(fs::read(other.join("clips/a_1.50.mp4")).unwrap(), b"clipbytes");
   assert!(!other.join("video.mp4").exists());
@@ -96,7 +96,7 @@ fn unpack_skips_what_the_whitelist_refuses() {
     z.write_all(b"x").unwrap();
   }
   z.finish().unwrap();
-  assert_eq!(unpack_in(&own, path.to_str().unwrap()).unwrap(), 1);
+  assert_eq!(unpack_in(&own, path.to_str().unwrap(), false).unwrap(), 1);
   assert!(own.join(format!("{ID}.words.json")).is_file());
   assert!(!own.parent().unwrap().join("escape.cloze.json").exists());
   assert!(!own.join("clips/a").exists());
@@ -300,4 +300,93 @@ fn manual_backup_packs_only_referenced_images_and_platform_unpacks() {
   fs::remove_dir_all(&own).unwrap();
   fs::remove_dir_all(&desktop_dir).unwrap();
   fs::remove_dir_all(&android_dir).unwrap();
+}
+
+// Kept original sound (docs/keep-audio.md §7): whitelist, packing only named files, unpack never trades
+// a good file for bad bytes and never deletes what this computer has that the backup doesn't.
+#[test]
+fn kept_audio_whitelist_and_round_trip() {
+  use sha2::{Digest, Sha256};
+  let sha = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() };
+  let good = format!("{}.m4a", &sha(b"kept one")[..32]);
+  assert_eq!(target(&format!("files/kept-audio/{good}"), true), Some(Path::new("kept-audio").join(&good)));
+  assert_eq!(target(&format!("files/kept-audio/{good}"), false), Some(Path::new("kept-audio").join(&good)), "android too");
+  for bad in [
+    "files/kept-audio/../x.m4a",
+    "files/kept-audio/../../etc/passwd",
+    "files/kept-audio/sub/0123456789abcdef0123456789abcdef.m4a",
+    "files/kept-audio/0123456789abcdef0123456789abcdef.part",
+    "files/kept-audio/0123456789ABCDEF0123456789ABCDEF.m4a",
+    "files/kept-audio/0123456789abcdef0123456789abcde.m4a",
+    "files/kept-audio/",
+    "kept-audio/0123456789abcdef0123456789abcdef.m4a",
+  ] {
+    assert_eq!(target(bad, true), None, "{bad}");
+  }
+  let own = temp("kept-trip");
+  fs::create_dir_all(own.join("kept-audio")).unwrap();
+  fs::write(own.join("kept-audio").join(&good), b"kept one").unwrap();
+  let unnamed = format!("{}.m4a", &sha(b"not named")[..32]);
+  fs::write(own.join("kept-audio").join(&unnamed), b"not named").unwrap();
+  let path = write_kept(&own, None, "pre", &manifest(&[], 1), "{}", true, None, &[good.clone()]).unwrap();
+  let names: Vec<String> = open(&path).unwrap().file_names().map(String::from).collect();
+  assert!(names.contains(&format!("files/kept-audio/{good}")));
+  assert!(!names.iter().any(|n| n.contains(&unnamed)), "only the files the frontend named");
+  // A fresh computer that already has a file of its own the backup doesn't know: it stays.
+  let other = temp("kept-trip2");
+  fs::create_dir_all(backups_dir(&other)).unwrap();
+  fs::create_dir_all(other.join("kept-audio")).unwrap();
+  let mine = format!("{}.m4a", &sha(b"only here")[..32]);
+  fs::write(other.join("kept-audio").join(&mine), b"only here").unwrap();
+  let copy = backups_dir(&other).join("x.zip");
+  fs::copy(&path, &copy).unwrap();
+  unpack_in(&other, copy.to_str().unwrap(), false).unwrap();
+  assert_eq!(fs::read(other.join("kept-audio").join(&good)).unwrap(), b"kept one");
+  assert_eq!(fs::read(other.join("kept-audio").join(&mine)).unwrap(), b"only here");
+  fs::remove_dir_all(&own).unwrap();
+  fs::remove_dir_all(&other).unwrap();
+}
+
+#[test]
+fn kept_audio_unpack_keeps_good_and_skips_bad_bytes() {
+  use sha2::{Digest, Sha256};
+  let sha = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() };
+  let own = temp("kept-bad");
+  fs::create_dir_all(backups_dir(&own)).unwrap();
+  fs::create_dir_all(own.join("kept-audio")).unwrap();
+  let here = format!("{}.m4a", &sha(b"right")[..32]);
+  fs::write(own.join("kept-audio").join(&here), b"right").unwrap();
+  let fresh = format!("{}.m4a", &sha(b"fresh")[..32]);
+  let rotten = format!("{}.m4a", &sha(b"was fine")[..32]);
+  let path = backups_dir(&own).join("x.zip");
+  let (e1, e2, e3) = (format!("files/kept-audio/{here}"), format!("files/kept-audio/{fresh}"), format!("files/kept-audio/{rotten}"));
+  let entries: [(&str, &[u8]); 4] = [
+    (e1.as_str(), b"WRONG BYTES"), // must not replace the good local copy
+    (e2.as_str(), b"fresh"),
+    (e3.as_str(), b"damaged in the zip"),
+    ("files/kept-audio/../../escape.m4a", b"x"),
+  ];
+  zip_bytes(&path, &entries);
+  // The desktop restore stages kept sound itself: the main unpack then writes none of it.
+  assert_eq!(unpack_in(&own, path.to_str().unwrap(), true).unwrap(), 0);
+  assert!(!own.join("kept-audio").join(&fresh).exists());
+  assert_eq!(unpack_in(&own, path.to_str().unwrap(), false).unwrap(), 1);
+  assert_eq!(fs::read(own.join("kept-audio").join(&here)).unwrap(), b"right");
+  assert_eq!(fs::read(own.join("kept-audio").join(&fresh)).unwrap(), b"fresh");
+  assert!(!own.join("kept-audio").join(&rotten).exists(), "bad bytes never land under a kept name");
+  assert!(fs::read_dir(own.join("kept-audio")).unwrap().all(|e| {
+    let n = e.unwrap().file_name().to_string_lossy().into_owned();
+    !n.ends_with(".tmp") && !n.ends_with(".part")
+  }));
+  assert!(!own.parent().unwrap().join("escape.m4a").exists());
+  fs::remove_dir_all(&own).unwrap();
+}
+
+fn zip_bytes(path: &Path, entries: &[(&str, &[u8])]) {
+  let mut z = ZipWriter::new(File::create(path).unwrap());
+  for (name, body) in entries {
+    z.start_file(*name, SimpleFileOptions::default()).unwrap();
+    z.write_all(body).unwrap();
+  }
+  z.finish().unwrap();
 }

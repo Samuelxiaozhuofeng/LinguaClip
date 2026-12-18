@@ -32,12 +32,13 @@ export interface WebDavConfig {
   autoSyncAudio?: boolean;
   wifiOnlyAudio?: boolean;
   pictureToPhone?: boolean;
+  keepAudioToPhone?: boolean; // 把保留的原声发到手机 / 手机接收（docs/keep-audio.md §8），默认关
 }
 
 export type PairConfig = Pick<
   WebDavConfig,
   'preset' | 'url' | 'username' | 'password' | 'rootDir' | 'syncClips' | 'wifiOnlyClips' | 'wifiOnlyAudio'
->;
+> & { keepAudioToPhone?: boolean };
 
 export interface SyncState {
   initialized: boolean;
@@ -236,6 +237,7 @@ export function getSyncConfig(storage: StorageLike | null = defaultStorage()): W
       autoSyncAudio: asBool(p.autoSyncAudio, false),
       wifiOnlyAudio: asBool(p.wifiOnlyAudio, true),
       ...(typeof p.pictureToPhone === 'boolean' ? { pictureToPhone: p.pictureToPhone } : {}),
+      ...(typeof p.keepAudioToPhone === 'boolean' ? { keepAudioToPhone: p.keepAudioToPhone } : {}),
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -426,6 +428,7 @@ export function pairPayload(cfg: PairConfig): Record<string, unknown> {
     c: cfg.syncClips ? 1 : 0,
     f: cfg.wifiOnlyClips ? 1 : 0,
     ...(cfg.wifiOnlyAudio !== undefined ? { a: cfg.wifiOnlyAudio ? 1 : 0 } : {}),
+    ...(cfg.keepAudioToPhone ? { o: 1 } : {}), // 只在开着时带（旧手机忽略未知键）
   };
 }
 
@@ -470,5 +473,6 @@ export function decodePairCode(raw: string): PairConfig | null {
   const wifiOnlyClips = rawWifi === undefined ? false : rawWifi === 1 || rawWifi === true;
   const wifiOnlyAudio = rawWifiAudio === undefined ? true : rawWifiAudio === 1 || rawWifiAudio === true;
 
-  return { preset, url, username, password, rootDir, syncClips, wifiOnlyClips, wifiOnlyAudio };
+  const keep = o.o === 1 || o.o === true ? { keepAudioToPhone: true } : {};
+  return { preset, url, username, password, rootDir, syncClips, wifiOnlyClips, wifiOnlyAudio, ...keep };
 }

@@ -36,6 +36,7 @@ import { useHomeBooks } from './BookCard';
 import BookTocModal from './BookTocModal';
 import HomeMain from './HomeMain';
 import { useHomeShelf } from './useHomeShelf';
+import { useKeepRelease } from './useKeepRelease';
 import { getHomeNav, setHomeNav, type HomeNav } from './homeNav';
 import HomePlaylistLink from './HomePlaylistLink';
 import PlaylistHub from './PlaylistHub';
@@ -306,6 +307,8 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOpenWay, onOther
       const redo = retranscribeMenuItem(v, loadVideos);
       if (redo) items.push(redo);
       if (items.length > 0) items.push('divider');
+      const keep = keepRel.menuItem(v);
+      if (keep) items.push(keep, 'divider');
     }
     items.push({ label: t('home.deleteRecordTitle'), onClick: () => handleDelete(v), disabled: deletingId === v.id });
     return items;
@@ -370,10 +373,11 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOpenWay, onOther
 
   const shelf = useHomeShelf({
     onPin: () => patchNav({ picked: {} }),
-    hasReader: !!Reader, shelfPosition, back: nav.library ? 'library' : 'home',
+    hasReader: !!Reader, records: allRecords, shelfPosition, back: nav.library ? 'library' : 'home',
     resumeLabel: v => (finished(v) ? t('home.finished') : continueModeLabel(v, cardMode(v), t)),
     onResume: v => onResume(v, lastMode(v)), onReplayMarks, onOpenWay,
   });
+  const keepRel = useKeepRelease(videos, shelf.kept, loadVideos);
   const isPending = useCallback((e: UnifiedShelfEntry) => e.kind === 'single' && (!!e.record.importJob || isPictureGenPending(e.record)), []);
   const layoutProps: HomeLayoutProps = {
     remembered,
@@ -429,6 +433,7 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOpenWay, onOther
       {tocBook && <BookTocModal group={tocBook} vocabPcts={vocabPcts} deleting={deletingId === tocBook.bookId} onSelect={openChapter} onDeleteBook={handleDeleteBook} onClose={closeToc} />}
       {archiveOpen && <GrowthArchiveModal onClose={() => setArchiveOpen(false)} />}
       {shelf.toastView}
+      {keepRel.view}
       {onReplayMarks && onDismissExitHint && (
         <HomeMarkBanner
           hint={exitHint ?? null}

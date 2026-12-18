@@ -248,6 +248,12 @@ pub(crate) fn validate_rel_path(rel_path: &str) -> Result<(), String> {
       rest.strip_suffix(".json.gz").is_some_and(valid_id)
         || rest.split_once('/').is_some_and(|(dev, img)| valid_id(dev) && valid_picture_name(img))
     }
+    // Kept original sound to the phone (docs/keep-audio.md §8): manifest, phone ops, immutable segments.
+    Some(("keep", rest)) => {
+      rest.strip_suffix(".ops.json.gz").is_some_and(valid_id)
+        || rest.strip_suffix(".json.gz").is_some_and(valid_id)
+        || rest.split_once('/').is_some_and(|(dev, f)| valid_id(dev) && crate::keep_audio::name_ok(f, "m4a"))
+    }
     _ => false,
   };
   ok.then_some(()).ok_or_else(|| format!("sync:invalid_path:{rel_path}"))
@@ -347,8 +353,11 @@ pub async fn sync_webdav_test(config: WebDavConfig) -> Result<WebDavTestResult, 
   Ok(WebDavTestResult { ok: true, remote_root: ep.remote_root_url(), existing_devices })
 }
 
-fn valid_list_subpath(subpath: &str) -> bool {
-  SYNC_SUBDIRS.contains(&subpath) || subpath.strip_prefix("pictures/").is_some_and(valid_id)
+pub(crate) fn valid_list_subpath(subpath: &str) -> bool {
+  SYNC_SUBDIRS.contains(&subpath)
+    || subpath.strip_prefix("pictures/").is_some_and(valid_id)
+    || subpath == "keep"
+    || subpath.strip_prefix("keep/").is_some_and(valid_id)
 }
 
 #[tauri::command]
@@ -399,6 +408,8 @@ pub async fn sync_webdav_put_gz(config: WebDavConfig, rel_path: String, content:
     Some("vocab")
   } else if rel_path.starts_with("pictures/") {
     Some("pictures")
+  } else if rel_path.starts_with("keep/") {
+    Some("keep")
   } else {
     None
   };

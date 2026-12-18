@@ -4,6 +4,8 @@ mod android_cmds;
 mod android_podcast_cmds;
 mod anki;
 mod backup;
+mod backup_images;
+mod backup_kept;
 mod bailian;
 mod cache;
 mod clips;
@@ -23,6 +25,13 @@ mod groq;
 mod import;
 mod import_queue;
 mod ja_dict;
+mod keep_audio;
+mod keep_audio_files;
+mod keep_audio_fs;
+mod keep_audio_grant;
+mod keep_audio_proc;
+mod keep_audio_trash;
+mod keep_visual;
 mod paths;
 mod picture;
 mod podcast;
@@ -30,6 +39,7 @@ mod repeat_fix;
 mod shadow;
 mod speak_asr;
 mod sync_audio;
+mod sync_keep_audio;
 mod sync_packs;
 mod sync_packs_clips;
 mod sync_webdav;
@@ -123,12 +133,32 @@ pub fn run() {
       clips::cut_clip,
       clips::sweep_clips,
       clips::clips_info,
+      keep_audio::keep_audio_probe,
+      keep_audio::keep_audio_ident,
+      keep_audio::keep_audio_cut,
+      keep_audio::keep_audio_cancel,
+      keep_audio::keep_audio_verify,
+      keep_audio::keep_audio_commit,
+      keep_audio::keep_audio_clean_parts,
+      keep_visual::keep_visual_make,
+      keep_audio_files::keep_audio_list,
+      keep_audio_files::keep_audio_remove,
+      keep_audio_trash::keep_audio_where,
+      keep_audio_grant::keep_audio_authorize,
+      keep_audio_grant::keep_audio_trash,
+      keep_audio_grant::keep_audio_presence,
       backup::backup_write,
       backup::backup_stage,
       backup::backup_list,
       backup::backup_read,
       backup::backup_unpack,
       backup::backup_kept_clips,
+      backup_kept::backup_kept_audio,
+      backup_kept::backup_kept_check,
+      backup_kept::backup_write_kept,
+      backup_kept::backup_kept_stage,
+      backup_kept::backup_kept_promote,
+      backup_kept::backup_kept_decode,
       backup::backup_remove,
       device::device_info,
       dicts::dict_list,
@@ -169,6 +199,8 @@ pub fn run() {
       sync_packs::sync_rekey_files,
       sync_audio::sync_upload_audio,
       sync_audio::sync_download_audio,
+      sync_keep_audio::sync_keep_upload,
+      sync_keep_audio::sync_keep_download,
       youtube_window::open_youtube_window,
       youtube_window::youtube_pick_done,
       youtube_window::youtube_pick_error,
@@ -214,11 +246,19 @@ fn trash_file(path: String) -> Result<(), String> {
     }
     return std::fs::remove_file(&target).map_err(|e| e.to_string());
   }
-  #[cfg(all(not(windows), not(target_os = "android")))]
-  let out = paths::command("/usr/bin/trash").arg(&path).output();
-  // The path travels in an env var, never spliced into the script. USB sticks and
-  // network shares have no Recycle Bin: there DeleteFile would delete for good,
-  // so only a local fixed drive goes ahead (a network path throws, which fails too).
+  #[cfg(not(target_os = "android"))]
+  system_trash(std::path::Path::new(&path))
+}
+
+// The system Trash / Recycle Bin only; never a permanent delete (trash_file and
+// keep_audio_grant::keep_audio_trash share it). The path travels in an env var, never
+// spliced into the script. USB sticks and network shares have no Recycle Bin: there
+// DeleteFile would delete for good, so only a local fixed drive goes ahead (a network
+// path throws, which fails too).
+#[cfg(not(target_os = "android"))]
+fn system_trash(path: &std::path::Path) -> Result<(), String> {
+  #[cfg(not(windows))]
+  let out = paths::command("/usr/bin/trash").arg(path).output();
   #[cfg(windows)]
   let out = paths::command("powershell")
     .args([
@@ -227,15 +267,12 @@ fn trash_file(path: String) -> Result<(), String> {
       "-Command",
       "$d = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($env:LC_TRASH_PATH)); if ($d.DriveType -ne 'Fixed') { [Console]::Error.Write('no recycle bin on this drive'); exit 3 }; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:LC_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')",
     ])
-    .env("LC_TRASH_PATH", &path)
+    .env("LC_TRASH_PATH", path)
     .output();
-  #[cfg(not(target_os = "android"))]
-  {
-    let out = out.map_err(|e| e.to_string())?;
-    if out.status.success() {
-      Ok(())
-    } else {
-      Err(String::from_utf8_lossy(&out.stderr).into_owned())
-    }
+  let out = out.map_err(|e| e.to_string())?;
+  if out.status.success() {
+    Ok(())
+  } else {
+    Err(String::from_utf8_lossy(&out.stderr).into_owned())
   }
 }

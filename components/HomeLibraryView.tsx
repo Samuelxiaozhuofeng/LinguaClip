@@ -1,6 +1,6 @@
 // 学习页「素材库」：语言（贯穿首页的学习范围）× 类型 × 范围（全部 / 有标记 / 已看完 / 已归档）× 标题与字幕搜索；
 // 顺序 = 固定在前、最近练习从新到旧；点行或行尾动作直达，「…」管理。筛选只在这一轮学习页内记住（components/homeNav.ts）。
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ChevronLeft, Search } from 'lucide-react';
 import { langName } from '../utils/deckLang';
 import { useLang, useT } from '../utils/i18n';
@@ -11,8 +11,10 @@ import type { UnifiedShelfEntry } from './HomeShelfHelpers';
 import { langCounts, type LangFilter } from './HomeLibraryLang';
 import ShelfList, { type RowAct } from './HomeShelfList';
 import type { LibScope } from './homeNav';
+import KeepReleaseBatch from './KeepReleaseBatch';
+import { canKeepRelease } from './useKeepRelease';
 
-const SCOPES: LibScope[] = ['all', 'marks', 'done', 'arch'];
+const SCOPES: LibScope[] = ['all', 'marks', 'done', 'arch', 'kept'];
 
 const HomeLibraryView: React.FC<{
   entries: UnifiedShelfEntry[]; // already narrowed by the type filter
@@ -24,14 +26,19 @@ const HomeLibraryView: React.FC<{
   rowAct: (e: UnifiedShelfEntry) => RowAct | null;
   rowTags: (e: UnifiedShelfEntry) => string | null;
   props: HomeLayoutProps;
+  hasKept: boolean; // some item only has kept original sound left: offer that scope
+  isKept: (id: string) => boolean; // for the bulk "keep original sound, free space" list (docs/keep-audio.md §6)
   onBack: () => void;
   onShowAll: () => void; // every filter back to "all"
   typeEmpty: React.ReactNode; // the picked type has nothing at all: its own empty state (add buttons, podcast picker)
-}> = ({ entries, allEntries, filterSeg, lang, scope, query, onChange, matches, rowAct, rowTags, props, onBack, onShowAll, typeEmpty }) => {
+}> = ({ entries, allEntries, filterSeg, lang, scope, query, onChange, matches, rowAct, rowTags, props, hasKept, isKept, onBack, onShowAll, typeEmpty }) => {
   const t = useT();
   const uiLang = useLang();
   const langs = useMemo(() => langCounts(allEntries).map(([l]) => l), [allEntries]);
   const shown = useMemo(() => entries.filter(matches), [entries, matches]);
+  const [bulk, setBulk] = useState(false);
+  const filterKey = useMemo(() => JSON.stringify([lang, scope, query, entries.map(e => (e.kind === 'single' ? e.record.id : e.bookId))]), [lang, scope, query, entries]);
+  const releasable = useMemo(() => shown.flatMap(e => (e.kind === 'single' && canKeepRelease(e.record, isKept(e.record.id)) ? [e.record] : [])), [shown, isKept]);
 
   return (
     <div className="max-w-[920px] mx-auto" data-library-view="">
@@ -59,9 +66,10 @@ const HomeLibraryView: React.FC<{
       </div>
       <div className="mb-4 flex flex-wrap items-center gap-3">
         {filterSeg}
-        <Seg<LibScope> size="sm" value={scope} onChange={v => onChange({ scope: v })} options={SCOPES.map(s => ({ value: s, label: t(`shelf.scope_${s}`) }))} />
+        {releasable.length > 0 && !bulk && <Btn size="sm" flat className="ml-auto" data-keep-bulk="" onClick={() => setBulk(true)}>{t('keepRel.batch')}</Btn>}
+        <Seg<LibScope> size="sm" value={scope} onChange={v => onChange({ scope: v })} options={SCOPES.filter(s => s !== 'kept' || hasKept || scope === 'kept').map(s => ({ value: s, label: t(`shelf.scope_${s}`) }))} />
       </div>
-      {entries.length === 0 ? typeEmpty : shown.length === 0 ? (
+      {bulk ? <KeepReleaseBatch records={releasable} filterKey={filterKey} onExit={() => setBulk(false)} /> : entries.length === 0 ? typeEmpty : shown.length === 0 ? (
         <div className="rounded-2xl bg-page border border-line shadow-card py-14 flex flex-col items-center gap-4 text-center">
           <p className="text-[15px] font-medium text-ink">{t('shelf.noMatch')}</p>
           <Btn size="sm" onClick={onShowAll}>{t('home.libraryShowAll')}</Btn>

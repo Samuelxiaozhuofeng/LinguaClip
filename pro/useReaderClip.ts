@@ -2,10 +2,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Subtitle, VideoSection } from '../types';
 import { useClip } from '../hooks/useClip';
+import type { Source } from '../utils/clips';
 import { lineAt } from '../utils/srtParser';
 import { setReadPos } from '../utils/readLooked';
 import { formatTimeCode, getAudioPaddingConfig, getWatchPrefs, saveWatchPrefs } from '../utils/storage';
 import { useT } from '../utils/i18n';
+import type { KeepAudioRow } from '../utils/keepAudioPure';
+import { lineSourceOf, useKeptPaths } from '../hooks/useKeptReplay';
 
 // What the small player is doing: one line (heard, or seen), on from a line, or a section.
 export type ReaderClip = {
@@ -21,6 +24,7 @@ export type ReaderClip = {
 export interface UseReaderClipOptions {
   recordId: string;
   videoPath?: string;
+  kept?: KeepAudioRow; // original gone: single lines it covers play from the kept sound (docs/keep-audio.md §5); nothing else plays
   lines: Subtitle[];
   sections: VideoSection[];
   resumeAt: Subtitle | null;
@@ -32,6 +36,7 @@ export interface UseReaderClipOptions {
 export function useReaderClip({
   recordId,
   videoPath,
+  kept,
   lines,
   sections,
   resumeAt,
@@ -52,16 +57,18 @@ export function useReaderClip({
   const [now, setNow] = useState(0);
   const playRef = useRef(play);
   playRef.current = play;
-  const pathRef = useRef(videoPath);
-  pathRef.current = videoPath;
+  const keptPaths = useKeptPaths(kept);
+  const sourceRef = useRef((_c: ReaderClip): Source | null => null);
+  sourceRef.current = (c: ReaderClip) => (videoPath ? { path: videoPath, offset: 0 }
+    : kept && c.kind === 'line' && c.line ? lineSourceOf(undefined, kept, keptPaths)(c.line.startTime, c.line.endTime, c.line.text) : null);
 
   const run = useCallback((c: ReaderClip) => {
-    const path = pathRef.current;
-    if (!path) return;
+    const src = sourceRef.current(c);
+    if (!src) return;
     setClip(c);
     setPaused(false);
     restart.current = false;
-    playRef.current({ path, offset: 0 }, c.from, c.to, () => setClip(k => (k === c ? { ...c, done: true } : k)));
+    playRef.current(src, c.from, c.to, () => setClip(k => (k === c ? { ...c, done: true } : k)));
   }, []);
   const lineClip = useCallback((line: Subtitle, view: boolean) => {
     const { startPadding, endPadding } = getAudioPaddingConfig();

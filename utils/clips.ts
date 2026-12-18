@@ -29,25 +29,54 @@ const clipFiles = (cards: Pick<ReviewCard, 'clip'>[]) =>
 // Android's cutClip rejects with an Error ("Error: clip:…" as a string), the desktop's with the bare message.
 export const lineFault = (e: unknown) => /^(ffmpeg|clip|missing):/.test(e instanceof Error ? e.message : String(e));
 
-// The video's current path (the record's wins over the card's snapshot), or null if the file is gone.
+// The video's current path (the record's wins over the card's snapshot), or null if the file is gone — or if, for an
+// episode with kept original sound, the file now at that path isn't the one the sound was kept from (docs/keep-audio.md §5).
 export const findVideo = async (c: ReviewCard): Promise<string | null> => {
   if (isPictureId(c.videoId)) return null;
   const rec = c.videoId ? await getVideoRecord(c.videoId).catch(() => null) : null;
   const path = rec?.videoPath ?? c.videoPath;
-  return path && await pathExists(path) ? path : null;
+  return path && await pathExists(path) && await originalOk(c.videoId, path) ? path : null;
 };
 
-// What to play a card from: its video while it is there, else its own clip.
+// What to play a card from: its video while it is there, else its own clip, else the episode's kept
+// original sound when its line is covered (docs/keep-audio.md §5), else nothing.
 // Times in the source are video times minus `offset`; `image` = the still shown with a sound-only clip.
-export interface Source { path: string; offset: number; image?: string }
+// span = kept original sound only: the line's logical segment in video seconds; listen-focus outside it has no sound (utils/listenFocusUi.ts).
+export interface Source { path: string; offset: number; image?: string; span?: { from: number; to: number } }
 export const findSource = async (c: ReviewCard, video?: string | null): Promise<Source | null> => {
   if (isPictureId(c.videoId)) return null;
   const path = video !== undefined ? video : await findVideo(c).catch(() => null);
   if (path) return { path, offset: 0 };
-  if (!c.clip) return null;
-  const file = await clipPath(c.clip.file);
-  if (!await pathExists(file).catch(() => false)) return null;
-  return { path: file, offset: c.clip.from, image: c.clip.image ? await clipPath(c.clip.image) : undefined };
+  if (c.clip) {
+    const file = await clipPath(c.clip.file);
+    if (await pathExists(file).catch(() => false)) return { path: file, offset: c.clip.from, image: c.clip.image ? await clipPath(c.clip.image) : undefined };
+  }
+  if (c.start < 0 || !keptSourceFn) return null;
+  return keptSourceFn(c.videoId, c.start, c.end, c.text).catch(() => null);
+};
+
+// The kept-original-sound fallback (utils/keepAudioCaps.ts registers it when it loads; the desktop app always loads it at
+// start through the launch code). Injected rather than imported so clips.ts doesn't pull the kept-sound store and its
+// backup locks into every build and test that plays a card; a build without it (the phone's) simply has no such fallback.
+type KeptSourceFn = (videoId: string, start: number, end: number, text?: string) => Promise<Source | null>;
+let keptSourceFn: KeptSourceFn | null = null;
+export const registerKeptSource = (fn: KeptSourceFn) => { keptSourceFn = fn; };
+// Same injection for "is the file at this path still that episode's original" (utils/keepAudioCaps.ts originalCheck);
+// without it (phone build, tests that don't load it) a file that is there counts, as before.
+type OriginalOkFn = (videoId: string, path: string) => Promise<boolean>;
+let originalOkFn: OriginalOkFn | null = null;
+export const registerOriginalCheck = (fn: OriginalOkFn) => { originalOkFn = fn; };
+const originalOk = (videoId: string, path: string) => (originalOkFn ? originalOkFn(videoId, path).catch(() => false) : Promise.resolve(true));
+
+// A looked-up line's source for the word's little speaker (components/DefinitionPanel.tsx): the video while it is here,
+// else the kept original sound when this very line is covered (docs/keep-audio.md §5), else the record's path as before.
+export const lineSourceFor = async (videoId: string, text: string, start: number, end: number): Promise<Source | null> => {
+  const path = (await getVideoRecord(videoId).catch(() => null))?.videoPath;
+  const here = !!path && await pathExists(path).catch(() => false);
+  const ok = here && await originalOk(videoId, path!);
+  if (ok) return { path: path!, offset: 0 };
+  const kept = keptSourceFn ? await keptSourceFn(videoId, start, end, text).catch(() => null) : null;
+  return kept ?? (path && !here ? { path, offset: 0 } : null); // a swapped file at the path is never played as this line
 };
 
 // --- Progress, for Settings ---

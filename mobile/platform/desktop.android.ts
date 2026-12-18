@@ -392,3 +392,6 @@ export async function shareSyncPackFile(path: string, title: string, mime?: stri
   const resolved = mime ?? (path.toLowerCase().endsWith('.json') ? 'application/json' : 'application/zip');
   await callAndroid('system.shareFile', { path, mime: resolved, title });
 }
+
+// 保留原声：手机不切片、不释放，但接收电脑发来的原声（docs/keep-audio.md §8）。
+export * from './desktopKeep.android';

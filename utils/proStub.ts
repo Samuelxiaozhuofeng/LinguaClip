@@ -4,6 +4,7 @@ import type { ReadBy } from './storage';
 import type { StudyWay } from './studyWays';
 import type { TransTo } from './transCache';
 import type { TranslateSelectedLines } from './speakDrill/contract';
+import type { KeepAudioRow } from './keepAudioPure';
 
 // What `@pro` gives when the pro/ folder isn't there (a build with pro/ removed): no
 // reader, nothing to cancel or translate. pro/index.ts exports the same names (test-pro-stub.mjs guards it).
@@ -14,6 +15,7 @@ export type ProReader = React.FC<{
   hasListen?: boolean;
   onSwitchWay?: (way: StudyWay, sec: number) => void;
   direct?: boolean;
+  keptSound?: KeepAudioRow; // original gone, its kept original sound (docs/keep-audio.md §5)
   onExit: (looked: number) => void;
 }>;
 

@@ -70,8 +70,13 @@ const startServer = async out => {
 export async function open(out = mkdtempSync(path.join(os.tmpdir(), 'linguaclip-e2e-'))) {
   const { chromium } = playwright();
   const { url, stop } = await startServer(out);
-  // System Chrome: it has H.264, so the sample mp4 plays.
-  const browser = await chromium.launch({ channel: 'chrome', args: ['--autoplay-policy=no-user-gesture-required'] }).catch(e => { stop(); throw e; });
+  // System Chrome: it has H.264, so the sample mp4 plays. Linux boxes without Chrome (the VPS) use
+  // the distro Chromium, which also has H.264 — Playwright's bundled build doesn't.
+  const args = ['--autoplay-policy=no-user-gesture-required'];
+  const chromiumBin = ['/snap/bin/chromium', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
+  const browser = await chromium.launch({ channel: 'chrome', args })
+    .catch(e => chromiumBin ? chromium.launch({ executablePath: chromiumBin, args }) : Promise.reject(e))
+    .catch(e => { stop(); throw e; });
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(15_000);
   const errors = []; // uncaught errors in the page

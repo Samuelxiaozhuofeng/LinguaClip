@@ -51,7 +51,7 @@ const asPreProblem = (e: unknown): BackupProblem =>
  */
 export async function stageRestorePlan(
   target: MobileBackup,
-  opts: { zip?: string; cross?: boolean } | undefined,
+  opts: { zip?: string; cross?: boolean; kept?: Pending['kept'] } | undefined,
   deps: StageRestoreDeps,
 ): Promise<'already-pending' | 'ready'> {
   if (deps.hasPending()) return 'already-pending';
@@ -62,6 +62,7 @@ export async function stageRestorePlan(
   const pending: PendingWithIntent = { use: 'staged', tries: 0, intent: 'restore' };
   if (opts?.zip) pending.zip = opts.zip;
   if (opts?.cross) pending.cross = true;
+  if (opts?.zip && opts.kept) pending.kept = opts.kept;
   try {
     deps.setIntent?.('restore');
     deps.setPending(pending);

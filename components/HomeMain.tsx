@@ -36,7 +36,7 @@ const HomeMain: React.FC<{
   const langs = useMemo(() => langCounts(allEntries).map(([l]) => l), [allEntries]);
   const homeLang: LangFilter = langs.length > 1 && shelf.prefs.lang !== 'all' && langs.includes(shelf.prefs.lang) ? shelf.prefs.lang : 'all';
   const libLang: LangFilter = nav.libLang !== 'all' && langs.includes(nav.libLang) ? nav.libLang : 'all';
-  const facts = useMemo(() => ({ marks: shelf.marks, done: shelf.done, arch: shelf.arch }), [shelf.marks, shelf.done, shelf.arch]);
+  const facts = useMemo(() => ({ marks: shelf.marks, done: shelf.done, arch: shelf.arch, kept: shelf.kept }), [shelf.marks, shelf.done, shelf.arch, shelf.kept]);
   const libFilter: LibFilter = { lang: libLang, scope: nav.scope, query: nav.query };
 
   // Never let a filter hide something just added, or an import that just finished in another language.
@@ -56,7 +56,7 @@ const HomeMain: React.FC<{
 
   const onHome = useMemo(() => allEntries.filter(e => !isPending(e) && !(e.kind === 'single' && shelf.off(e.record.id)) && matchesLang(e, homeLang)),
     [allEntries, isPending, shelf, homeLang]);
-  const lead = pickCoverLead(onHome, { picked: nav.picked[homeLang], pinnedAt: shelf.pinnedAt, done: shelf.done, finished });
+  const lead = pickCoverLead(onHome, { picked: nav.picked[homeLang], pinnedAt: shelf.pinnedAt, done: shelf.done, finished, kept: shelf.kept });
   const rows = orderRows(onHome.filter(e => e !== lead), shelf.pinnedAt)
     .filter(e => fitsWay(e, nav.way, shelf.stateOf)).slice(0, nav.way === 'recent' ? 2 : 6);
   const scoped = records.filter(v => homeLang === 'all' || matchesLang({ kind: 'single', record: v, lastPracticed: 0 }, homeLang));
@@ -70,7 +70,8 @@ const HomeMain: React.FC<{
     if (e.kind === 'book') return null;
     const id = e.record.id, n = shelf.marks(id);
     return [shelf.done(id) ? t(e.record.podcast ? 'shelf.listened' : 'shelf.watched') : '', shelf.pinnedAt(id) !== undefined ? t('shelf.pinnedTag') : '',
-      shelf.arch(id) ? t('shelf.archivedTag') : '', n ? t('shelf.marksTag', { n }) : ''].filter(Boolean).join(' · ') || null;
+      shelf.arch(id) ? t('shelf.archivedTag') : '', n ? t('shelf.marksTag', { n }) : '',
+      shelf.keptStates.get(id) === 'kept' ? t('shelf.keptTag') : shelf.keptStates.get(id) === 'unknown' ? t('shelf.keepUnknownTag') : ''].filter(Boolean).join(' · ') || null;
   };
   const matches = useCallback((e: UnifiedShelfEntry) => libraryMatches(e, libFilter, facts), [libFilter.lang, libFilter.scope, libFilter.query, facts]); // eslint-disable-line react-hooks/exhaustive-deps
   const openLibrary = (scope: LibScope) => {
@@ -81,7 +82,7 @@ const HomeMain: React.FC<{
   if (nav.library) {
     return (
       <HomeLibraryView entries={entries} allEntries={allEntries} filterSeg={filterSeg} lang={libLang} scope={nav.scope} query={nav.query}
-        onChange={p => patchNav(p)} matches={matches} rowAct={rowAct(nav.scope === 'marks' ? 'replay' : null)} rowTags={rowTags} props={props}
+        onChange={p => patchNav(p)} matches={matches} rowAct={rowAct(nav.scope === 'marks' ? 'replay' : null)} rowTags={rowTags} props={props} hasKept={shelf.keptStates.size > 0} isKept={shelf.kept}
         onBack={() => { if (langs.length > 1) setHomeLang(libLang); patchNav({ library: false }); }}
         onShowAll={() => { onResetType(); patchNav({ libLang: 'all', scope: 'all', query: '' }); }} typeEmpty={typeEmpty} />
     );
@@ -99,7 +100,8 @@ const HomeMain: React.FC<{
   return (
     <HomeFocusView
       lead={lead} leadActs={leadRec ? shelf.actsFor(leadRec) : []}
-      leadNote={leadRec && shelf.done(leadRec.id) ? t(leadRec.podcast ? 'shelf.listened' : 'shelf.coverDone') : undefined}
+      leadNote={!leadRec ? undefined : shelf.kept(leadRec.id) ? t('shelf.keptTag') // only kept sound left: no「继续看剧」line (docs/keep-audio.md §5)
+        : shelf.done(leadRec.id) ? t(leadRec.podcast ? 'shelf.listened' : 'shelf.coverDone') : undefined}
       rows={rows} way={nav.way} picker={nav.picker} onWay={way => patchNav({ way })} onPicker={picker => patchNav({ picker })}
       rowAct={rowAct(wayAct(nav.way))} rowTags={rowTags}
       onTitle={e => (nav.way !== 'recent' ? null : {

@@ -4,6 +4,7 @@ import { Btn, Card, Field, Seg, inputCls } from './ui';
 import SettingsFold from './SettingsFold';
 import { dialog } from './Dialog';
 import { SyncPairModal } from './SyncPairModal';
+import { SettingsKeepToPhone } from './SettingsKeepToPhone';
 import { formatSyncError, getDesktopSyncOpts, openDesktopSyncConfirm, triggerDesktopSyncNow } from './SyncHost';
 import { useLang, useT, type t as tr } from '../utils/i18n';
 import { pickSyncPackFile } from '../utils/desktop';
@@ -332,6 +333,7 @@ const SettingsSync: React.FC<{
                 </div>
                 <p className="leading-relaxed">{t('pictureSync.toPhoneHint')}</p>
               </div>
+              <SettingsKeepToPhone cfg={cfg} busy={busy} onCfg={setCfg} />
             </>
           )}
         </div>

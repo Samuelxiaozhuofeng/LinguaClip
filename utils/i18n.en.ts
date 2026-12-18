@@ -20,6 +20,9 @@ import { enMobileSettings } from './i18n/en/mobileSettings';
 import { enListenReview } from './i18n/en/listenReview';
 import { enPlaylist } from './i18n/en/playlist';
 import { enHomeShelf } from './i18n/en/homeShelf';
+import { enKeepAudio } from './i18n/en/keepAudio';
+import { enKeepRelease } from './i18n/en/keepRelease';
+import { enKeepSync } from './i18n/en/keepSync';
 
 export const en = {
   ...enCore,
@@ -41,4 +44,7 @@ export const en = {
   ...enListenReview,
   ...enPlaylist,
   ...enHomeShelf,
+  ...enKeepAudio,
+  ...enKeepRelease,
+  ...enKeepSync,
 } as const;

@@ -41,6 +41,7 @@ import { getReadPos } from '../utils/readLooked';
 import { aiRouter } from '../utils/aiConfig';
 import { formatTimeCode, getWatchPrefs, ReadBy, ReaderSize, ReaderWidth, saveWatchPrefs } from '../utils/storage';
 import { useT } from '../utils/i18n';
+import type { KeepAudioRow } from '../utils/keepAudioPure';
 
 // Reading a video's subtitles before practising it: the lines as an article (natural paragraphs, docs/reader.md),
 // words to look up (kept, so the watch page marks them later), furigana, a folded
@@ -59,8 +60,9 @@ const ReaderPage: React.FC<{
   hasListen?: boolean;
   onSwitchWay?: (way: StudyWay, sec: number) => void;
   direct?: boolean;
+  keptSound?: KeepAudioRow; // original gone: covered lines play their kept sound, the rest a labelled synthetic voice (docs/keep-audio.md §5)
   onExit: (looked: number) => void;
-}> = ({ record, by, startSec, hasListen, onSwitchWay, onExit, direct }) => {
+}> = ({ record, by, startSec, hasListen, onSwitchWay, onExit, direct, keptSound }) => {
   const t = useT();
   const [liveSubText, setLiveSubText] = useState(record.subtitleText);
   const [liveSubsAt, setLiveSubsAt] = useState(record.subsAt);
@@ -108,13 +110,13 @@ const ReaderPage: React.FC<{
     autoClip, setAutoClipPref,
     lineClip, onListen, onView, playOn, playSection, closePlayer, togglePause, holdForTurn,
     touched, onScroll, jumpTo, scrollToLine, scrollToSection, flushPlace, leaveForWay, vref,
-  } = useReaderClip({ recordId: record.id, videoPath: hasMedia ? record.videoPath : undefined, lines, sections, resumeAt, startSec, jaVersion, kana });
+  } = useReaderClip({ recordId: record.id, videoPath: hasMedia ? record.videoPath : undefined, kept: keptSound, lines, sections, resumeAt, startSec, jaVersion, kana });
 
   const keepTop = useKeepTopLine(scroller, width);
 
   // Offline click-to-read fallback for pure text articles & Edge TTS audio upgrade.
-  const { ttsBusy, ttsProg, ttsMsg, setTtsMsg, listenLine, generateAudio } = useReaderAudio({
-    record: liveRecord, lineCount: lines.length, dictLang, hasMedia, onListen,
+  const { ttsBusy, ttsProg, ttsMsg, setTtsMsg, listenLine, listenKind, generateAudio } = useReaderAudio({
+    record: liveRecord, lineCount: lines.length, dictLang, hasMedia, onListen, kept: keptSound, stopPlayer: closePlayer,
   });
   const { bookGroup, prevChapter, nextChapter } = useBookChapters(liveRecord);
   const [tocOpen, setTocOpen] = useState(false);
@@ -305,7 +307,7 @@ const ReaderPage: React.FC<{
   const simpOf = (line: Subtitle) => (simpOpen.has(line.id) ? { text: simplifiedOf(line), pending: simpBusy.has(line.id), failed: simpFail.has(line.id) } : null);
   // The definition card's / phrase card's footer: this line's actions (save, replay, more).
   const lineActions = (line: Subtitle, close: () => void, askTutor?: () => void) => (
-    <ReaderLineActions key={line.id} line={line} saved={savedIds.has(line.id)} onSave={onSave} onView={hasMedia ? onView : undefined} onListen={listenLine}
+    <ReaderLineActions key={line.id} line={line} saved={savedIds.has(line.id)} onSave={onSave} onView={hasMedia ? onView : undefined} onListen={listenLine} listenKind={listenKind(line)}
       transOpen={transShown(line) ? transOpenOf(line) : null} onTrans={toggleTrans}
       simplifyOpen={simpOpen.has(line.id)} onSimplify={tutorReady ? onSimplifyLine : undefined}
       onAskTutor={tutorReady ? askTutor : undefined} onEditLine={onEditLine} onLeave={close} />
@@ -345,6 +347,7 @@ const ReaderPage: React.FC<{
         <div ref={scroller} onScroll={handleScroll} className="flex-1 min-w-0 overflow-y-auto">
           <div className={`${READER_WIDTH[width]} mx-auto px-8 pt-10 pb-16`}>
           {ja && <div className="mb-4"><JaBanner /></div>}
+          {keptSound && !ttsMsg && <div data-kept-note="" className="mb-4 px-4 py-3 card !shadow-none text-[13px] text-mute">{t('reader.keptNote')}</div>}
           {audioMissing && !ttsMsg && (
             <div className="mb-4 px-4 py-3 card !shadow-none flex items-center justify-between gap-3 text-[13px] text-mute">
               <span>{t('reader.audioMissingBanner')}</span>
@@ -411,7 +414,7 @@ const ReaderPage: React.FC<{
         </div>
       </div>
 
-      {hasMedia && (
+      {(hasMedia || !!keptSound) && ( // kept sound: the small player is there to play covered lines, never shown
         <ReaderPip
           visible={!!clip?.view}
           clip={clip}

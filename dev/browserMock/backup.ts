@@ -14,9 +14,21 @@ import {
   stamp,
   zips,
 } from './helpers';
+import { checkKeptEntries, keptZipEntries, promoteKeptEntries, stageKeptEntries, unpackKeptEntries } from './keepAudio';
 
 export async function handleBackup(cmd: string, args: Args): Promise<unknown> {
   switch (cmd) {
+    case 'backup_write_kept': {
+      // Pack only the kept files whose bytes are right here; report each entry as packed (zip) or why not.
+      const checks = checkKeptEntries(null, (args.kept ?? []) as { name: string; sha256: string }[]);
+      const ok = checks.filter(c => c.state === 'local').map(c => c.name);
+      const path = await handleBackup('backup_write', { ...args, files: true, kept: ok });
+      return { path, kept: checks.map(c => (c.state === 'local' ? { ...c, state: 'zip' } : c)) };
+    }
+    case 'backup_kept_stage':
+      return stageKeptEntries(readZip(args.path).files ?? {}, (args.entries ?? []) as { name: string; sha256: string }[]);
+    case 'backup_kept_promote':
+      return promoteKeptEntries(args.names);
     case 'backup_write': {
       const name = `LinguaClip-${args.kind}-${stamp(new Date(), args.kind === 'pre')}.zip`;
       const path = args.dest ?? `${BACKUPS}/${name}`;
@@ -41,6 +53,7 @@ export async function handleBackup(cmd: string, args: Args): Promise<unknown> {
           const url = mockPicUrlOf(imgName);
           if (url) files[`files/images/${imgName}`] = url;
         }
+        Object.assign(files, keptZipEntries(args.kept));
       }
       setZips({ ...zips(), [path]: { manifest: args.manifest, data: args.data, files } });
       return path;
@@ -69,7 +82,7 @@ export async function handleBackup(cmd: string, args: Args): Promise<unknown> {
       for (const [k, v] of cacheFiles) cache.set(`${OWN}/${k.slice(6)}`, v);
       const imgFiles = allFiles.filter(([k]) => /^files\/images\/[0-9a-f]{32}\.jpg$/.test(k));
       for (const [k, v] of imgFiles) saveMockPic(k.slice('files/images/'.length), v);
-      return cacheFiles.length + imgFiles.length;
+      return cacheFiles.length + imgFiles.length + (args.skipKept ? 0 : unpackKeptEntries(readZip(args.path).files ?? {}));
     }
     case 'backup_kept_clips': {
       const ours = /\/(LinguaClip-(auto|pre)-[^/]*\.zip|restore-staged\.zip)$/; // anything else in backups/ is ignored
@@ -77,6 +90,17 @@ export async function handleBackup(cmd: string, args: Args): Promise<unknown> {
       try {
         return [...new Set(all.flatMap(([, z]) => JSON.parse(z.manifest).clips as string[]))];
       } catch { return null; }
+    }
+    case 'backup_kept_audio': {
+      const ours = /\/(LinguaClip-(auto|pre)-[^/]*\.zip|restore-staged\.zip)$/;
+      const all = Object.entries(zips()).filter(([p]) => inBackups(p) && ours.test(p));
+      try {
+        return [...new Set(all.flatMap(([, z]) => ((JSON.parse(z.manifest).keptAudio ?? []) as { name: string }[]).map(e => e.name)))].sort();
+      } catch { return null; }
+    }
+    case 'backup_kept_check': {
+      const zipFiles = args.path ? readZip(args.path).files ?? {} : null;
+      return checkKeptEntries(zipFiles, (args.entries ?? []) as { name: string; sha256: string }[]);
     }
     case 'backup_remove': {
       const z = zips();

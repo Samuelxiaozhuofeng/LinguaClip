@@ -25,6 +25,9 @@
  *   backup_unpack fail (survives reloads; `failUnpack(null)` stops it).
  * - YouTube playlists: `youtube_playlist` answers from dev/fixtures/youtube-playlist.json once
  *   `youtubeTool` is true; `playlistFail = 'playlist:…'` makes reads fail.
+ * - Kept original sound (docs/keep-audio.md): keep_audio_* cut real, playable WAV blobs from the source;
+ *   `window.__MOCK__.keepAudio` injects failures / probe answers (dev/browserMock/keepAudio.ts).
+ *   keep_audio_where / keep_audio_trash: a "moved" original joins `__MOCK__.gone` (no real file is touched); `keepAudio.trash` / `where` / `free` inject refusals.
  * - Rust commands are logged to `window.__MOCK__.calls`; fake import progress
  *   with `window.__MOCK__.emit('import-progress', {...})`.
  * - vite aliases @tauri-apps/plugin-http to this file, hence the `fetch` export;
@@ -34,6 +37,8 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { handleAiAndMedia } from './browserMock/aiAndMedia';
 import { handleBackup } from './browserMock/backup';
 import { handleDict } from './browserMock/dict';
+import { handleKeepAudio, keptAudioMockUrl, warmKeptAudio } from './browserMock/keepAudio';
+import { handleKeepRelease } from './browserMock/keepRelease';
 import { Args, UNHANDLED, fsUrl, proxyFetch } from './browserMock/helpers';
 import { mock } from './browserMock/state';
 import { handleSyncWebdav } from './browserMock/sync';
@@ -49,6 +54,8 @@ const handlers: ((cmd: string, args: Args) => Promise<unknown>)[] = [
   (cmd, args) => handleSyncWebdav(cmd, args, mock.sync.fail),
   handleSyncPack,
   handleAiAndMedia,
+  handleKeepAudio,
+  handleKeepRelease,
 ];
 
 async function handle(cmd: string, args: Args): Promise<unknown> {
@@ -72,6 +79,8 @@ mockIPC(
   { shouldMockEvents: true },
 );
 (window as any).__TAURI_INTERNALS__.convertFileSrc = (path: string) =>
-  path.startsWith('/picture-mock') || path.startsWith('/picture-packs/') || path.startsWith('data:') || path.startsWith('blob:') ? path : fsUrl(path);
+  keptAudioMockUrl(path) ??
+  (path.startsWith('/picture-mock') || path.startsWith('/picture-packs/') || path.startsWith('data:') || path.startsWith('blob:') ? path : fsUrl(path));
+warmKeptAudio();
 
 export const fetch: typeof window.fetch = proxyFetch;

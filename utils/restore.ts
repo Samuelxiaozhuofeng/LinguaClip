@@ -19,6 +19,7 @@ import { isPictureId } from './picture/ids';
 import { exprCount } from './speakDrill/exprModel';
 import { withRestoreLock } from './syncApply';
 import { markSyncDirty } from './syncConfig';
+import { KeptRestoreError, keptIncompleteText, keptRestoreFiles, keptRestoreReport, type KeptReport } from './keepAudioBackup';
 import { dialog } from '../components/Dialog';
 import { t } from './i18n';
 
@@ -47,6 +48,8 @@ export interface Candidate {
   pictureCount: number;
   willSyncPictures: boolean;
   expr: { now: number | null; backup: number | null }; // 「我的表达」counts (null = unreadable) for the confirm
+  kept: KeptReport; // kept original sound the backup names: missing / damaged ones (docs/keep-audio.md §7)
+  keptText: string; // the confirm's line when some are missing / damaged, else ''
 }
 
 const snapshotLocalStorage = (): Record<string, string> => {
@@ -72,7 +75,9 @@ export async function openBackup(path: string): Promise<Candidate> {
     );
     const willSyncPictures = pictureCount > 0 && effSync.enabled && effSync.pictureToPhone !== false;
     const expr = { now: exprCount(review.meta), backup: exprCount(data.reviewMeta) };
-    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length }, pictureCount, willSyncPictures, expr };
+    const kept = await keptRestoreReport(staged, manifest, data);
+    const keptText = kept.bad.length ? keptIncompleteText(kept.bad, data) : '';
+    return { staged, manifest, now: { videos: videos.length, cards: review.cards.length }, pictureCount, willSyncPictures, expr, kept, keptText };
   } catch (e) {
     await dropStaged();
     throw e;
@@ -95,6 +100,7 @@ export async function startRestore(c: Candidate, opts?: { disablePictureToPhone?
         use: 'staged',
         tries: 0,
         ...(opts?.disablePictureToPhone ? { disablePictureToPhone: true } : {}),
+        ...(c.kept?.bad.length ? { keptAccepted: c.kept.bad } : {}), // kept may be absent on a hand-built Candidate
       };
       localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
     });
@@ -127,7 +133,16 @@ async function run(p: Pending): Promise<void> {
   const own = await ownDir();
   const move = <T extends { videoPath?: unknown }>(x: T): T =>
     typeof x.videoPath === 'string' ? { ...x, videoPath: remapPath(x.videoPath, manifest.ownDir, own) } : x;
-  if (manifest.files) await backupUnpack(path);
+  // Kept original sound first, before any file is written: the zip's entries go to a staging folder, are decoded
+  // there and published only when right; one missing / damaged that the confirm didn't list → stop here, nothing
+  // replaced, no clip or cache unpacked (the marker stays). The main unpack then skips kept sound.
+  const accepted = p.use === 'pre' ? null : (Array.isArray(p.keptAccepted) ? p.keptAccepted.filter(n => typeof n === 'string') : []);
+  let keptBad: string[];
+  try { keptBad = await keptRestoreFiles(path, manifest, data, !!manifest.files, accepted); } catch (e) {
+    if (e instanceof KeptRestoreError) throw new RestoreError('bad', keptIncompleteText(e.bad, data));
+    throw e;
+  }
+  if (manifest.files) await backupUnpack(path, true);
   await replaceAllVideos(data.videos.map(move));
   // An old card without its reasons list: review.ts filters / searches it, so give it one.
   await replaceAll(data.cards.map(move).map(c => (Array.isArray(c.reasons) ? c : { ...c, reasons: [] })), data.reviewMeta);
@@ -148,7 +163,8 @@ async function run(p: Pending): Promise<void> {
   localStorage.removeItem(PENDING_KEY);
   await backupRemove([STAGED]).catch(console.error);
   const relicense = manifest.hadLicense && localStorage.getItem(LICENSE_KEY) === null;
-  try { sessionStorage.setItem(NOTE, JSON.stringify({ videos: manifest.videos, cards: manifest.cards, relicense })); } catch { /* only the note is lost */ }
+  const kept = keptBad.length ? keptIncompleteText(keptBad, data) : '';
+  try { sessionStorage.setItem(NOTE, JSON.stringify({ videos: manifest.videos, cards: manifest.cards, relicense, kept })); } catch { /* only the note is lost */ }
   location.reload();
 }
 
@@ -187,14 +203,17 @@ export async function abandonRestore(): Promise<void> {
 
 // After the app is up: say a finished restore once, then (later, in the background) the daily backup.
 export function afterStart() {
-  let note: { videos: number; cards: number; relicense: boolean } | null = null;
+  let note: { videos: number; cards: number; relicense: boolean; kept?: string } | null = null;
   try {
     note = JSON.parse(sessionStorage.getItem(NOTE) ?? 'null');
     sessionStorage.removeItem(NOTE);
   } catch { /* nothing to say */ }
   if (note) {
-    const body = t('restore.doneBody', { videos: note.videos, cards: note.cards }) + (note.relicense ? `\n\n${t('restore.relicense')}` : '');
-    setTimeout(() => { dialog.alert(t('restore.doneTitle'), body); }, 800); // once the dialog host is mounted
+    const body = t('restore.doneBody', { videos: note.videos, cards: note.cards }) + (note.relicense ? `\n\n${t('restore.relicense')}` : '')
+      + (note.kept ? `\n\n${note.kept}` : '');
+    // Kept sound missing / damaged: never says the restore came out whole.
+    const title = note.kept ? t('keepBackup.restoreDoneIncomplete') : t('restore.doneTitle');
+    setTimeout(() => { dialog.alert(title, body); }, 800); // once the dialog host is mounted
   }
   setTimeout(() => { autoBackup(); }, 10_000);
 }

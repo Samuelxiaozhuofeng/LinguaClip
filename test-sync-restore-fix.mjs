@@ -3,6 +3,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { KEPT_BRIDGE_NONE } from './dev/keptBridgeNone.mjs';
 
 const clone = v => (v === undefined ? undefined : structuredClone(v));
 
@@ -138,7 +139,7 @@ globalThis.__BRIDGE__ = {
   },
   backupList: async () => Array.from(env.backups.entries()).map(([path, v]) => ({ path, manifest: v.manifest })),
   backupRead: async path => { const b = env.backups.get(path); if (!b) throw new Error(`missing backup: ${path}`); return b; },
-  backupUnpack: async () => 0,
+  backupUnpack: async () => 0, ...KEPT_BRIDGE_NONE,
   backupRemove: async names => {
     for (const n of names) for (const k of [...env.backups.keys()]) if (k.endsWith(`/${n}`)) env.backups.delete(k);
   },

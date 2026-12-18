@@ -4,7 +4,7 @@
 node dev/e2e/run.mjs
 ```
 
-- 第一次跑会把 Playwright 装到 `~/.cache/linguaclip-e2e/`（不进项目），之后复用；用系统 Chrome 无头跑，中文界面，每次都是全新的浏览器资料（IndexedDB / localStorage 空的）。
+- 第一次跑会把 Playwright 装到 `~/.cache/linguaclip-e2e/`（不进项目），之后复用；用系统 Chrome 无头跑（Linux 上没有 Chrome 时改用系统的 Chromium），中文界面，每次都是全新的浏览器资料（IndexedDB / localStorage 空的）。
 - 同时有别的副本（git worktree）在跑浏览器测试时，加 `E2E_OWN_PORT=1`：不复用、也不占 3000，各自起一个随机端口（否则会测到别的副本的代码）。
 - 3000 端口上已经是 LinguaClip 的 `npm run dev` 就直接用；否则自己起一个（3000 被别的程序占了就换个空端口），跑完关掉。
 - 要样片 `~/Movies/LinguaClip/Me at the zoo [jNQXAC9IVRw].mp4` + `.srt`（`dev/browserMock.ts` 的文件对话框返回它），缺了直接报「缺样片：路径」。

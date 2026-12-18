@@ -5,13 +5,14 @@ import { entryRecord, type UnifiedShelfEntry } from './HomeShelfHelpers';
 import { matchesLang, type LangFilter } from './HomeLibraryLang';
 import type { HomeWay, LibScope } from './homeNav';
 
-/** resume = 按上次的练法接着学（原有「继续…」）；其余是首页的直达按钮。 */
-export type ShelfAct = 'resume' | 'watch' | 'replay' | 'read';
+/** resume = 按上次的练法接着学（原有「继续…」）；其余是首页的直达按钮。relink = 原片不在、只留原声时找回原片。 */
+export type ShelfAct = 'resume' | 'watch' | 'replay' | 'read' | 'relink';
 export interface ShelfState {
   done: boolean; // 看完了（本机标记，和「练完」无关）
   marks: number; // 标记总数（听过的也算）
   resumeWay: 'watch' | 'listen' | 'read' | 'other'; // resume 会打开哪种练法
   hasReader: boolean;
+  kept?: boolean; // 原片不在、只留标记原声（docs/keep-audio.md §5）：不再推荐接着看 / 练，只回听、读字幕
 }
 
 /** Media you can watch or listen through (video, audio file, podcast episode) — not pictures, articles or books. */
@@ -20,6 +21,10 @@ export const isPlayable = (v: VideoRecord) => !isImage(v) && !isTextOnly(v) && m
 /** The buttons under the cover, first = primary. Finished media no longer offers to continue watching. */
 export function shelfActions(v: VideoRecord, s: ShelfState): ShelfAct[] {
   if (!isPlayable(v)) return ['resume'];
+  if (s.kept) {
+    const kept: ShelfAct[] = [...(s.marks > 0 ? ['replay' as const] : []), ...(s.hasReader ? ['read' as const] : [])];
+    return kept.length ? kept : ['relink'];
+  }
   const out: ShelfAct[] = [];
   if (!s.done) out.push('resume');
   if (!s.done && !v.podcast && s.resumeWay !== 'watch') out.push('watch');
@@ -38,7 +43,7 @@ export function fitsWay(e: UnifiedShelfEntry, way: HomeWay, s: (v: VideoRecord) 
   if (e.kind === 'book') return false;
   const v = e.record, st = s(v);
   if (!isPlayable(v)) return false;
-  if (way === 'watch') return !v.podcast && !st.done;
+  if (way === 'watch') return !v.podcast && !st.done && !st.kept;
   if (way === 'replay') return st.marks > 0;
   return st.hasReader;
 }
@@ -48,6 +53,7 @@ export interface CoverPick {
   pinnedAt: (id: string) => number | undefined;
   done: (id: string) => boolean;
   finished: (v: VideoRecord) => boolean; // practised to the end (section progress): a different thing from watched
+  kept?: (id: string) => boolean; // only kept original sound: never picked as the thing to continue, like a watched one
 }
 const idOf = (e: UnifiedShelfEntry) => (e.kind === 'book' ? e.bookId : e.record.id);
 
@@ -60,7 +66,7 @@ export function pickCoverLead(entries: readonly UnifiedShelfEntry[], o: CoverPic
   if (picked) return picked;
   const pins = entries.filter(e => o.pinnedAt(idOf(e)) !== undefined).sort((a, b) => o.pinnedAt(idOf(b))! - o.pinnedAt(idOf(a))!);
   if (pins[0]) return pins[0];
-  const open = (e: UnifiedShelfEntry) => !o.done(idOf(e));
+  const open = (e: UnifiedShelfEntry) => !o.done(idOf(e)) && !o.kept?.(idOf(e));
   return entries.find(e => open(e) && !(e.kind === 'single' && o.finished(e.record))) ?? entries.find(open) ?? entries[0];
 }
 
@@ -71,15 +77,16 @@ export function orderRows(entries: readonly UnifiedShelfEntry[], pinnedAt: (id: 
 }
 
 export interface LibFilter { lang: LangFilter; scope: LibScope; query: string }
-export interface LibFacts { marks: (id: string) => number; done: (id: string) => boolean; arch: (id: string) => boolean }
+export interface LibFacts { marks: (id: string) => number; done: (id: string) => boolean; arch: (id: string) => boolean; kept?: (id: string) => boolean }
 
-/** 素材库：语言 × 范围（全部 / 有标记 / 已看完 / 已归档）× 标题或字幕搜索。类型筛选在外面先做。 */
+/** 素材库：语言 × 范围（全部 / 有标记 / 已看完 / 已归档 / 只留原声）× 标题或字幕搜索。类型筛选在外面先做。 */
 export function libraryMatches(e: UnifiedShelfEntry, f: LibFilter, facts: LibFacts): boolean {
   if (!matchesLang(e, f.lang)) return false;
   const id = idOf(e);
   if (f.scope === 'marks' && !(facts.marks(id) > 0)) return false;
   if (f.scope === 'done' && !facts.done(id)) return false;
   if (f.scope === 'arch' && !facts.arch(id)) return false;
+  if (f.scope === 'kept' && !facts.kept?.(id)) return false;
   const q = f.query.trim().toLowerCase();
   if (!q) return true;
   const hay = e.kind === 'book'

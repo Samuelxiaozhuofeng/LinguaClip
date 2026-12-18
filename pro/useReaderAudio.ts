@@ -5,6 +5,8 @@ import type { TtsArticleProgress } from '../utils/desktop';
 import type { DictLang } from '../utils/dictionary';
 import { useT } from '../utils/i18n';
 import { upgradeArticleToAudio } from '../utils/importArticle';
+import type { KeepAudioRow } from '../utils/keepAudioPure';
+import { useReaderKept } from './useReaderKept';
 
 export type ReaderStatusMsg = { kind: 'ok' | 'err'; text: string };
 
@@ -14,8 +16,10 @@ export function useReaderAudio(opts: {
   dictLang: DictLang | null;
   hasMedia: boolean;
   onListen: (line: Subtitle) => void;
+  kept?: KeepAudioRow; // original gone: kept original sound per covered line, else a labelled synthetic voice (useReaderKept)
+  stopPlayer: () => void;
 }) {
-  const { record, lineCount, dictLang, hasMedia, onListen } = opts;
+  const { record, lineCount, dictLang, hasMedia, onListen, kept, stopPlayer } = opts;
   const t = useT();
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsProg, setTtsProg] = useState<TtsArticleProgress | null>(null);
@@ -31,9 +35,10 @@ export function useReaderAudio(opts: {
     speechSynthesis.speak(u);
   }, [dictLang]);
 
+  const keptVoice = useReaderKept({ kept, lang: dictLang, onOriginal: onListen, stopPlayer, say: setTtsMsg });
   const listenLine = useCallback((line: Subtitle) => {
-    if (hasMedia) onListen(line); else speakLine(line);
-  }, [hasMedia, onListen, speakLine]);
+    if (hasMedia) onListen(line); else if (!keptVoice.listen(line)) speakLine(line);
+  }, [hasMedia, onListen, speakLine, keptVoice]);
 
   const generateAudio = async () => {
     if (ttsBusy) return;
@@ -52,5 +57,5 @@ export function useReaderAudio(opts: {
     }
   };
 
-  return { ttsBusy, ttsProg, ttsMsg, setTtsMsg, listenLine, generateAudio };
+  return { ttsBusy, ttsProg, ttsMsg, setTtsMsg, listenLine, listenKind: keptVoice.kindOf, generateAudio };
 }

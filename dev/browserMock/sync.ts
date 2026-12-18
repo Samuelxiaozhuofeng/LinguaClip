@@ -22,6 +22,7 @@ import {
   saveObj,
   storeProxy,
 } from './helpers';
+import { keptMockAdopt, keptMockEntry } from './keepAudio';
 
 let syncEtagSeq = 0;
 const nextEtag = () => `"mock-${Date.now()}-${++syncEtagSeq}"`;
@@ -87,9 +88,10 @@ const isLocalHost = (host: string) => {
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
 };
 
-const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab', 'pictures']);
+const SYNC_SUBS = new Set(['devices', 'subs', 'caches', 'clip-packs', 'audio', 'vocab', 'pictures', 'keep']);
 const isValidSyncListSub = (sub: string) =>
-  SYNC_SUBS.has(sub) || (sub.startsWith('pictures/') && VALID_ID.test(sub.slice('pictures/'.length)));
+  SYNC_SUBS.has(sub) || (sub.startsWith('pictures/') && VALID_ID.test(sub.slice('pictures/'.length)))
+  || (sub.startsWith('keep/') && VALID_ID.test(sub.slice('keep/'.length)));
 const SYNC_CACHE_KINDS = new Set(['cloze', 'breakdown', 'segments', 'levels', 'trans', 'keywords', 'phrases']);
 
 export const checkClipName = (name: string) => {
@@ -106,6 +108,11 @@ const checkRelPath = (rel: string) => {
     || (sub === 'caches' && rest.endsWith('.json.gz') && (() => { const s = rest.slice(0, -8); const d = s.indexOf('.'); return d > 0 && VALID_ID.test(s.slice(0, d)) && SYNC_CACHE_KINDS.has(s.slice(d + 1)); })())
     || (sub === 'clip-packs' && rest.endsWith('.zip') && /^[A-Za-z0-9_-]{1,196}$/.test(rest.slice(0, -4)))
     || (sub === 'audio' && rest.endsWith('.m4a') && (() => { const parts = rest.slice(0, -4).split('__'); return (parts.length === 2 || parts.length === 3) && parts.every(p => VALID_ID.test(p)); })())
+    || (sub === 'keep' && (
+      (rest.endsWith('.ops.json.gz') && VALID_ID.test(rest.slice(0, -12)))
+      || (rest.endsWith('.json.gz') && !rest.endsWith('.ops.json.gz') && VALID_ID.test(rest.slice(0, -8)))
+      || (() => { const s = rest.indexOf('/'); return s > 0 && VALID_ID.test(rest.slice(0, s)) && /^[0-9a-f]{32}\.m4a$/.test(rest.slice(s + 1)); })()
+    ))
     || (sub === 'pictures' && (
       (rest.endsWith('.json.gz') && VALID_ID.test(rest.slice(0, -8)))
       || (() => { const s = rest.indexOf('/'); return s > 0 && VALID_ID.test(rest.slice(0, s)) && VALID_PIC_NAME.test(rest.slice(s + 1)); })()
@@ -254,6 +261,29 @@ export async function handleSyncWebdav(cmd: string, args: Args, syncFail: string
       store[rel] = { content: b64, etag, size: bytes.byteLength };
       saveObj(SYNC_FILES_KEY, store);
       return etag;
+    }
+    case 'sync_keep_upload': {
+      checkSyncCfg(args.config, syncFail);
+      const rel = String(args.relPath ?? '');
+      const name = String(args.name ?? '');
+      checkRelPath(rel);
+      if (!rel.startsWith('keep/') || !rel.endsWith(`/${name}`)) throw `sync:invalid_path:${rel}`;
+      const raw = keptMockEntry(name);
+      if (!raw) throw 'sync:io:not found';
+      const store = loadObj<Record<string, SyncFile>>(SYNC_FILES_KEY);
+      store[rel] = { content: raw, etag: nextEtag(), size: raw.length };
+      saveObj(SYNC_FILES_KEY, store);
+      return null;
+    }
+    case 'sync_keep_download': {
+      checkSyncCfg(args.config, syncFail);
+      const rel = String(args.relPath ?? '');
+      const name = String(args.name ?? '');
+      checkRelPath(rel);
+      if (!rel.startsWith('keep/') || !rel.endsWith(`/${name}`)) throw `sync:invalid_path:${rel}`;
+      const entry = syncEntryOf(loadObj<Record<string, unknown>>(SYNC_FILES_KEY)[rel]);
+      if (!entry) throw 'sync:notfound';
+      return keptMockAdopt(name, entry.content, String(args.sha256 ?? ''), Number(args.minDur ?? 0));
     }
     case 'sync_webdav_get_bytes': {
       checkSyncCfg(args.config, syncFail);

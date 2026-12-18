@@ -2,8 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { PracticeMode } from '../types';
 import { clipOf, useClip } from './useClip';
-import { repointVideo, type ReviewCard } from '../utils/review';
-import { patchVideoRecord } from '../utils/videoStorage';
+import type { ReviewCard } from '../utils/review';
+import { applyRelink } from './keptLaunch';
 import { getWordVoice } from '../utils/storage';
 import { wordVoiceUrl } from '../utils/wordVoice';
 import { pickVideoPath } from '../utils/desktop';
@@ -115,9 +115,9 @@ export function useReviewAudio({ card, isWord, isPic, silent, expectAudio, mode,
     if (!card) return;
     const p = await pickVideoPath();
     if (!p) return;
+    // Checked against the kept sound first when there is some (docs/keep-audio.md §6); the record may be gone, the cards still move.
+    if (!(await applyRelink(card.videoId, card.videoName, p))) return;
     relinked.current.set(card.videoId, p);
-    await patchVideoRecord(card.videoId, { videoPath: p }).catch(console.error); // the record may be gone; the cards still move
-    await repointVideo(card.videoId, p).catch(console.error);
     setFound({ id: card.id, source: { path: p, offset: 0 } });
   };
 

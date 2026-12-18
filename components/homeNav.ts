@@ -3,7 +3,7 @@
 import type { DeckLang } from '../utils/deckLang';
 
 export type HomeWay = 'recent' | 'watch' | 'replay' | 'read';
-export type LibScope = 'all' | 'marks' | 'done' | 'arch';
+export type LibScope = 'all' | 'marks' | 'done' | 'arch' | 'kept'; // kept = 原片不在、只留原声
 export interface HomeNav {
   library: boolean;
   libLang: DeckLang | 'all';

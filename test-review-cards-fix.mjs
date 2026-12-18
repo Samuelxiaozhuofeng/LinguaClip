@@ -310,6 +310,7 @@ await build({
             export const videoSrcFromPath = (p) => 'mock-src:' + p;
             export const resolveCardClipSrc = async (f) => 'clip-src:' + f;
             export const readCacheText = async (id, kind) => globalThis.__reviewFixEnv().transCache.get(id + ':' + kind) ?? null;
+            export const keptAudioPath = async (f) => 'kept/' + f;
           `,
         }));
         b.onResolve({ filter: /platform\/androidBridge$/ }, () => ({ path: 'mbridge-stub', namespace: 'mstub' }));

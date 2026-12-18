@@ -100,7 +100,7 @@ await section('返修 6', async () => {
   const C = await bundle("export { useReaderClip } from './pro/useReaderClip'; export * from 'react';", [
     [/utils\/storage$/, 'export const getAudioPaddingConfig = () => ({ startPadding: 0, endPadding: 0 }); export const formatTimeCode = s => String(s); export const getWatchPrefs = () => ({ autoClip: false }); export const saveWatchPrefs = () => {};'],
     [/utils\/readLooked$/, 'export const setReadPos = () => {};'],
-    [/utils\/desktop$/, 'export const videoSrcFromPath = p => p;'],
+    [/utils\/desktop$/, 'export const videoSrcFromPath = p => p; export const keptAudioPath = async f => f;'],
     [/utils\/tts\/route$/, 'export const isCustomTtsActive = () => false;'],
     [/utils\/i18n$/, 'export const useT = () => k => k;'],
   ]);
@@ -166,7 +166,7 @@ const H = await bundle("export { useTurnHost } from './hooks/useTurnHost'; expor
   [/\/useExprHost$/, 'export const useExprHost = () => ({ on: false, keep: () => null, onAttempt: undefined, slot: undefined });'], // 「我的表达」is off here
   [/components\/TurnDrill$/, 'export default function TurnDrill() { return null; }'],
   [/utils\/keywordPrep$/, 'export const keywordLines = text => { globalThis.__kwCalls = (globalThis.__kwCalls ?? 0) + 1; return globalThis.__subs; };'],
-  [/utils\/desktop$/, 'export const videoSrcFromPath = p => p;'],
+  [/utils\/desktop$/, 'export const videoSrcFromPath = p => p; export const keptAudioPath = async f => f;'],
   [/utils\/mediaKind$/, 'export const mediaKindOf = () => "video";'],
 ]);
 const L = texts => texts.map((text, i) => ({ id: i + 1, text, startTime: i * 3, endTime: i * 3 + 2.5 }));
@@ -248,7 +248,7 @@ await section('二轮 3. Anki 录制中不抢主播放器', async () => {
     [/components\/(ui|MicIcon|TurnDrillParts)$/, 'export const Btn = () => null; export const MicIcon = () => null; export const shortKey = () => "k";'],
     [/utils\/i18n$/, 'export const useT = () => k => k;'],
     [/utils\/keywordPrep$/, 'export const keywordLines = () => globalThis.__subs;'],
-    [/utils\/desktop$/, 'export const videoSrcFromPath = p => p;'],
+    [/utils\/desktop$/, 'export const videoSrcFromPath = p => p; export const keptAudioPath = async f => f;'],
     [/utils\/mediaKind$/, 'export const mediaKindOf = () => "video";'],
   ]);
   W.setSpeakDrill(true); W.setTurnDrill(true);
@@ -352,7 +352,7 @@ await section('二轮 6. 精听迟到加载', async () => {
     './useListenCards': 'export const useListenCards = () => ({ blocking: { current: false }, open: false, intro: false, help() {}, closeIntro() {} });',
     './useLightPhrases': DEEP + ' export const LightToggle = () => null; export const lightMarks = () => deep(); export const useLightPhrases = o => { globalThis.__light = o; return withDeep({ data: globalThis.__listenData, foreign: false }); };',
     '../utils/resolveDictLang': 'export const resolveDictLang = () => "es";',
-    '../utils/desktop': 'export const videoSrcFromPath = p => p;',
+    '../utils/desktop': 'export const videoSrcFromPath = p => p; export const keptAudioPath = async f => f;',
   };
   const stubFor = spec => {
     if (spec in custom) return custom[spec];
@@ -378,7 +378,7 @@ await section('二轮 6. 精听迟到加载', async () => {
           loader: 'ts',
           contents: a.path === 'react' ? SHIM : a.path === 'lucide' ? 'export const ArrowDown = () => null;' : a.path === 'turndrill' ? 'export default function TurnDrill() { return null; }'
             : a.path === 'exprhost' ? 'export const useExprHost = () => ({ on: false, keep: () => null });'
-            : a.path === 'kw' ? 'export const keywordLines = () => globalThis.__subs;' : a.path === 'mk' ? 'export const mediaKindOf = () => "audio";' : a.path === 'desk' ? 'export const videoSrcFromPath = p => p;'
+            : a.path === 'kw' ? 'export const keywordLines = () => globalThis.__subs;' : a.path === 'mk' ? 'export const mediaKindOf = () => "audio";' : a.path === 'desk' ? 'export const videoSrcFromPath = p => p; export const keptAudioPath = async f => f;'
             : stubFor(a.path.slice(3)),
         }));
       },

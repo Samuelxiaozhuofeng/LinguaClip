@@ -8,6 +8,7 @@ import {
   type Data, type Manifest,
 } from '../utils/backup';
 import { checkMobilePictureBackup, type MobilePictureBackup } from '../utils/picture/mobileBackup';
+import { keptAudioRefs, type KeptRef } from '../utils/keepAudioRefs';
 import type { ReviewCard } from '../utils/review';
 
 export const V = 1;
@@ -59,6 +60,8 @@ export function buildAndroidZipPayload(opts: {
     if (!opts.includeKeys && SECRET_KEYS.includes(k)) continue;
     ls[k] = opts.local[k];
   }
+  const kept = keptAudioRefs(opts.meta);
+  if (kept.problem) throw new BackupProblem('bad', kept.problem);
   const manifest: Manifest = {
     format: FORMAT,
     app: opts.appVersion,
@@ -70,6 +73,8 @@ export function buildAndroidZipPayload(opts: {
     hadLicense: opts.local[LICENSE_KEY] != null,
     files: true,
     clips: clipFiles(opts.cards),
+    // 原声清单引用的完整名单（docs/keep-audio.md §7）：安卓导出不打包片段，名单照写，接收方据此核对并走「原声不完整」确认。
+    ...(kept.refs.length ? { keptAudio: kept.refs } : {}),
   };
   const data: Data = {
     videos: opts.videos,
@@ -202,7 +207,11 @@ export const keepsLocalPictures = (b: MobileBackup, cross?: boolean): boolean =>
 export const photosAfterRestore = (b: MobileBackup, cross: boolean | undefined, nowPhotos: number): number =>
   keepsLocalPictures(b, cross) ? nowPhotos : (b.pictures?.scenes.length ?? 0);
 
-export interface Pending { use: 'staged' | 'pre'; tries: number; zip?: string; cross?: boolean }
+// kept: the zip's kept original sound — its manifest list and the missing / damaged ones the user saw and still restored (mobile/keptRestore.ts).
+export interface KeptPending { refs: KeptRef[]; accepted: string[] }
+export interface Pending { use: 'staged' | 'pre'; tries: number; zip?: string; cross?: boolean; kept?: KeptPending }
+const strs = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string');
+const refShape = (r: unknown) => isObj(r) && typeof r.name === 'string' && typeof r.sha256 === 'string' && typeof r.bytes === 'number' && Number.isFinite(r.bytes);
 export const readPending = (raw: string | null): Pending | null | 'unreadable' => {
   if (raw === null) return null;
   try {
@@ -211,6 +220,11 @@ export const readPending = (raw: string | null): Pending | null | 'unreadable' =
     const out: Pending = { use: p.use, tries: p.tries };
     if (typeof p.zip === 'string' && p.zip) out.zip = p.zip;
     if (p.cross === true) out.cross = true;
+    // kept 字段确实不存在 = 升级前的旧标记（按旧版兼容）；字段在但结构坏了 = 读不出（停手，不能当旧版放行未确认的缺失）。
+    if (out.zip && p.kept !== undefined) {
+      if (!isObj(p.kept) || !Array.isArray(p.kept.refs) || !p.kept.refs.every(refShape) || !strs(p.kept.accepted)) return 'unreadable';
+      out.kept = { refs: p.kept.refs as KeptRef[], accepted: p.kept.accepted };
+    }
     return out;
   } catch { return 'unreadable'; }
 };

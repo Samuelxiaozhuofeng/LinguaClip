@@ -18,6 +18,7 @@ import {
   saveObj,
 } from './helpers';
 import { mock } from './state';
+import { keptAudioMockExists } from './keepAudio';
 
 export async function handleSystem(cmd: string, args: Args): Promise<unknown> {
   switch (cmd) {
@@ -61,6 +62,9 @@ export async function handleSystem(cmd: string, args: Args): Promise<unknown> {
       return pick;
     }
     case 'plugin:fs|exists': {
+      if (mock.gone.includes(args.path)) return false;
+      const kept = keptAudioMockExists(String(args.path));
+      if (kept !== null) return kept;
       if (cache.has(args.path)) return true;
       const clipPrefix = `${OWN}/clips/`;
       if (typeof args.path === 'string' && args.path.startsWith(clipPrefix) && args.path.slice(clipPrefix.length) in loadObj(SYNC_CLIPS_KEY)) return true;
