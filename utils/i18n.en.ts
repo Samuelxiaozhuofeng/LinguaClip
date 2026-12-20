@@ -13,6 +13,7 @@ import { enSyncBackup } from './i18n/en/syncBackup';
 import { enSpeak } from './i18n/en/speak';
 import { enTurn } from './i18n/en/turn';
 import { enExpr } from './i18n/en/expr';
+import { enExprWrite } from './i18n/en/exprWrite';
 import { enPicture } from './i18n/en/picture';
 import { enPictureSync } from './i18n/en/pictureSync';
 import { enMobileStudy } from './i18n/en/mobileStudy';
@@ -37,6 +38,7 @@ export const en = {
   ...enSpeak,
   ...enTurn,
   ...enExpr,
+  ...enExprWrite,
   ...enPicture,
   ...enPictureSync,
   ...enMobileStudy,

@@ -6,7 +6,7 @@ import { newUuid } from './exprModel';
 
 export type AnswerWay = 'spoken' | 'typed' | 'silent' | 'skipped';
 export type TargetUse = 'used' | 'alternative' | 'unknown';
-export type UseEvidence = 'user' | 'asr' | null; // the user said so / speech recognition heard it
+export type UseEvidence = 'user' | 'asr' | 'ai' | null; // the user said so / speech recognition heard it / the AI teacher judged a written answer
 export type SelfRate = 'used' | 'alternative' | 'again';
 export type TurnAttempt = {
   roundId: string; occurrenceId: string; attemptId: string;

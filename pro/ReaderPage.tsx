@@ -17,6 +17,7 @@ import { ReaderPhraseNote, usePhrases } from './ReaderPhrases';
 import { usePhrasePopover } from './PhrasePopover';
 import ReaderPhraseCard from './ReaderPhraseCard';
 import { useTurnHost } from '../hooks/useTurnHost';
+import { useExprWriteHost } from '../hooks/useExprWriteHost';
 import ReaderPip from './ReaderPip';
 import DefinitionPanel, { aiNoteOf } from '../components/DefinitionPanel';
 import WatchSummary from '../components/WatchSummary';
@@ -191,6 +192,7 @@ const ReaderPage: React.FC<{
   const phrases = usePhrases(liveRecord, lines);
   // 「轮到你说」from a phrase card: what was read / played here counts as seen (the picture never opens up from text).
   const turn = useTurnHost({ record: liveRecord, data: phrases.ep.data, foreign: phrases.ep.foreign, lang: dictLang, where: 'reader', media: vref, onEnter: holdForTurn });
+  const ew = useExprWriteHost({ record: liveRecord, lang: dictLang, foreign: phrases.ep.foreign }); // 「我想表达」(docs/expr-write.md)
   const showLine = useCallback((line: Subtitle, instant = false) => {
     const i = sections.findIndex(s => s.subtitles.includes(line));
     if (by === 'section' && i >= 0 && i !== activeSec) setSec(i);
@@ -217,6 +219,7 @@ const ReaderPage: React.FC<{
     showLine,
     dismissed: def.word !== null || summary || !!drill || !!tutorTarget || editIndex !== null || tocOpen,
     onSeen: turn.noteText,
+    onPlay: autoClip && hasMedia ? line => lineClip(line, true) : undefined,
   });
   const onWordClick = useCallback((word: string, line: Subtitle) => {
     clearPopoverOnly();
@@ -318,11 +321,9 @@ const ReaderPage: React.FC<{
       <ReaderTopBar
         record={liveRecord}
         hasListen={!!hasListen}
-        toWatch={hasMedia && !!onSwitchWay}
         ways={onSwitchWay && waysForRecord(liveRecord, true).length > 1 ? switchWay : undefined}
         blocked={!!drill || summary || def.word !== null || !!tutorTarget || editIndex !== null || tocOpen}
         onBack={leave}
-        onWatch={() => switchWay('watch')}
         onDone={leave}
         right={<>
           <BookHeaderControls record={liveRecord} group={bookGroup} prevChapter={prevChapter} nextChapter={nextChapter} onOpenChapter={openChapter} onOpenToc={() => setTocOpen(true)} onStatus={setTtsMsg} />
@@ -469,12 +470,13 @@ const ReaderPage: React.FC<{
         <ReaderPhraseCard phrases={phrases} popover={phrasePopover} info={activePopoverInfo} onNextPlace={onNextPhrasePlace}
           onSplitWord={onSplitWord} onClose={closePhrasePopover}
           footer={lineActions(phrasePopover.place.sub, closePhrasePopover, () => onAskTutorLine(phrasePopover.place.sub))}
-          onTry={turn.on ? p => { closePhrasePopover(); turn.noteText(p.sub); turn.tryPlace(p); } : undefined} exprBtn={turn.keepPhrase} />
+          onTry={turn.on ? p => { closePhrasePopover(); turn.noteText(p.sub); turn.tryPlace(p); } : undefined}
+          exprBtn={ew.on ? p => ew.phraseBtn(p, () => turn.noteText(p.sub)) : turn.keepPhrase} reviewWord={ew.on} />
       )}
       {turn.view}
       {drill && <ReviewSession cards={drill} onClose={() => setDrill(null)} />}
       {def.word !== null && (
-        <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={activeLookLine ? keepWord : undefined}
+        <DefinitionPanel key={def.word} def={def} onClose={closeDef} onExplain={explain} onKeepWord={activeLookLine ? keepWord : undefined} express={activeLookLine ? ew.wordBtn(activeLookLine) : undefined}
           footer={activeLookLine ? lineActions(activeLookLine, closeDef, onAskTutorFromDef) : undefined}
           at={activeLookLine ? { videoId: record.id, start: activeLookLine.startTime } : null}
           say={hasMedia && activeLookLine ? { videoId: record.id, text: activeLookLine.text, start: activeLookLine.startTime, end: activeLookLine.endTime } : null} />

@@ -16,6 +16,7 @@ import { getCrossAppear, getWordVoice } from '../utils/storage';
 import { wordVoiceUrl } from '../utils/wordVoice';
 import type { DictEntryWithMeta } from '../utils/dictRecommend';
 import type { DictLang } from '../utils/dictionary';
+import { senseWords } from '../utils/exprWrite/scene';
 import { detectLang } from '../utils/langDetect';
 import { inferVideoLang, recordVocabKnown, recordVocabLookup } from '../utils/vocabBrain';
 import { isWordTtsMode } from '../utils/picture/crossModule';
@@ -148,7 +149,8 @@ const DefinitionPanel: React.FC<{
   phraseTip?: boolean; // the line looked up from can be dragged across for a phrase
   footer?: React.ReactNode; // the reader's line actions (save / replay / more), a row under the meanings
   listen?: ListenSlot; // the watch page's listen strip (components/ListenStrip.tsx), on this card's own player
-}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true, footer, listen }) => {
+  express?: (w: { base: string; text: string; meaning: string }) => React.ReactNode; // the reader's 「我想表达」(docs/expr-write.md): with it, a row 加入复习 | 我想表达
+}> = ({ def, onClose, onWordToAnki, onExplain, onKeepWord, onAskTutor, say, at, phraseTip = true, footer, listen, express }) => {
   const t = useT();
   const [add, setAdd] = useState<AddState>({ busy: null, failed: null });
   const marks = useWordMarks(at !== undefined ? at : say ? { videoId: say.videoId, start: say.start } : null, def.word);
@@ -281,6 +283,15 @@ const DefinitionPanel: React.FC<{
 
   let n = 0; // running meaning number, matching pick.index
   const pickIndex = def.pick?.index ?? null;
+  // The row's two actions work on one meaning: the one the AI picked, else the first.
+  const prefId = pickIndex !== null && pickIndex > 0 && ids[pickIndex - 1] ? ids[pickIndex - 1] : ids[0];
+  const wantOf = (id: string) => {
+    if (id === 'ai') return def.data ? { base: def.data.word || def.word || '', text: def.word || '', meaning: def.data.definition } : null;
+    const [ei, si] = id.split(':').map(Number), e = def.dict?.[ei], sense = e?.senses[si];
+    // the meaning only: never the headword / part of speech that the Anki fields lead with
+    return sense ? { base: e?.word || def.word || '', text: def.word || '', meaning: senseWords(sense.text) } : null;
+  };
+  const want = express && !def.loading && prefId ? wantOf(prefId) : null;
 
   return (
   <div className="fixed inset-0 z-40 fade-in" style={listen?.backdrop} onMouseDown={onClose}>
@@ -365,6 +376,16 @@ const DefinitionPanel: React.FC<{
         <CrossAppearRow word={def.word} lang={wordLang} excludeVideoId={say?.videoId} fallbackText={def.context || def.word} compact />
       )}
     </div>
+    {want && (
+      <div data-def-acts className="shrink-0 border-t border-line px-3 py-2 flex flex-wrap items-center gap-2">
+        {onKeepWord && (
+          <Btn size="sm" tone={isKept(prefId) ? 'accent-soft' : 'white'} disabled={isKept(prefId)} onClick={() => keep(prefId)}>
+            {isKept(prefId) ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />} {t(isKept(prefId) ? 'ew.inReview' : 'ew.addReview')}
+          </Btn>
+        )}
+        {express!(want)}
+      </div>
+    )}
     {onAskTutor && !def.loading && def.word && (
       <div className="shrink-0 border-t border-line px-4 py-2 flex justify-end">
         <Btn size="sm" flat onClick={onAskTutor} title={t('tutor.askTitle')}>

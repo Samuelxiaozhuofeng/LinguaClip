@@ -1,4 +1,4 @@
-// 读字幕续读锚点自检（pro/useReaderClip.ts）：恢复到上次那句后，不滚动直接「‹ 看剧」要带这句的时间，
+// 读字幕续读锚点自检（pro/useReaderClip.ts）：恢复到上次那句后，不滚动直接切看剧（标题下拉 / ⌘1–4）要带这句的时间，
 // 哪怕同一视觉行上还有更早的短字幕；按下按钮不算移动，真实滚动 / 从头读 / 连续播放后才改用屏幕顶部那句。
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
@@ -55,7 +55,7 @@ const mount = (opts) => {
   return h;
 };
 
-// Resumed at line 4 (00:03). Pressing「‹ 看剧」(pointerdown = touched) without scrolling keeps line 4.
+// Resumed at line 4 (00:03). Switching to watch (pointerdown = touched) without scrolling keeps line 4.
 {
   const h = mount({ resumeAt: lines[3], startSec: undefined });
   h.touched();

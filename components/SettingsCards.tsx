@@ -6,7 +6,7 @@ import { clipsInfo, revealInFolder } from '../utils/desktop';
 import { getClipProgress, retryClips, subscribeClips } from '../utils/clips';
 import { downloadConvertTool, loadConvertTool, useConvertTool } from '../utils/convertTool';
 import {
-  getAudioPaddingConfig, getMasteredBtn, getPracticeConfig, getWordFront, getWordVoice,
+  getAudioPaddingConfig, getExprWrite, setExprWrite, getExprWriteMix, setExprWriteMix, getMasteredBtn, getPracticeConfig, getWordFront, getWordVoice,
   saveAudioPaddingConfig, savePracticeConfig, setPracticeFlag,
 } from '../utils/storage';
 import { getAutoAddReview } from '../utils/autoAddReview';
@@ -146,6 +146,8 @@ const SettingsCards: React.FC<{
   const markReview = useSyncExternalStore(subscribeMarkReview, getMarkReview);
   useEffect(() => { void refreshMarkReviewDefault().catch(console.error); }, []);
   const [masteredBtn, setMasteredBtn] = useState(getMasteredBtn);
+  const [exprWrite, setExprWriteOn] = useState(getExprWrite);
+  const [exprWriteMix, setExprWriteMixOn] = useState(getExprWriteMix);
   const [audioPadding, setPadding] = useState(getAudioPaddingConfig);
   const setAudioPadding = (v: typeof audioPadding) => { setPadding(v); saveAudioPaddingConfig(v); onSaved(); };
 
@@ -182,6 +184,26 @@ const SettingsCards: React.FC<{
             highlighted={highlightId === 's-mastered-btn'}
             onChange={v => { setMasteredBtn(v); setPracticeFlag('masteredBtn', v); onSaved(); }}
           />
+          <SettingSwitchRow
+            id="s-expr-write"
+            label={t('ew.settingTitle')}
+            hint={t('ew.settingHint')}
+            checked={exprWrite}
+            highlighted={highlightId === 's-expr-write'}
+            onChange={v => { setExprWriteOn(v); setExprWrite(v); onSaved(); }}
+          />
+          {exprWrite && (
+            <div className="pl-5">
+              <SettingSwitchRow
+                id="s-expr-write-mix"
+                label={t('ew.mixTitle')}
+                hint={t('ew.mixHint')}
+                checked={exprWriteMix}
+                highlighted={highlightId === 's-expr-write-mix'}
+                onChange={v => { setExprWriteMixOn(v); setExprWriteMix(v); onSaved(); }}
+              />
+            </div>
+          )}
         </div>
       </SettingsCard>
 

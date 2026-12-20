@@ -26,6 +26,7 @@ export interface ReviewKeyBindings {
   remove: () => void;
   canRemove: boolean;
   isWord: boolean;
+  isExpr?: boolean; // when an expression writing item is showing, all card shortcuts are isolated (only Esc quits)
   playWord: () => void;
   maskId: string | null | undefined;
   // A listening card (docs/relisten.md 3b): 1 / 3 pick (and turn; picking again changes it), Enter = next once picked,
@@ -51,6 +52,7 @@ export function useReviewKeys(bindings: ReviewKeyBindings) {
         if (k.defOpen) k.closeDef(); else k.quit();
         return;
       }
+      if (k.isExpr) { if (!inside) e.stopPropagation(); return; } // full card-shortcut isolation while writing an expression
       if (!k.done && !k.defOpen && on('review.loop')) { e.preventDefault(); e.stopPropagation(); k.toggleLoop(); return; }
       if (!k.done && !k.defOpen && maskShowing(k.maskId) && on('review.mask')) { e.preventDefault(); e.stopPropagation(); togglePeek(); return; }
       if (!typing && !k.done && !k.defOpen) {

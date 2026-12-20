@@ -2,7 +2,7 @@
 // 加入未练 → 当下可练、次日优先；想再练 / 看过提示或开头后用到 → 次日；独立开口用到 → 3 / 7 / 21 天逐级封顶；
 // 其余（打字、默念、换说法、跳过、没自评）不升不降。同一轮同一表达以 roundId 为准：重录、改评替换这一轮的结果，不重复升档。
 import { DAY_MS, LEITNER_DAYS } from './schedule';
-import { spokeAlone } from './turnAlone';
+import { spokeAlone, wroteAlone } from './turnAlone';
 import type { TurnAttempt } from './turnSession';
 import { MAX_LOG, type Expr, type ExprLog, type ExprLogEntry, type ExprSched } from './exprModel';
 
@@ -27,7 +27,8 @@ export function schedAfter(base: { stage: number; dueAt: number }, outcome: Roun
   return { stage, dueAt: base.dueAt };
 }
 
-export type AttemptReport = { roundId: string; attempt: TurnAttempt; topic?: ExprLogEntry['topic'] };
+// write: an answer typed in 「写一句」(docs/expr-write.md) — independence judged by wroteAlone, not spokeAlone.
+export type AttemptReport = { roundId: string; attempt: TurnAttempt; topic?: ExprLogEntry['topic']; write?: boolean };
 
 // One attempt of a round reported for an expression already in the list. null = nothing to change.
 // A late report of an older round only fixes that round's log line (never moves the schedule again).
@@ -37,7 +38,7 @@ export function applyReport(expr: Expr, log: ExprLog | undefined, rep: AttemptRe
   const entries = log?.entries ?? [];
   const prev = entries.find(e => e.r === rep.roundId);
   const retry = !!prev && prev.a !== a.attemptId;
-  const alone = retry ? prev!.alone : spokeAlone(a); // the first attempt re-reported (re-rated) is judged again
+  const alone = retry ? prev!.alone : (rep.write ? wroteAlone(a) : spokeAlone(a)); // the first attempt re-reported (re-rated) is judged again
   const entry: ExprLogEntry = {
     r: rep.roundId, a: prev?.a ?? a.attemptId, l: a.attemptId, at: now,
     way: a.way, hint: Math.max(a.hintLevel, retry ? prev!.hint : 0), saw: a.sawTarget || a.sawExample || (retry && prev!.saw),

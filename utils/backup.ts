@@ -29,6 +29,7 @@ const LOCAL_ONLY = [
   SYNC_DEVICE_KEY, SYNC_STATE_KEY, DAYS_DEV_KEY, 'linguaclip_auto_add_default',
   'linguaclip_ai_usage', REMAP_PENDING_KEY, 'linguaclip_picture_sync',
   'linguaclip_picture_superseded', // phone cache of superseded desktops (utils/picture/supersededPeers.ts)
+  'linguaclip_expr_scene', // 写一句的情境缓存 (utils/exprWrite/scene.ts): disposable, regenerated on demand
   'linguaclip_ai_models', // fetched model list: a cache tied to this machine's AI address ("拉取模型" refills it)
   'linguaclip_home_shelf', // Learn home display prefs: pin / off home / archive / watched / language scope (utils/homeShelfPrefs.ts)
   'linguaclip_phrase_import', // this machine agreed to paid phrase jobs after import (utils/phrasePrep.ts): never carried elsewhere

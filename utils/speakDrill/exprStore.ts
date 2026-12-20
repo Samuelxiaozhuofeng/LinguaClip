@@ -5,7 +5,7 @@
 import { withSharedRestoreLock } from '../picture/localLocks';
 import { parseSRT } from '../srtParser';
 import { srtHash } from '../syncClock';
-import { addExpr, deleteExpr, findExpr, moveVideo, purgeVideos, reviseVideo, setFlag, undoAdd, type AddUndo, type ExprInput } from './exprEdit';
+import { addExpr, deleteExpr, findExpr, moveVideo, purgeVideos, reviseVideo, setFlag, setLevel, undoAdd, type AddUndo, type ExprInput, type LevelGuard } from './exprEdit';
 import { applyReport, type AttemptReport } from './exprSchedule';
 import { addSeen, capMaterials, type SeenId } from './exprSeen';
 import {
@@ -161,6 +161,14 @@ export function undoSaveExpr(u: AddUndo) {
 export function setExprFlag(id: string, flag: 'out' | 'mute', on: boolean, now = Date.now()) {
   return mutate([EXPR_ROW], cur => {
     const items = setFlag(cur[EXPR_ROW], id, flag, on, now);
+    return items ? { next: { [EXPR_ROW]: items }, result: true } : null;
+  });
+}
+
+// Absolute challenge step (0..3, idempotent, guarded against stale rounds); never touches schedule or history.
+export function setExprLevel(id: string, level: number, guard?: LevelGuard) {
+  return mutate([EXPR_ROW], cur => {
+    const items = setLevel(cur[EXPR_ROW], id, level, guard);
     return items ? { next: { [EXPR_ROW]: items }, result: true } : null;
   });
 }

@@ -109,10 +109,13 @@ export function usePhrasePopover<TGroup extends { places: PhrasePlace[] }>(opts:
   showLine: (line: Subtitle, instant?: boolean) => void;
   dismissed: boolean;
   onSeen?: (line: Subtitle) => void; // the line on the card just opened / moved to was read (「轮到你说」text exposure)
+  onPlay?: (line: Subtitle) => void; // the card just opened / moved to this line: play it (reader's「查词时放这句」, same as a word)
 }) {
   const { recordId, liveSubText, activeSec, by, marksOn, setActive, clearFeedback, groupOf, scroller, closeDef, showLine, dismissed } = opts;
   const seenRef = useRef(opts.onSeen);
   seenRef.current = opts.onSeen;
+  const playRef = useRef(opts.onPlay);
+  playRef.current = opts.onPlay;
   const [popover, setPopover] = useState<{ place: PhrasePlace; anchor: AnchorRect } | null>(null);
   const popoverRef = useRef(popover);
   popoverRef.current = popover;
@@ -155,6 +158,7 @@ export function usePhrasePopover<TGroup extends { places: PhrasePlace[] }>(opts:
     setActive(place);
     setPopover({ place, anchor });
     seenRef.current?.(place.sub);
+    playRef.current?.(place.sub);
   }, [invalidateJump, closeDef, clearFeedback, setActive]);
 
   const onNextPlace = useCallback((nextPlace: PhrasePlace) => {
@@ -164,6 +168,7 @@ export function usePhrasePopover<TGroup extends { places: PhrasePlace[] }>(opts:
     clearFeedback();
     showLine(nextPlace.sub, true);
     seenRef.current?.(nextPlace.sub);
+    playRef.current?.(nextPlace.sub);
     const key = phraseMarkKey(nextPlace.at, nextPlace.at + nextPlace.text.length);
     requestAnimationFrame(() => {
       if (!mountedRef.current || jumpSeqRef.current !== seq) return;
@@ -237,10 +242,11 @@ const PhrasePopover: React.FC<{
   foreign?: boolean; // meanings made in another interface language: not shown (docs/phrases.md)
   onRelang?: () => void; // redo them in the current language
   onTry?: () => void; // 「轮到你说」: practise answering with this one (docs/sentence-mining.md)
-  exprBtn?: React.ReactNode; // 「我的表达」: 我也想这样说 (none while it is off)
+  exprBtn?: React.ReactNode; // 「我的表达」: 我也想这样说 (none while it is off) / the reader's 我想表达 (docs/expr-write.md)
+  reviewWord?: boolean; // the card button reads 加入复习 (next to 我想表达: two separate actions)
 }> = ({
   place, anchor, nth, total, kept, canKeep, busy, cardsUnreadable, failed, alreadyHint,
-  onKeep, onNext, onSplitWord, onClose, footer, foreign = false, onRelang, onTry, exprBtn,
+  onKeep, onNext, onSplitWord, onClose, footer, foreign = false, onRelang, onTry, exprBtn, reviewWord,
 }) => {
   const t = useT();
   const popRef = useRef<HTMLDivElement>(null);
@@ -326,7 +332,7 @@ const PhrasePopover: React.FC<{
                 : 'bg-paper border-line text-ink hover:bg-shade disabled:opacity-60'}`}
           >
             {kept ? <Check size={13} /> : <Plus size={13} />}
-            <span>{t(kept ? 'phrases.addedCard' : 'phrases.addCard')}</span>
+            <span>{t(reviewWord ? (kept ? 'ew.inReview' : 'ew.addReview') : kept ? 'phrases.addedCard' : 'phrases.addCard')}</span>
           </button>
           <button
             type="button"

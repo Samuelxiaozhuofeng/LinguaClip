@@ -4,7 +4,7 @@
 import type { PlanLine } from './turnPlan';
 import { newSched } from './exprSchedule';
 import {
-  MAX_SOURCES, exprKey, sourceKey, sourcePhrase,
+  EXPR_MAX_LEVEL, MAX_SOURCES, exprKey, exprLevel, sourceKey, sourcePhrase,
   type Expr, type ExprLog, type ExprMap, type ExprSched, type ExprSource, type LogMap, type SeenMap,
 } from './exprModel';
 
@@ -86,6 +86,23 @@ export function setFlag(items: ExprMap, id: string, flag: 'out' | 'mute', on: bo
   if (!e || !!e[flag] === on) return null;
   const next = { ...e };
   if (on) next[flag] = now; else delete next[flag];
+  return { ...items, [id]: next };
+}
+
+export type LevelGuard = { roundId?: string; prevRoundId?: string | null };
+// Sets the absolute challenge step (0..3, idempotent). Guarded by roundId / prevRoundId so a late click
+// or undo from an older round never overwrites a newer round's choice; moved-out rows stay untouched.
+export function setLevel(items: ExprMap, id: string, level: number, guard?: LevelGuard): ExprMap | null {
+  const e = items[id];
+  if (!e || e.out) return null;
+  if (guard?.roundId !== undefined) {
+    const curRound = e.sched.round?.id ?? null;
+    if (curRound !== guard.roundId && curRound !== (guard.prevRoundId ?? null)) return null;
+  }
+  const want = Number.isFinite(level) ? Math.max(0, Math.min(EXPR_MAX_LEVEL, Math.floor(level))) : 0;
+  if (exprLevel(e) === want && (want > 0 ? e.level === want : e.level === undefined || e.level === 0)) return null;
+  const next = { ...e };
+  if (want === 0) delete next.level; else next.level = want;
   return { ...items, [id]: next };
 }
 

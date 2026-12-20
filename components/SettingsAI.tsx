@@ -181,7 +181,7 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
       ...(cur.segmentModel?.trim() ? { tiers: m.tiers, segmentModel: '' } : {}),
     });
   };
-  const setFeatureModel = (feature: AiFeature, v: string) => patchWithPreset({ featureModels: { ...getAIConfig().featureModels, [feature]: v } });
+  const setFeatureModel = (feature: AiFeature | 'teacher', v: string) => patchWithPreset({ featureModels: { ...getAIConfig().featureModels, [feature]: v } });
 
   const advSummary = monthUsage.total > 0
     ? `${t('settings.fold.aiAdvSum')} · ${monthUsage.total.toLocaleString()} tokens`
@@ -423,6 +423,11 @@ const SettingsAI: React.FC<SettingsAIProps> = ({
                   />
                 </label>
               ))}
+              <label className="block" id="s-ai-teacher">
+                <span className="block text-xs text-mute mb-1">{t('ew.teacherModel')}</span>
+                <ModelPicker value={config.featureModels?.teacher ?? ''} onChange={(v) => setFeatureModel('teacher', v)}
+                  models={models} manual={manualModel} emptyLabel={t('settingsAI.followTier')} />
+              </label>
             </div>
           </div>
 

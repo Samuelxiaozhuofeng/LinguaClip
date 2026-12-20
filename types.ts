@@ -130,7 +130,7 @@ export interface AIConfig {
   baseUrl?: string;     // OpenAI-compatible base URL; required
   segmentModel?: string; // model used to re-cut transcript lines on import
   provider?: 'openai' | 'claude' | 'gemini' | 'custom'; // phone AI tab preset (utils/aiConfig.ts AI_PRESETS)
-  featureModels?: Partial<Record<'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords', string>>; // per-job model; empty = fallback (aiConfig.modelFor)
+  featureModels?: Partial<Record<'lookup' | 'breakdown' | 'translate' | 'segment' | 'cloze' | 'keywords' | 'teacher', string>>; // per-job model; empty = fallback (aiConfig.modelFor); teacher = 写一句的 AI 老师 (docs/expr-write.md)
   tiers?: AiTiers;      // three-tier model routing: fast / tutor / batch (utils/aiConfig.ts)
   thinking?: AiThinking; // per-tier reasoning_effort level, whitelisted models only (utils/aiThinking.ts)
   profiles?: Partial<Record<'openai' | 'claude' | 'gemini' | 'custom', AIProfile>>; // what each provider had when the phone switched away from it

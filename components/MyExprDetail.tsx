@@ -9,7 +9,7 @@ import { deleteExprForGood, setExprFlag } from '../utils/speakDrill/exprStore';
 import { loadMaterials, recordNames, seenNow } from '../utils/speakDrill/exprMaterials';
 import { placeOf, type ExprMaterial, type Place } from '../utils/speakDrill/exprRound';
 import { playClipOn } from '../utils/speakDrill/turnPlayback';
-import type { Expr, ExprLog, ExprSource } from '../utils/speakDrill/exprModel';
+import { exprLevel, type Expr, type ExprLog, type ExprSource } from '../utils/speakDrill/exprModel';
 
 const placeNow = (s: ExprSource, m: ExprMaterial | undefined) => placeOf(s, m, m ? seenNow(m.id, { srt: m.srt, media: m.media }, ['sound']) : []);
 
@@ -77,7 +77,13 @@ export const MyExprDetail: React.FC<{ expr: Expr; log: ExprLog | undefined; busy
           </div>
         ))}
       </div>
-      {used > 0 && <p className="text-xs text-mute">{t('expr.history', { n: used, m: log?.alone ?? 0 })}</p>}
+      {(used > 0 || exprLevel(expr) > 0) && (
+        <p className="text-xs text-mute">
+          {used > 0 ? t('expr.history', { n: used, m: log?.alone ?? 0 }) : ''}
+          {used > 0 && exprLevel(expr) > 0 ? ' · ' : ''}
+          {exprLevel(expr) > 0 ? t('ew.levelTag', { n: exprLevel(expr) }) : ''}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-1.5">
         <Btn size="sm" disabled={busy} onClick={onPractice}>{t('expr.practice')}</Btn>
         <Btn size="sm" flat onClick={() => act(setExprFlag(expr.id, 'mute', !expr.mute))}>{t(expr.mute ? 'expr.unmute' : 'expr.mute')}</Btn>

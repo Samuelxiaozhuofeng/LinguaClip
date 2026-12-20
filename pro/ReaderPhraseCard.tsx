@@ -17,7 +17,8 @@ const ReaderPhraseCard: React.FC<{
   footer: React.ReactNode;
   onTry?: (p: PhrasePlace) => void;
   exprBtn?: (p: PhrasePlace) => React.ReactNode;
-}> = ({ phrases, popover, info, onNextPlace, onSplitWord, onClose, footer, onTry, exprBtn }) => {
+  reviewWord?: boolean; // 「写一句」on: the card button reads 加入复习 beside 我想表达 (docs/expr-write.md)
+}> = ({ phrases, popover, info, onNextPlace, onSplitWord, onClose, footer, onTry, exprBtn, reviewWord }) => {
   const { place } = popover;
   return (
     <PhrasePopover
@@ -38,6 +39,7 @@ const ReaderPhraseCard: React.FC<{
       footer={footer}
       onTry={onTry ? () => onTry(place) : undefined}
       exprBtn={exprBtn?.(place)}
+      reviewWord={reviewWord}
     />
   );
 };

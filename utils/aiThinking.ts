@@ -6,8 +6,9 @@ export type ThinkingLevel = 'low' | 'medium' | 'high' | 'default';
 export const THINKING_LEVELS: ThinkingLevel[] = ['low', 'medium', 'high', 'default'];
 export const isThinkingLevel = (v: unknown): v is ThinkingLevel => THINKING_LEVELS.includes(v as ThinkingLevel);
 
-/** A feature follows its tier's level (even with its own model); unset or unknown = low. */
+/** A feature follows its tier's level (even with its own model); unset or unknown = low. The AI teacher is always low. */
 export const thinkingFor = (feature: AiAnyFeature, config: Pick<AIConfig, 'thinking'>): ThinkingLevel => {
+  if (feature === 'teacher') return 'low'; // 写一句的出题与批改: always low, whatever the tier says (docs/expr-write.md)
   const v = config.thinking?.[tierOf(feature)];
   return isThinkingLevel(v) ? v : 'low';
 };

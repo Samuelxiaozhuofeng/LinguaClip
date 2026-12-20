@@ -123,6 +123,9 @@ await build({
       // 「我的表达」 is its own lazy block (off by default); not what this test is about.
       b.onResolve({ filter: /^\.\/MyExprSlot$/ }, () => ({ path: 'expr-slot', namespace: 'expr-slot' }));
       b.onLoad({ filter: /.*/, namespace: 'expr-slot' }, () => ({ contents: 'export const MyExprSlot = () => null;' }));
+      // 「写一句」entry (docs/expr-write.md) is its own block on the review page; not what this test is about.
+      b.onResolve({ filter: /^\.\/ExprWriteEntry$/ }, () => ({ path: 'ew-entry', namespace: 'ew-entry' }));
+      b.onLoad({ filter: /.*/, namespace: 'ew-entry' }, () => ({ contents: 'export default () => null;' }));
       b.onResolve({ filter: /^\.\.\/utils\/speakOutput$/ }, a =>
         (a.importer.endsWith('SpeakOutputModal.tsx') || a.importer.endsWith('SpeakOutputSheet.tsx') || a.importer.endsWith('useSpeakOutput.ts'))
           ? { path: 'mock-speak-output', namespace: 'mock-so' }

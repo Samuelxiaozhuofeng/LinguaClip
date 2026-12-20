@@ -9,6 +9,7 @@ export const EXPR_SEEN_ROW = 'speaking_expr_seen';
 export const EXPR_ROWS = [EXPR_ROW, EXPR_LOG_ROW, EXPR_SEEN_ROW] as const;
 export type ExprRowId = (typeof EXPR_ROWS)[number];
 export const EXPR_DATA_V = 1; // inside the rows: never the database / sync / backup version
+export const EXPR_MAX_LEVEL = 3; // writing challenge ladder: 0 (default) .. 3, independent of 3/7/21 schedule
 
 export const MAX_SOURCES = 5;
 export const MAX_LOG = 10;
@@ -33,6 +34,7 @@ export type Expr = {
   out?: number; // 移出: off the schedule, history kept, can come back
   mute?: number; // 不再推荐: never picked automatically, still practisable by name
   lost?: boolean; // every source's material was deleted: 原声不可用
+  level?: number; // writing challenge step 0..3 (default 0, capped at 3; docs/expr-write.md)
   sched: ExprSched;
 };
 // One round's use of an expression (no transcript, no recording, no recognised text).
@@ -57,6 +59,10 @@ export type ExprRow<T> = { id: ExprRowId; v: number; items: Record<string, T> };
 export const normBase = (s: string) => s.normalize('NFC').toLocaleLowerCase().replace(/\s+/gu, ' ').replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
 const normMeaning = (s: string) => s.normalize('NFC').trim().toLocaleLowerCase().replace(/\s+/gu, ' ');
 export const exprKey = (lang: string, base: string, meaning: string) => `${lang.trim().toLowerCase()}\u0000${normBase(base)}\u0000${normMeaning(meaning)}`;
+export const exprLevel = (e: Pick<Expr, 'level'> | undefined): number => {
+  const n = e?.level;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(EXPR_MAX_LEVEL, Math.floor(n))) : 0;
+};
 export const sourceKey = (s: Pick<ExprSource, 'videoId' | 'srt' | 'line' | 'at' | 'len'>) => `${s.videoId}\u0000${s.srt}\u0000${s.line}\u0000${s.at}\u0000${s.len}`;
 export const sourcePhrase = (s: Pick<ExprSource, 'text' | 'at' | 'len'>) => s.text.slice(s.at, s.at + s.len);
 
@@ -84,7 +90,8 @@ const schedOk = (s: unknown) => isObj(s) && num(s.stage) && num(s.dueAt) && optN
   && (s.round === undefined || (isObj(s.round) && str(s.round.id) && num(s.round.stage) && num(s.round.dueAt)));
 const exprOk = (k: string, e: unknown) => isObj(e) && e.id === k && str(e.key) && str(e.lang) && str(e.base) && str(e.text) && str(e.meaning)
   && optStr(e.note) && optStr(e.intent) && optStr(e.pattern) && Array.isArray(e.sources) && e.sources.length <= MAX_SOURCES && e.sources.every(sourceOk)
-  && num(e.addedAt) && optNum(e.out) && optNum(e.mute) && (e.lost === undefined || typeof e.lost === 'boolean') && schedOk(e.sched);
+  && num(e.addedAt) && optNum(e.out) && optNum(e.mute) && (e.lost === undefined || typeof e.lost === 'boolean')
+  && (e.level === undefined || (num(e.level) && Number.isInteger(e.level) && e.level >= 0 && e.level <= EXPR_MAX_LEVEL)) && schedOk(e.sched);
 const entryOk = (x: unknown) => isObj(x) && str(x.r) && str(x.a) && str(x.l) && num(x.at) && str(x.way) && num(x.hint)
   && typeof x.saw === 'boolean' && typeof x.trans === 'boolean' && str(x.use) && (x.by === null || str(x.by))
   && typeof x.again === 'boolean' && typeof x.alone === 'boolean'

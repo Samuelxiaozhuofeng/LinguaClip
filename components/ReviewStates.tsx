@@ -41,7 +41,8 @@ export const ReviewProgress: React.FC<{
   idx: number;
   total: number;
   videoName?: string;
-}> = ({ idx, total, videoName }) => (
+  kindLabel?: string;
+}> = ({ idx, total, videoName, kindLabel }) => (
   <div className="px-6 lg:px-24 pt-6">
     {total <= 60 ? (
       <div className="flex gap-[5px]">
@@ -52,7 +53,13 @@ export const ReviewProgress: React.FC<{
     ) : (
       <div className="h-1 rounded-full bg-line"><div className="h-full rounded-full bg-ink" style={{ width: `${(idx / total) * 100}%` }} /></div>
     )}
-    {videoName !== undefined && <p className="mt-1.5 text-xs text-mute truncate">{videoName}</p>}
+    {(kindLabel || videoName !== undefined) && (
+      <p className="mt-1.5 text-xs text-mute truncate">
+        {kindLabel && <span className="font-medium text-ink">{kindLabel}</span>}
+        {kindLabel && videoName ? ' · ' : ''}
+        {videoName}
+      </p>
+    )}
   </div>
 );
 

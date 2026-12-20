@@ -1,11 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { VideoRecord } from '../types';
 import { ReviewCard, Deck, getAllCards, subscribeCards, deckCounts, dueQueue, inReview } from '../utils/review';
 import { DeckLang, DECK_LANGS, cardLangs, langName } from '../utils/deckLang';
 import { getAllVideoRecords } from '../utils/videoStorage';
 import { parseSRT } from '../utils/srtParser';
 import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { getLastWay, getSpeakDrill, getStoryStudio, getWatchPos } from '../utils/storage';
+import { exprWriteMixOn, getLastWay, getSpeakDrill, getStoryStudio, getWatchPos, subscribePracticeConfig } from '../utils/storage';
+import { aiRouter, subscribeAIConfig } from '../utils/aiConfig';
+import { exprDueAll, exprDueQueue, exprLangOf, exprStoreReadable } from '../utils/exprWrite/mixQueue';
+import { exprState, loadExpr, subscribeExpr } from '../utils/speakDrill/exprStore';
+import type { Expr } from '../utils/speakDrill/exprModel';
 import { ShelfPos, cardFinished, cardModeKey, cardWhere, continueModeLabel, lastWaySec } from '../utils/lastWayCard';
 import { speakDrill } from '../utils/speakDrill';
 import { recordIdsSignature } from '../utils/speakDrillAlign';
@@ -17,6 +21,7 @@ import ReviewSession from './ReviewSession';
 import SpeakDrill from './SpeakDrill';
 import { MicIcon } from './SpeakDrillHome';
 import StoryStudioModal from './StoryStudioModal';
+import ExprWriteEntry from './ExprWriteEntry';
 import { entryRecord, pickHomeLead } from './HomeShelfHelpers';
 import { useKeptStates } from '../hooks/useKeptStates';
 import { getHomeShelf, offHome } from '../utils/homeShelfPrefs';
@@ -67,7 +72,12 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
   const keptStates = useKeptStates(records); // only kept original sound left: never suggested to continue (docs/keep-audio.md §5)
   const [deck, setDeck] = useState<Deck>(initialDeck);
   useEffect(() => { setDeck(initialDeck); }, [initialDeck]);
-  const [session, setSession] = useState<{ cards: ReviewCard[]; deck: Deck | 'all' } | null>(null);
+  const [session, setSession] = useState<{ cards: ReviewCard[]; exprs: Expr[]; deck: Deck | 'all'; mixExpr: boolean } | null>(null);
+  const mixOn = useSyncExternalStore(subscribePracticeConfig, exprWriteMixOn);
+  const hasTeacher = useSyncExternalStore(subscribeAIConfig, () => !!aiRouter('teacher'));
+  const mixActive = mixOn && hasTeacher;
+  const exprSt = useSyncExternalStore(subscribeExpr, exprState);
+  useEffect(() => { if (mixActive && !session) void loadExpr(); }, [mixActive, session]);
   const [storyOpen, setStoryOpen] = useState(false);
   const storyOn = getStoryStudio();
   const [speakDrillOpen, setSpeakDrillOpen] = useState(false);
@@ -119,19 +129,30 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
   const langs = useMemo(() => cards && records ? cardLangs(cards, records) : null, [cards, records]);
   const langOf = (c: ReviewCard) => langs?.get(c.id) ?? cardLangs([c], records ?? []).get(c.id)!;
   const allCards = cards ?? [];
-  // Languages across the whole library (lines + words), in a fixed order; shown once there are two.
-  const present = DECK_LANGS.filter(l => langs && allCards.some(c => langs.get(c.id) === l));
-  // A picked language the library has no cards in (or can't be told apart) shows everything.
+  const activeExprs = useMemo(
+    () => (mixActive && exprStoreReadable(exprSt) ? Object.values(exprSt.exprs).filter(e => !e.out && !e.mute) : []),
+    [mixActive, exprSt],
+  );
+  // Languages across cards and (when mixing is active) active expressions, in a fixed order; shown once there are two.
+  const present = DECK_LANGS.filter(l => (langs && allCards.some(c => langs.get(c.id) === l)) || activeExprs.some(e => exprLangOf(e) === l));
+  // A picked language the library has nothing in (or can't be told apart) shows everything.
   const lang = present.length > 1 && picked !== 'all' && present.includes(picked) ? picked : 'all';
   const all = lang === 'all' ? allCards : allCards.filter(c => langOf(c) === lang);
   const counts = deckCounts(all);
-  const totalDue = counts.line.due + counts.word.due;
-  const totalAll = counts.line.total + counts.word.total;
   const now = Date.now();
+  const dueExprList = useMemo(
+    () => (mixActive && exprStoreReadable(exprSt) ? exprDueAll(activeExprs, exprSt.logs, now, lang) : []),
+    [mixActive, exprSt, activeExprs, lang, Math.floor(now / 60_000)], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const totalDue = counts.line.due + counts.word.due + dueExprList.length;
+  const totalAll = counts.line.total + counts.word.total;
+  const exprInLangCount = lang === 'all' ? activeExprs.length : activeExprs.filter(e => exprLangOf(e) === lang).length;
 
   const startSession = (d: Deck | 'all') => {
-    const q = dueQueue(all, d);
-    if (q.length) setSession({ cards: q, deck: d });
+    const startNow = Date.now();
+    const q = dueQueue(all, d, startNow);
+    const e = d === 'all' && mixActive && exprStoreReadable(exprSt) ? exprDueQueue(activeExprs, exprSt.logs, startNow, { lang }) : [];
+    if (q.length || e.length) setSession({ cards: q, exprs: e, deck: d, mixExpr: d === 'all' && mixActive });
   };
 
   const recordIdsKey = useMemo(() => recordIdsSignature(records), [records]);
@@ -176,22 +197,25 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
     <div>
       <section className="pt-4 pb-7 border-b border-line">
         <h1 className="text-[34px] font-semibold tracking-[-0.02em] leading-tight">{t('review.title')}</h1>
-        <p className="mt-2 text-sm text-mute">{t('review.hubHint')}</p>
+        <p className="mt-2 text-sm text-mute">{t(mixActive ? 'ew.hubHintMix' : 'review.hubHint')}</p>
         {present.length > 1 && (
           <Seg<DeckLang | 'all'> size="sm" className="mt-5" value={lang} onChange={pickLang} options={[
             { value: 'all', label: t('cards.all') },
-            ...present.map(l => ({ value: l, label: <>{langName(l, getLang(), t('deck.unsorted'))} <span className="text-mute tabular-nums">{allCards.filter(c => langs!.get(c.id) === l).length}</span></> })),
+            ...present.map(l => ({
+              value: l,
+              label: <>{langName(l, getLang(), t('deck.unsorted'))} <span className="text-mute tabular-nums">{allCards.filter(c => langs?.get(c.id) === l).length + activeExprs.filter(e => exprLangOf(e) === l).length}</span></>,
+            })),
           ]} />
         )}
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <Btn tone="accent" size="lg" disabled={totalDue === 0} onClick={() => startSession('all')}>
             {totalDue === 0 ? t('review.nothingDue') : <><Play size={15} fill="currentColor" /> {t('review.start')} · {totalDue}</>}
           </Btn>
-          {counts.line.due > 0 && counts.word.due > 0 && (
-            <>
-              <Btn size="sm" flat onClick={() => startSession('line')}>{t('review.onlyLines', { n: counts.line.due })}</Btn>
-              <Btn size="sm" flat onClick={() => startSession('word')}>{t('review.onlyWords', { n: counts.word.due })}</Btn>
-            </>
+          {counts.line.due > 0 && (counts.word.due > 0 || dueExprList.length > 0) && (
+            <Btn size="sm" flat onClick={() => startSession('line')}>{t('review.onlyLines', { n: counts.line.due })}</Btn>
+          )}
+          {counts.word.due > 0 && (counts.line.due > 0 || dueExprList.length > 0) && (
+            <Btn size="sm" flat onClick={() => startSession('word')}>{t('review.onlyWords', { n: counts.word.due })}</Btn>
           )}
           {speakDrillOn && (
             <Btn size="sm" onClick={() => setSpeakDrillOpen(true)}>
@@ -199,12 +223,13 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
               {drillCount !== null && drillCount > 0 ? t('speakDrill.entryCount', { n: drillCount }) : t('speakDrill.entry')}
             </Btn>
           )}
+          <ExprWriteEntry />
           {storyOn && (
             <Btn size="sm" onClick={() => setStoryOpen(true)}>
               <Sparkles size={14} className="text-accent" /> {t('story.entryBtn')}
             </Btn>
           )}
-          <span className="text-sm text-mute">{t('review.total', { n: totalAll })}</span>
+          <span className="text-sm text-mute">{mixActive && exprInLangCount > 0 ? t('ew.totalWithExpr', { n: totalAll, m: exprInLangCount }) : t('review.total', { n: totalAll })}</span>
         </div>
       </section>
 
@@ -232,6 +257,8 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
       {session && (
         <ReviewSession
           cards={session.cards}
+          exprs={session.exprs}
+          mixExpr={session.mixExpr}
           deck={session.deck}
           onClose={() => setSession(null)}
           langOf={langs ? langOf : undefined}

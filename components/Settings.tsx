@@ -183,6 +183,7 @@ const Settings: React.FC<{ initialPage?: SettingsPageId; initialFolds?: string[]
     customAi: providerOf(aiCfg) === 'custom',
     aiReady,
     pictureWords: Storage.getPictureWords(),
+    exprWrite: Storage.getExprWrite(),
   }) : []), [searching, searchQuery, aiCfg, aiReady]);
 
   const ankiSummary =

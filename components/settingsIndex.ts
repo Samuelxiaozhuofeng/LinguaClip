@@ -5,7 +5,7 @@ import type { DictKey } from '../utils/i18n';
 import { zh } from '../utils/i18n.zh';
 import { en } from '../utils/i18n.en';
 import type { Level } from '../utils/customPick';
-import { getSpeakDrill, getUserLevel } from '../utils/storage';
+import { getExprWrite, getSpeakDrill, getUserLevel } from '../utils/storage';
 
 export type SettingsPageId = 'general' | 'practice' | 'speak' | 'lookup' | 'cards' | 'ai' | 'import' | 'data';
 export type SettingsGroupId = 'daily' | 'connect';
@@ -54,6 +54,7 @@ export interface SettingsSearchCtx {
   pictureWords?: boolean;
   speakDrill?: boolean;
   userLevel?: Level | null;
+  exprWrite?: boolean;
 }
 
 export const SETTINGS_INDEX: SettingsIndexItem[] = [
@@ -107,6 +108,12 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-tts-mode', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'tts.modeLabel', hintKey: 'tts.modeHint', anchorId: 's-tts-mode', extra: 'TTS Edge Fish Audio ElevenLabs MiniMax Azure Gemini Google Cartesia OpenAI 朗读 发音服务 语音' },
   { id: 's-auto-add-review', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsGeneral.autoAddReview', hintKey: 'settingsGeneral.autoAddReviewLabel', anchorId: 's-auto-add-review' },
   { id: 's-mark-review', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsCards.markReviewLabel', hintKey: 'settingsCards.markReviewHint', anchorId: 's-mark-review', extra: '看剧 标记 收藏 复习 watch mark save' },
+  { id: 's-expr-write', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'ew.settingTitle', hintKey: 'ew.settingHint', anchorId: 's-expr-write', extra: '我的表达 写作 造句 AI 老师 express write' },
+  {
+    id: 's-expr-write-mix', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'ew.mixTitle', hintKey: 'ew.mixHint', anchorId: 's-expr-write-mix',
+    extra: '混排 今天复习 表达 自动 穿插 mix today review expression',
+    when: c => (c.exprWrite ?? getExprWrite()) !== false,
+  },
   { id: 's-mastered-btn', page: 'cards', cardKey: 'settings.page.cards', titleKey: 'settingsCards.mastered', hintKey: 'settingsCards.masteredHint', anchorId: 's-mastered-btn' },
   { id: 's-clips', page: 'cards', cardKey: 'settings.fold.cardAudio', titleKey: 'settingsGeneral.clips', hintKey: 'settingsGeneral.clipsHint', foldIds: ['cards-audio'], anchorId: 's-clips' },
   { id: 's-start-padding', page: 'cards', cardKey: 'settings.fold.cardAudio', titleKey: 'settingsGeneral.startPadding', hintKey: 'settingsGeneral.startPaddingHint', foldIds: ['cards-audio'], anchorId: 's-start-padding' },
@@ -125,6 +132,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-ai-usage', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settings.group.aiUsage', foldIds: ['ai-adv'], anchorId: 's-ai-usage', extra: 'tokens' },
   { id: 's-ai-cap', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.dailyCap', hintKey: 'settingsAI.dailyCapHint', foldIds: ['ai-adv'], anchorId: 's-ai-cap' },
   { id: 's-ai-per-feature', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.perFeature', hintKey: 'settingsAI.perFeatureHint', foldIds: ['ai-adv'], anchorId: 's-ai-per-feature' },
+  { id: 's-ai-teacher', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'ew.teacherModel', hintKey: 'settingsAI.perFeatureHint', foldIds: ['ai-adv'], anchorId: 's-ai-teacher', extra: '写一句 我想表达 teacher' },
   { id: 's-ai-limits', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.limits', hintKey: 'settingsAI.limitsHint', foldIds: ['ai-adv'], anchorId: 's-ai-limits', extra: '并发' },
   { id: 's-ai-temp', page: 'ai', cardKey: 'settings.fold.aiAdv', titleKey: 'settingsAI.temperature', hintKey: 'settingsAI.temperatureHint', foldIds: ['ai-adv'], anchorId: 's-ai-temp' },
   { id: 's-ai-auto-breakdown', page: 'ai', cardKey: 'settings.fold.aiImport', titleKey: 'settingsAI.autoBreakdown', foldIds: ['ai-import'], anchorId: 's-ai-auto-breakdown' },

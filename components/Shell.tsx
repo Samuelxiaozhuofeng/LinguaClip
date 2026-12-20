@@ -21,7 +21,7 @@ const Shell: React.FC<{
   const due = useDueSnapshot(); // shared with home's "Today" bar, so the numbers agree
   const isLearn = active === AppState.UPLOAD || active === AppState.PODCASTS;
   const isReview = active === AppState.LIBRARY || active === AppState.CARDS;
-  const dueTotal = (due?.line ?? 0) + (due?.word ?? 0);
+  const dueTotal = (due?.line ?? 0) + (due?.word ?? 0) + (due?.expr ?? 0);
   const NAV: { state: AppState; label: string; on: boolean; badge?: number }[] = [
     { state: AppState.UPLOAD, label: t('nav.learn'), on: isLearn },
     { state: AppState.LIBRARY, label: t('nav.review'), on: isReview, badge: dueTotal },

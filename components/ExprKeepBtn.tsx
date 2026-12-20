@@ -13,14 +13,15 @@ import type { AttemptReport } from '../utils/speakDrill/exprSchedule';
 type Props = {
   input: ExprInput;
   report?: () => AttemptReport | undefined; // the attempt just finished, saved in the same transaction
-  label: 'keep' | 'add'; // 我也想这样说 (cards) / 加入我的表达 (the check screen)
+  label: 'keep' | 'add' | 'want'; // 我也想这样说 (cards) / 加入我的表达 (the check screen) / 我想表达 (the reader, docs/expr-write.md)
   pill?: boolean; // the phrase card's small round button
   onSave?: () => void; // clicked: the host notes what the user was reading (the reader's text exposure)
+  onAdded?: (id: string) => void; // saved (or already there): e.g. prepare its writing scene in the background
 };
 
 type Phase = 'idle' | 'busy' | 'done' | 'fail';
 
-export const ExprKeepBtn: React.FC<Props> = ({ input, report, label, pill, onSave }) => {
+export const ExprKeepBtn: React.FC<Props> = ({ input, report, label, pill, onSave, onAdded }) => {
   const t = useT();
   const st = useSyncExternalStore(subscribeExpr, exprState);
   const id = keepId(input);
@@ -34,7 +35,7 @@ export const ExprKeepBtn: React.FC<Props> = ({ input, report, label, pill, onSav
     if (phase === 'busy') return;
     onSave?.();
     put('busy', null);
-    saveExpr(input, report?.()).then(r => put('done', r?.undo ?? null), e => { console.error(e); put('fail', null); });
+    saveExpr(input, report?.()).then(r => { put('done', r?.undo ?? null); if (r?.id) onAdded?.(r.id); }, e => { console.error(e); put('fail', null); });
   };
   const takeBack = () => {
     if (!undo) return;
@@ -48,12 +49,12 @@ export const ExprKeepBtn: React.FC<Props> = ({ input, report, label, pill, onSav
   if (phase === 'done' || (here && phase !== 'fail')) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-accent-ink" role="status">
-        <Check size={13} /> {t('expr.kept')}
+        <Check size={13} /> {t(label === 'want' ? 'ew.kept' : 'expr.kept')}
         {phase === 'done' && undo && <button type="button" onClick={takeBack} className="ml-1 text-mute hover:text-ink underline underline-offset-2">{t('expr.undo')}</button>}
       </span>
     );
   }
-  const text = phase === 'fail' ? t('expr.saveFail') : t(label === 'keep' ? 'expr.keep' : 'expr.add');
+  const text = phase === 'fail' ? t('expr.saveFail') : t(label === 'keep' ? 'expr.keep' : label === 'want' ? 'ew.want' : 'expr.add');
   return pill
     ? <button type="button" className={cls} disabled={phase === 'busy'} onClick={e => { if (e.detail) e.currentTarget.blur(); save(); }}><Plus size={13} /> {text}</button>
     : <Btn size="sm" tone="white" disabled={phase === 'busy'} onClick={save}><Plus size={13} /> {text}</Btn>;

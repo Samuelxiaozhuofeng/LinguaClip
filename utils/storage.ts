@@ -134,6 +134,8 @@ type SpeakDrillPracticeFields = PracticeConfig & {
   speakDrillBand?: SpeakDrillBand;
   turnDrill?: boolean; // 「轮到你说」（docs/sentence-mining.md），开口练旗下的子开关，缺省 = 开
   myExpr?: boolean; // 「我的表达」（同上 C），本机字段（LOCAL_PRACTICE_FIELDS），缺省 = 关
+  exprWrite?: boolean; // 「我想表达 · 写一句」（docs/expr-write.md），本机字段（LOCAL_PRACTICE_FIELDS），缺省 = 开；不依赖开口练
+  exprWriteMix?: boolean; // 「写一句」混入桌面今天复习（docs/expr-write.md），本机字段（LOCAL_PRACTICE_FIELDS），缺省 = 开；无 AI 老师时不混入
 };
 export const getSpeakDrill = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrill !== false;
 export const setSpeakDrill = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrill: on } as PracticeConfig);
@@ -145,6 +147,11 @@ export const getMyExpr = () => (getPracticeConfig() as SpeakDrillPracticeFields)
 export const setMyExpr = (on: boolean) => patchLocalPracticeField('myExpr', on);
 // 「我的表达」真正生效：开口练 + 轮到你说 + 我的表达都开。
 export const myExprOn = () => turnDrillOn() && getMyExpr();
+export const getExprWrite = () => (getPracticeConfig() as SpeakDrillPracticeFields).exprWrite !== false;
+export const setExprWrite = (on: boolean) => patchLocalPracticeField('exprWrite', on);
+export const getExprWriteMix = () => (getPracticeConfig() as SpeakDrillPracticeFields).exprWriteMix !== false;
+export const setExprWriteMix = (on: boolean) => patchLocalPracticeField('exprWriteMix', on);
+export const exprWriteMixOn = () => getExprWrite() && getExprWriteMix();
 export const getSpeakDrillTyping = () => (getPracticeConfig() as SpeakDrillPracticeFields).speakDrillTyping === true;
 export const setSpeakDrillTyping = (on: boolean) => savePracticeConfig({ ...getPracticeConfig(), speakDrillTyping: on } as PracticeConfig);
 export const getSpeakDrillBand = (): SpeakDrillBand => {

@@ -29,7 +29,7 @@ export const SAFE_SYNC_SETTING_KEYS = [
 
 // Device-specific fields kept local (never synced across Desktop ↔ Phone). `homeLayout` is a retired home-style
 // choice older versions left in storage: nothing reads it, and it must never travel (docs/stats.md「数据」).
-const LOCAL_PRACTICE_FIELDS = new Set(['saveClips', 'clipKind', 'videoShare', 'homeLayout', 'custom', 'speakDrillBand', 'picturePrewarmVoice', 'myExpr']);
+const LOCAL_PRACTICE_FIELDS = new Set(['saveClips', 'clipKind', 'videoShare', 'homeLayout', 'custom', 'speakDrillBand', 'picturePrewarmVoice', 'myExpr', 'exprWrite', 'exprWriteMix']);
 const LOCAL_WATCH_PREF_FIELDS = new Set(['pin', 'list', 'listPct', 'readerSize', 'readerPip', 'chosen']);
 
 const BLOCKED_SETTING_KEYS = new Set<string>([

@@ -13,6 +13,7 @@ import { zhSyncBackup } from './i18n/zh/syncBackup';
 import { zhSpeak } from './i18n/zh/speak';
 import { zhTurn } from './i18n/zh/turn';
 import { zhExpr } from './i18n/zh/expr';
+import { zhExprWrite } from './i18n/zh/exprWrite';
 import { zhPicture } from './i18n/zh/picture';
 import { zhPictureSync } from './i18n/zh/pictureSync';
 import { zhMobileStudy } from './i18n/zh/mobileStudy';
@@ -37,6 +38,7 @@ export const zh: Record<keyof typeof en, string> = {
   ...zhSpeak,
   ...zhTurn,
   ...zhExpr,
+  ...zhExprWrite,
   ...zhPicture,
   ...zhPictureSync,
   ...zhMobileStudy,
