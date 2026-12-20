@@ -50,4 +50,6 @@ export const zhPlaylist = {
   'playlist.pickAll': '全选已显示的',
   'playlist.importPicked': '导入选中的 {n} 个',
   'playlist.queueHint': '字幕要一个一个生成，选得越多，后面的等得越久。',
+  'playlist.qualityDefault': '默认',
+  'playlist.chooseQuality': '选择画质',
 } as const;

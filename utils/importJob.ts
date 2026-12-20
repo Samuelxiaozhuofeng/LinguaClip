@@ -412,14 +412,14 @@ function enqueueProgress(payload: ImportProgressPayload): void {
 // One start per video at a time: the pill and a playlist's 「导入」 clicked together must not both
 // read "no card yet" and each make one.
 const ytStarting = new Map<string, Promise<boolean>>();
-function startOrReuseYouTube(ytId: string, url: string, lang: string): Promise<boolean> {
+function startOrReuseYouTube(ytId: string, url: string, lang: string, quality?: ImportQuality): Promise<boolean> {
   const inflight = ytStarting.get(ytId);
   if (inflight) return inflight;
-  const run = startOrReuseYouTubeNow(ytId, url, lang).finally(() => ytStarting.delete(ytId));
+  const run = startOrReuseYouTubeNow(ytId, url, lang, quality).finally(() => ytStarting.delete(ytId));
   ytStarting.set(ytId, run);
   return run;
 }
-async function startOrReuseYouTubeNow(ytId: string, url: string, lang: string): Promise<boolean> {
+async function startOrReuseYouTubeNow(ytId: string, url: string, lang: string, quality?: ImportQuality): Promise<boolean> {
   const records = await VideoStorage.getAllVideoRecords();
   const matching = records
     .filter(r => r.importJob && youtubeVideoIdFromUrl(r.importJob.source) === ytId)
@@ -428,13 +428,14 @@ async function startOrReuseYouTubeNow(ytId: string, url: string, lang: string): 
   if (active) return true;
   const failed = matching.find(r => r.importJob && r.importJob.error !== undefined);
   if (failed) return retryImport(failed.id);
-  return startUrlImport(url, lang, getYouTubeQuality());
+  return startUrlImport(url, lang, quality ?? getYouTubeQuality());
 }
 
 // A playlist's 「导入」 (docs/youtube.md「播放清单」): same road as the pill's 「练这个视频」.
-export function startYouTubeVideo(ytId: string, lang: string): Promise<boolean> {
+// `quality`: this one import only (the split button's arrow); left out = the Settings default.
+export function startYouTubeVideo(ytId: string, lang: string, quality?: ImportQuality): Promise<boolean> {
   if (!YT_ID.test(ytId)) return Promise.resolve(false);
-  return startOrReuseYouTube(ytId, `https://www.youtube.com/watch?v=${ytId}`, lang);
+  return startOrReuseYouTube(ytId, `https://www.youtube.com/watch?v=${ytId}`, lang, quality);
 }
 
 // Also takes the YouTube window's picks: only this (main) window writes records.

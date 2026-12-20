@@ -50,4 +50,6 @@ export const enPlaylist = {
   'playlist.pickAll': 'Select all shown',
   'playlist.importPicked': 'Import {n}',
   'playlist.queueHint': 'Subtitles are made one at a time: the more you pick, the longer the last ones wait.',
+  'playlist.qualityDefault': 'default',
+  'playlist.chooseQuality': 'Choose quality',
 } as const;

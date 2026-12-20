@@ -9,13 +9,14 @@ import type { YouTubePlaylist, YouTubePlaylistVideo } from '../utils/desktop';
 import { useT } from '../utils/i18n';
 import { IMPORT_LANGS, loadImportLang } from '../utils/importLangs';
 import { retryImport, startYouTubeVideo } from '../utils/importJob';
-import { openYouTube } from '../utils/youtube';
+import { openYouTube, type YouTubeQuality } from '../utils/youtube';
 import {
   PAGE, findSaved, forgetPlaylist, formatDuration, markSeen, recordsByYtId, rememberPlaylist, setSavedLang,
   thumbUrl, useSavedPlaylists,
 } from '../utils/ytPlaylist';
 import { dialog } from './Dialog';
 import { Btn, inputCls } from './ui';
+import ImportQualityButton from './ImportQualityButton';
 
 type Props = {
   info: YouTubePlaylist;
@@ -66,14 +67,15 @@ const PlaylistVideos: React.FC<Props> = ({ info, url, records, jobLabel, onOpenR
   const shown = info.videos.slice(0, limit);
   const pickedN = picked ? info.videos.filter(v => picked.has(v.id) && importable(v)).length : 0;
   // One after another, in list order: the import queue keeps that order.
-  const importPicked = () => {
+  const importPicked = (quality?: YouTubeQuality) => {
     if (!picked) return;
     const ids = info.videos.filter(v => picked.has(v.id) && importable(v)).map(v => v.id);
+    if (!ids.length) return; // the last pick got imported elsewhere while the menu was open
     setPicked(null);
     setBusy(s => new Set([...s, ...ids]));
     (async () => {
       for (const id of ids) {
-        await startYouTubeVideo(id, lang).catch(console.error);
+        await startYouTubeVideo(id, lang, quality).catch(console.error);
         setBusy(s => { const n = new Set(s); n.delete(id); return n; });
       }
     })();
@@ -99,7 +101,7 @@ const PlaylistVideos: React.FC<Props> = ({ info, url, records, jobLabel, onOpenR
     return (
       <span className="flex items-center gap-1.5">
         <Btn size="sm" flat onClick={() => preview(v)} title={t('playlist.previewTitle')}><Play size={13} />{t('playlist.preview')}</Btn>
-        <Btn size="sm" tone="accent" onClick={() => run(v.id, () => startYouTubeVideo(v.id, lang))}>{t('playlist.import')}</Btn>
+        <ImportQualityButton label={t('playlist.import')} onImport={q => run(v.id, () => startYouTubeVideo(v.id, lang, q))} />
       </span>
     );
   };
@@ -168,7 +170,7 @@ const PlaylistVideos: React.FC<Props> = ({ info, url, records, jobLabel, onOpenR
           <button type="button" className="text-sm text-mute hover:text-ink underline-offset-4 hover:underline"
             onClick={() => setPicked(new Set(shown.filter(importable).map(v => v.id)))}>{t('playlist.pickAll')}</button>
           {pickedN >= 4 && <span className="text-xs text-mute">{t('playlist.queueHint')}</span>}
-          <Btn size="sm" tone="accent" className="ml-auto" disabled={pickedN === 0} onClick={importPicked}>{t('playlist.importPicked', { n: pickedN })}</Btn>
+          <ImportQualityButton className="ml-auto" up label={t('playlist.importPicked', { n: pickedN })} disabled={pickedN === 0} onImport={importPicked} />
         </div>
       )}
       {info.videos.length > limit && <Btn className="self-center" onClick={() => setLimit(n => n + PAGE)}>{t('playlist.more', { n: Math.min(PAGE, info.videos.length - limit) })}</Btn>}
