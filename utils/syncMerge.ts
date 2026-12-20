@@ -7,6 +7,7 @@
  */
 import type { ReviewCard } from './review';
 import { isPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import { mergeCard } from './syncCardMerge';
 import { withResetAt } from './reviewFocusPure';
 import { mergeAudioRelay } from './syncAudioMerge';
@@ -248,7 +249,7 @@ export function mergeSnapshots(
 
     mergedCardsMap.set(cid, finalCard);
     mergedCardMeta[cid] = accMeta;
-    if (vTomb?.keepCards || isPictureId(finalCard.videoId)) keptOrphansSet.add(cid);
+    if (vTomb?.keepCards || isPictureId(finalCard.videoId) || pickSourceLang(finalCard.videoId)) keptOrphansSet.add(cid);
   }
   const keptOrphans = Array.from(keptOrphansSet).filter(id => mergedCardsMap.has(id)).sort();
 

@@ -2,6 +2,7 @@
 import { parseSRT } from './srtParser';
 import { getAllVideosFromDB } from './fileSystemAccess';
 import { isPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import type { SavedLine } from '../types';
 import { lineCardId, newCard, withReason, type ReviewCard } from './reviewSchedule';
 
@@ -53,15 +54,29 @@ export const findOrphanCards = async (getAllCards: () => Promise<ReviewCard[]>) 
   const live = new Set((await getAllVideosFromDB()).map((r: { id: string }) => r.id));
   const kept = new Set(keptOrphans());
   const cards = await getAllCards();
+  // Self-heal keptOrphans for pre-existing expression-writing word picks so old clients / rollback never flag them.
+  const selfKept = cards.filter(c => c.videoId && pickSourceLang(c.videoId) && !kept.has(c.id)).map(c => c.id);
+  if (selfKept.length) {
+    keepOrphans(selfKept);
+    for (const id of selfKept) kept.add(id);
+  }
   // A kept video's later cards (a word kept while reviewing from its clip) are kept too, and
   // so is any card with its own clip: it still plays, it isn't a leftover.
-  // Picture cards (img-*) self-identify by prefix and are never orphan leftovers (docs/picture.md red line 4).
+  // Picture cards (img-*) and expression-writing word picks (expr-write-*) self-identify by prefix and are never orphan leftovers.
   const keptVideos = new Set(cards.filter(c => kept.has(c.id)).map(c => c.videoId));
-  return cards.filter(c => c.videoId && !isPictureId(c.videoId) && !live.has(c.videoId) && !kept.has(c.id) && !keptVideos.has(c.videoId) && !c.clip);
+  return cards.filter(c => c.videoId && !isPictureId(c.videoId) && !pickSourceLang(c.videoId) && !live.has(c.videoId) && !kept.has(c.id) && !keptVideos.has(c.videoId) && !c.clip);
 };
+export const hasKeptOrphan = (id: string) => keptOrphans().includes(id);
 export const keepOrphans = (ids: string[]) => {
   if (!ids.length) return;
   try { localStorage.setItem(KEPT, JSON.stringify([...new Set([...keptOrphans(), ...ids])])); } catch { /* storage off: asked again next launch */ }
+};
+export const unkeepOrphan = (id: string) => {
+  try {
+    const prev = keptOrphans();
+    if (!prev.includes(id)) return;
+    localStorage.setItem(KEPT, JSON.stringify(prev.filter(x => x !== id)));
+  } catch { /* storage off */ }
 };
 
 // --- One-time move of the old text-only bookmarks ---

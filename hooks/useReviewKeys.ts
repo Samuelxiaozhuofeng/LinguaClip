@@ -43,6 +43,8 @@ export function useReviewKeys(bindings: ReviewKeyBindings) {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return; // Esc / Enter inside a Japanese input method
       const k = keys.current;
+      // The selection popover handles Escape at document capture before the session closes.
+      if (k.isExpr && e.key === 'Escape' && k.rootRef.current?.querySelector?.('[data-ew-popover]')) return;
       const inside = k.rootRef.current?.contains(e.target as Node);
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // While typing in a sentence card's blank only ⌘ keys and Esc count here.

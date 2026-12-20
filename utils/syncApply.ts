@@ -8,6 +8,7 @@ import type { RekeyFilesResult } from './desktop';
 import { getAllVideosFromDB, initDB } from './fileSystemAccess';
 import { isImage } from './mediaKind';
 import { isPictureId } from './picture/ids';
+import { isPickHoldActive, META_PICK_HOLDS, readPickHoldsFromReviewMeta } from './exprWrite/pickHold';
 import { isRestorePending, withExclusiveRestoreLock } from './picture/localLocks';
 import { setClip, type ReviewCard } from './review';
 import { moveExprVideo, purgeExprVideos, reviseExprVideo } from './speakDrill/exprStore';
@@ -264,6 +265,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         nextCardMeta[cid] = finalMeta;
       }
 
+      const killedIds = new Set<string>();
       for (const [cid, fresh] of freshCards) {
         if (mergedCards.has(cid)) continue;
         const born = liveMeta.cardMeta[cid]?.bornAt ?? fresh.createdAt ?? 0;
@@ -271,7 +273,7 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
         const rekeyedAway = !!fresh.videoId && readyRekeyFromSet.has(fresh.videoId) && !skippedVideoSet.has(readyRekeys.find(r => r.from === fresh.videoId)?.to ?? '');
         const killed = ((cTombs[cid] ?? 0) >= born && (cTombs[cid] ?? 0) > 0) ||
           (!!vTomb && !vTomb.keepCards && born <= vTomb.at) || rekeyedAway || (gcFloorAt > 0 && born > 0 && born <= gcFloorAt);
-        if (killed) { cStore.delete(cid); delete nextCardMeta[cid]; delete nextPendingClips[cid]; }
+        if (killed) { killedIds.add(cid); cStore.delete(cid); delete nextCardMeta[cid]; delete nextPendingClips[cid]; }
         else if (liveMeta.cardMeta[cid]) nextCardMeta[cid] = liveMeta.cardMeta[cid];
       }
 
@@ -289,6 +291,24 @@ export async function applyMergeToLocal(args: ApplyMergeArgs): Promise<ApplyMerg
 
       // Atomically persist merged vocab_base (adopted), vocab_delta (re-merged with live lookups & pruned against effectiveBase), and vocab_peer_cache.
       const liveMetaRows = (mAllReq.result as Record<string, unknown>[] | undefined) ?? [];
+      // Drop holds once merged with a peer/published snapshot, deleted, expired, or modified.
+      const liveHolds = readPickHoldsFromReviewMeta(liveMetaRows);
+      if (Object.keys(liveHolds).length > 0) {
+        const nextHolds = { ...liveHolds };
+        const applyNow = result.snapshot.exportedAt || Date.now();
+        let holdsChanged = false;
+        for (const [cid, hold] of Object.entries(nextHolds)) {
+          const fresh = freshCards.get(cid);
+          if (mergedCards.has(cid) || killedIds.has(cid) || !fresh || !isPickHoldActive(fresh, nextCardMeta[cid], hold, applyNow)) {
+            delete nextHolds[cid];
+            holdsChanged = true;
+          }
+        }
+        if (holdsChanged) {
+          if (Object.keys(nextHolds).length > 0) mStore.put({ id: META_PICK_HOLDS, map: nextHolds });
+          else mStore.delete(META_PICK_HOLDS);
+        }
+      }
       const liveVocab = extractVocabFromReviewMeta(liveMetaRows);
       const syncRes = result as Partial<SyncMergeResult>;
       const adoptedBases = syncRes.adoptedVocabBases ?? {};

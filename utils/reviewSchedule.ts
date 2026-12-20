@@ -2,6 +2,7 @@
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import { readDeferred, deferredAt, type Deferred } from './reviewDefer';
 import { isPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import type { CardSyncMeta } from './syncTypes';
 
 export type Deck = 'line' | 'word';
@@ -129,7 +130,7 @@ export const previewDue = (card: ReviewCard, now: number): Record<Grade, number>
 };
 
 // In the review rotation at all: has audio, not marked "got it" (docs/review.md), not stopped (docs/relisten.md).
-export const inReview = (c: ReviewCard) => hasAudio(c) && !c.mastered && !c.stopped;
+export const inReview = (c: ReviewCard) => (hasAudio(c) || (c.deck === 'word' && !!pickSourceLang(c.videoId))) && !c.mastered && !c.stopped;
 export const isDue = (c: ReviewCard, now = Date.now()) => inReview(c) && c.fsrs.due <= now;
 // Would be in the rotation if it weren't stopped: card-library labels tell "no audio" apart from "stopped" with it.
 export const inReviewIfResumed = (c: ReviewCard) => inReview({ ...c, stopped: undefined });

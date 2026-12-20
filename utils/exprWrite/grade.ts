@@ -6,10 +6,12 @@ import { EXPR_MAX_LEVEL } from '../speakDrill/exprModel';
 import { outcomeOf, schedAfter } from '../speakDrill/exprSchedule';
 import { DAY_MS } from '../speakDrill/schedule';
 import { startAttempt, type TurnAttempt } from '../speakDrill/turnSession';
+import { gradePicks, pickRules, type PickItem } from './mining';
 import { clampStep, leaks, type Scene } from './scene';
 
 export type GradePoint = { bad: string; good: string; why: string };
 export type Grade = {
+  picks?: PickItem[];
   used: boolean; usedNote: string; ok: boolean; fixed: string; points: GradePoint[]; note: string;
   challengeMet?: boolean; challengeNote?: string; nextTip?: string; // optional: step > 0 twist check & next-step hint
 };
@@ -35,10 +37,11 @@ export function gradePrompt(i: GradeInput): string {
     '2. Grammar and naturalness of the whole answer: "ok" true only if a native speaker would accept it as is. "fixed" = the corrected, natural full sentence (the answer itself if ok). "points" = at most 4 concrete fixes, each {"bad": the wrong part, "good": the fix, "why": a very short reason}.',
     hasChallenge ? '3. Separately, "challengeMet": true/false for whether the answer met the extra challenge (never mark "used" false just because the challenge was missed), and "challengeNote": one short phrase explaining why.' : '',
     step < EXPR_MAX_LEVEL ? `${hasChallenge ? '4.' : '3.'} Optionally, "nextTip": one very short teaser in ${ui} suggesting one small harder twist to try next time (WITHOUT writing the target expression or any ${i.lang} answer).` : '',
+    `Optional "picks": 0–3 useful, reusable expressions or words from "fixed", preferably new to the learner from your correction. Exclude the target in any form and entire sentences. Each item is {"text":"exact contiguous whole words from fixed","base":"...","meaning":"..."}. ${pickRules(ui)}`,
     `"usedNote", every "why", "note"${hasChallenge ? ', "challengeNote"' : ''}${step < EXPR_MAX_LEVEL ? ', "nextTip"' : ''} are short and in ${ui}; "fixed", "bad", "good" are in ${i.lang}.`,
     hasChallenge
-      ? 'Reply with JSON only: {"used":true,"usedNote":"...","ok":false,"fixed":"...","points":[{"bad":"...","good":"...","why":"..."}],"note":"...","challengeMet":true,"challengeNote":"...","nextTip":"..."}'
-      : 'Reply with JSON only: {"used":true,"usedNote":"...","ok":false,"fixed":"...","points":[{"bad":"...","good":"...","why":"..."}],"note":"...","nextTip":"..."}',
+      ? 'Reply with JSON only: {"used":true,"usedNote":"...","ok":false,"fixed":"...","points":[{"bad":"...","good":"...","why":"..."}],"note":"...","challengeMet":true,"challengeNote":"...","nextTip":"...","picks":[]}'
+      : 'Reply with JSON only: {"used":true,"usedNote":"...","ok":false,"fixed":"...","points":[{"bad":"...","good":"...","why":"..."}],"note":"...","nextTip":"...","picks":[]}',
   ].filter(Boolean).join('\n');
 }
 
@@ -69,7 +72,9 @@ export function parseGrade(content: string, answer = '', opts?: { target?: Pick<
   const cn = cm !== null ? clip(r.challengeNote, 140) : '';
   const rawTip = step < EXPR_MAX_LEVEL ? clip(r.nextTip, 120) : '';
   const tip = rawTip && !(opts?.target && leaks(rawTip, { base: opts.target.base, text: opts.target.text ?? '' })) ? rawTip : '';
+  const picks = gradePicks(r.picks, ok ? answer : fixed, answer, opts?.target);
   return {
+    ...(picks.length ? { picks } : {}),
     used, usedNote: clip(r.usedNote, 160), ok, fixed, points: ok ? [] : points, note: clip(r.note, 200),
     ...(cm !== null ? { challengeMet: cm } : {}), ...(cn ? { challengeNote: cn } : {}), ...(tip ? { nextTip: tip } : {}),
   };

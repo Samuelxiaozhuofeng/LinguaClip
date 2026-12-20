@@ -3,6 +3,7 @@ import type { DictLang } from './dictionary';
 import { lemmatize } from './lemmatize';
 import { barePictureWord } from './picture/article';
 import { isPictureId, langFromPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import type { ReviewCard } from './review';
 
 function matchesTargetWord(
@@ -30,12 +31,12 @@ export function hasRealSourceWordCard(
   for (const c of cards) {
     if (c.deck !== 'word' || !c.word) continue;
     if (generatedVideoIds?.has(c.videoId)) continue;
-    const picLang = isPictureId(c.videoId) ? langFromPictureId(c.videoId) : undefined;
-    if (lang && picLang && picLang !== lang) continue;
+    const sourceLang = isPictureId(c.videoId) ? langFromPictureId(c.videoId) : pickSourceLang(c.videoId);
+    if (lang && sourceLang && sourceLang !== lang) continue;
     const raw = c.word.trim();
     if (!raw) continue;
     if (matchesTargetWord(raw, normTarget, lang, lemmaTarget)) return true;
-    const bare = barePictureWord(raw, c.videoId, picLang ?? lang).trim();
+    const bare = barePictureWord(raw, c.videoId, sourceLang ?? lang).trim();
     if (bare && bare !== raw && matchesTargetWord(bare, normTarget, lang, lemmaTarget)) return true;
   }
   return false;

@@ -8,6 +8,7 @@ import { jaReady, useJaVersion } from './japanese';
 import { lemmatize, lemmatizeTokens } from './lemmatize';
 import { barePictureWord } from './picture/article';
 import { langFromPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import { getAllReadLooked } from './readLooked';
 import * as ReviewMod from './review';
 import type { ReviewCard } from './review';
@@ -455,7 +456,7 @@ export function useRecordVocabPct(r: VideoRecord): number | null {
 }
 
 async function resolveCardLang(card: ReviewCard): Promise<DictLang | null> {
-  const picLang = langFromPictureId(card.videoId);
+  const picLang = pickSourceLang(card.videoId) ?? langFromPictureId(card.videoId);
   if (picLang) return picLang;
   if (card.videoId) {
     const rec = await getVideoFromDB(card.videoId).catch(() => null);

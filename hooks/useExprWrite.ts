@@ -120,9 +120,9 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
       setItem(it => (it && !it.scene && it.answer.length === 0 ? { ...it, scene: localScene(inp) } : it));
       return;
     }
-    const ac = new AbortController();
-    abort.current = ac;
-    ensureScene(inp, { signal: ac.signal }).then(s => {
+    // Foreground scenes are shared/cached by [id, sig] and survive StrictMode remounts;
+    // late responses are ignored by the live/token guard below.
+    ensureScene(inp).then(s => {
       if (!live.current || seq.current !== token) return;
       // Never swap a scene once one is already shown or the user has started typing.
       setItem(it => (it && !it.scene && it.answer.length === 0 ? { ...it, scene: s ?? localScene(inp) } : it));

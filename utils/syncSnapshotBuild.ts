@@ -4,6 +4,8 @@ import { clipFiles } from './backup';
 import { getAllVideosFromDB } from './fileSystemAccess';
 import { isImage } from './mediaKind';
 import { isPictureId } from './picture/ids';
+import { isPickHoldActive, readPickHoldsFromReviewMeta } from './exprWrite/pickHold';
+import { pickSourceLang } from './exprWrite/source';
 import { getAllReadGloss, getAllReadLooked, getAllReadPos } from './readLooked';
 import { readAll, type ReviewCard } from './review';
 import { getAllCustomPos, getAllLastWay, getAllWatchPos } from './storage';
@@ -82,12 +84,30 @@ export async function buildLocalSnapshot(opts: BuildSnapshotOptions): Promise<Lo
   for (const [vid, t] of Object.entries(tombstones.videos ?? {})) {
     if (!isPictureId(vid)) cleanVideoTombstones[vid] = t;
   }
-  const cleanTombstones = { ...tombstones, videos: cleanVideoTombstones };
+  const pickHolds = readPickHoldsFromReviewMeta(review.meta);
+  const cardById = new Map(review.cards.map(c => [c.id, c]));
+  const heldIds = new Set<string>();
+  const cleanCardTombs: Record<string, number> = { ...tombstones.cards };
+  for (const [cid, hold] of Object.entries(pickHolds)) {
+    const c = cardById.get(cid);
+    if (!c || !isPickHoldActive(c, cardMeta[cid], hold, now)) continue;
+    heldIds.add(cid);
+    if (hold.prevTomb > 0 && hold.prevTomb > (cleanCardTombs[cid] ?? 0)) {
+      cleanCardTombs[cid] = hold.prevTomb;
+    }
+  }
+  const cleanTombstones = { ...tombstones, videos: cleanVideoTombstones, cards: cleanCardTombs };
+  const publishedCards = heldIds.size ? review.cards.filter(c => !heldIds.has(c.id)) : review.cards;
+  const publishedCardMeta = heldIds.size
+    ? Object.fromEntries(Object.entries(cardMeta).filter(([cid]) => !heldIds.has(cid)))
+    : cardMeta;
 
   const readLooked = getAllReadLooked(), readGloss = getAllReadGloss();
-  // Self-heal keptOrphans for every local picture card so older peers never flag them as orphans.
-  const pictureCardIds = review.cards.filter(c => isPictureId(c.videoId)).map(c => c.id);
-  const keptOrphans = [...new Set([...readKeptOrphans(), ...pictureCardIds])].sort();
+  // Self-heal keptOrphans for every local picture card and expr-write word card so older peers never flag them as orphans.
+  const selfKeptCardIds = publishedCards
+    .filter(c => isPictureId(c.videoId) || !!pickSourceLang(c.videoId))
+    .map(c => c.id);
+  const keptOrphans = [...new Set([...readKeptOrphans().filter(id => !heldIds.has(id)), ...selfKeptCardIds])].sort();
   const settings = collectSafeSettings(prevSettingsMeta, devId, now);
   const localClipFiles = clipFiles(review.cards);
 
@@ -136,7 +156,7 @@ export async function buildLocalSnapshot(opts: BuildSnapshotOptions): Promise<Lo
   const snapshot: DeviceSnapshot = {
     v: SYNC_FORMAT, devId, platform: opts.platform, ownDir: opts.ownDir,
     exportedAt: now, lastMergedAt: opts.lastMergedAt ?? 0,
-    videos, cards: review.cards, cardMeta, tombstones: cleanTombstones,
+    videos, cards: publishedCards, cardMeta: publishedCardMeta, tombstones: cleanTombstones,
     daysDev: readDaysDev(now),
     positions: { watch: getAllWatchPos(), custom: getAllCustomPos(), read: getAllReadPos(), lastWay: getAllLastWay() },
     posAt: readPosAt(),

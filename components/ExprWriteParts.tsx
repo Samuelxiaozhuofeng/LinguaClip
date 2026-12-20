@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpRight, Check, Loader2, Mic, Square, X } from 'lucide-react';
 import { Btn } from './ui';
+import { PickScope, PickText, PickSuggestions } from './ExprWritePicks';
 import { useDrillRecorder } from '../hooks/useDrillRecorder';
 import { speakAsr } from '../utils/speakAsr';
 import { heardSpeech } from '../utils/speakDrill/turnSession';
@@ -69,7 +70,7 @@ const Block: React.FC<{ title: string; children: React.ReactNode }> = ({ title, 
 // The original line with the expression marked (plain text: never markup from the subtitles).
 const Original: React.FC<{ text: string; at: number; len: number }> = ({ text, at, len }) => (
   <p className="font-serif text-[16px] leading-snug text-ink">
-    {at >= 0 && len > 0 && text.slice(at, at + len) ? <>{text.slice(0, at)}<mark className="bg-accent-soft text-accent-ink rounded px-0.5">{text.slice(at, at + len)}</mark>{text.slice(at + len)}</> : text}
+    <PickText text={text} mark={at >= 0 && len > 0 ? { at, len } : undefined} />
   </p>
 );
 
@@ -98,7 +99,7 @@ export const WriteFeedback: React.FC<{
           <span className={`inline-flex items-center gap-1 text-sm font-semibold ${used ? 'text-accent-ink' : 'text-ink'}`} data-ew-used={used ? 'yes' : 'no'}>
             {used ? <Check size={15} /> : <X size={15} />} {t(used ? 'ew.used' : 'ew.notUsed')}
           </span>
-          <span className="font-serif text-[15px] text-mute">{target}</span>
+          <span className="font-serif text-[15px] text-mute"><PickText text={target} /></span>
           <button type="button" onClick={onFlip} className="ml-auto text-xs text-mute hover:text-ink underline underline-offset-2">
             {t(used ? 'ew.flipToNot' : 'ew.flipToUsed')}
           </button>
@@ -118,16 +119,21 @@ export const WriteFeedback: React.FC<{
       )}
       <Block title={t('ew.grammar')}>
         {!grade.ok && <p className="text-[15px] text-mute line-through decoration-faint">{answer}</p>}
-        {grade.ok ? <p className="text-sm text-ink">{t('ew.allGood')}</p> : (
+        {grade.ok ? (
           <>
-            {grade.fixed && <p className="mt-1 text-[15px] text-ink"><span className="text-xs text-mute mr-1.5">{t('ew.better')}</span><span className="font-serif" data-ew-fixed>{grade.fixed}</span></p>}
+            <p className="text-sm text-ink">{t('ew.allGood')}</p>
+            {answer && <p className="mt-1 font-serif text-[15px] text-ink" data-ew-answer><PickText text={answer} /></p>}
+          </>
+        ) : (
+          <>
+            {grade.fixed && <p className="mt-1 text-[15px] text-ink"><span className="text-xs text-mute mr-1.5">{t('ew.better')}</span><span className="font-serif" data-ew-fixed><PickText text={grade.fixed} /></span></p>}
             {grade.points.length > 0 && (
               <ul className="mt-1.5 space-y-1">
                 {grade.points.map((p, k) => (
                   <li key={k} className="text-[13px] leading-relaxed">
                     {p.bad && <span className="font-serif text-mute line-through decoration-faint">{p.bad}</span>}
                     {p.bad && p.good && <span className="text-mute"> → </span>}
-                    {p.good && <span className="font-serif text-ink">{p.good}</span>}
+                    {p.good && <span className="font-serif text-ink"><PickText text={p.good} context={grade.fixed.includes(p.good) ? grade.fixed : p.good} /></span>}
                     {p.why && <span className="text-mute"> · {p.why}</span>}
                   </li>
                 ))}
@@ -136,6 +142,8 @@ export const WriteFeedback: React.FC<{
           </>
         )}
         {grade.note && <p className="mt-1.5 text-[13px] text-mute leading-relaxed">{grade.note}</p>}
+        <p className="mt-2 text-xs text-mute">{t('ew.pickHint')}</p>
+        <PickSuggestions />
       </Block>
       {original && <Block title={t('ew.original')}><Original {...original} /></Block>}
       {used && step < EXPR_MAX_LEVEL && (
@@ -177,7 +185,7 @@ export const ExprWriteBody: React.FC<{
   const original = orig ? { text: orig.text, at: orig.at, len: orig.len } : null;
   const cue = cueProp ?? cueMeaning(e.meaning, { base: e.base, text: e.text, line: original?.text }); // never the target / line through the gloss
   const isRetry = it.attempt.attemptId !== it.firstAttemptId;
-  return (
+  const body = (
     <div className="flex flex-col gap-3 w-full text-left">
       {!sc ? <p className="text-sm text-mute flex items-center gap-2"><Loader2 size={15} className="animate-spin" /> {t('ew.preparing')}</p> : (
         <div className="flex flex-col gap-2" data-ew-scene>
@@ -189,7 +197,7 @@ export const ExprWriteBody: React.FC<{
           {sc.situation && <p className="text-[15px] text-ink leading-relaxed">{sc.situation}</p>}
           {sc.partner && (
             <p className="self-start rounded-2xl rounded-tl-md bg-shade px-3.5 py-2 text-[17px] font-serif text-ink">
-              <span className="block text-[11px] font-sans text-mute mb-0.5">{t('ew.they')}</span>{sc.partner}
+              <span className="block text-[11px] font-sans text-mute mb-0.5">{t('ew.they')}</span>{it.phase === 'graded' ? <PickText text={sc.partner} /> : sc.partner}
             </p>
           )}
           <p className="text-[15px] font-semibold text-ink leading-relaxed">{sc.task}</p>
@@ -225,6 +233,11 @@ export const ExprWriteBody: React.FC<{
       )}
     </div>
   );
+  return it.phase === 'graded' && it.grade ? (
+    <PickScope key={it.attempt.attemptId} lang={e.lang} answer={it.answer} fixed={it.grade.ok ? it.answer : it.grade.fixed} picks={it.grade.picks}>
+      {body}
+    </PickScope>
+  ) : body;
 };
 
 export const ExprWriteFooter: React.FC<{

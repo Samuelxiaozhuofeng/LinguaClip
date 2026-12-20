@@ -8,6 +8,7 @@
  */
 import { detectLang, type DictLang } from './dictionary';
 import { langFromPictureId } from './picture/ids';
+import { pickSourceLang } from './exprWrite/source';
 import { parseSRT } from './srtParser';
 import type { ReviewCard } from './review';
 
@@ -20,8 +21,8 @@ export interface LangSource { id: string; lang?: DictLang; subtitleText?: string
 const guessed = new Map<string, DictLang | null>();
 export const videoLang = (r: LangSource): DeckLang => {
   if (r.lang) return r.lang;
-  const picLang = langFromPictureId(r.id);
-  if (picLang) return picLang;
+  const sourceLang = pickSourceLang(r.id) ?? langFromPictureId(r.id);
+  if (sourceLang) return sourceLang;
   const key = `${r.id}|${r.subtitleText?.length ?? 0}`;
   if (!guessed.has(key)) guessed.set(key, r.subtitleText ? detectLang(parseSRT(r.subtitleText).map(s => s.text)) : null);
   return guessed.get(key) ?? 'other';
@@ -34,8 +35,8 @@ export const cardLangs = (cards: ReviewCard[], records: LangSource[]): Map<strin
   const orphanTexts = new Map<string, string[]>();
   for (const c of cards) {
     if (!c.videoId || byVideo.has(c.videoId)) continue;
-    const picLang = langFromPictureId(c.videoId);
-    if (picLang) { byVideo.set(c.videoId, picLang); continue; }
+    const sourceLang = pickSourceLang(c.videoId) ?? langFromPictureId(c.videoId);
+    if (sourceLang) { byVideo.set(c.videoId, sourceLang); continue; }
     orphanTexts.set(c.videoId, [...(orphanTexts.get(c.videoId) ?? []), c.text]);
   }
   for (const [id, texts] of orphanTexts) byVideo.set(id, detectLang(texts) ?? 'other');
