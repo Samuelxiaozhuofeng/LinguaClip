@@ -2,7 +2,7 @@
 import React from 'react';
 import { ChevronLeft } from 'lucide-react';
 import WayBar from '../components/WayBar';
-import type { StudyWay } from '../utils/studyWays';
+import type { StudyWay, WaySelectOpts } from '../utils/studyWays';
 import type { VideoRecord } from '../types';
 import { IS_WINDOWS } from '../utils/platform';
 import { useT } from '../utils/i18n';
@@ -10,7 +10,7 @@ import { useT } from '../utils/i18n';
 export interface ReaderTopBarProps {
   record: VideoRecord;
   hasListen: boolean;
-  ways?: (way: StudyWay) => void; // the title's drop-down (none: a plain title)
+  ways?: (way: StudyWay, opts?: WaySelectOpts) => void; // the title's drop-down (none: a plain title)
   blocked: boolean; // a card / summary / modal owns the keys: ⌘1–4 off
   onBack: () => void;
   onDone: () => void;

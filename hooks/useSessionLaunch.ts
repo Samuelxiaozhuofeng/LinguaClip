@@ -7,7 +7,8 @@ import { resolveAnchorPos, sectionLengthOf } from './useWaySwitch';
 import type { UsePracticeSessionReturn } from './usePracticeSession';
 import type { UseVideoHistoryReturn } from './useVideoHistory';
 import * as VideoStorage from '../utils/videoStorage';
-import { videoSrcFromPath } from '../utils/desktop';
+import { videoSrcFromPath, isAudioRecord } from '../utils/desktop';
+import { ensureSegmentVideo } from '../utils/segmentWatch';
 import { originalHere } from '../utils/keepAudioCaps';
 import { relinkOriginal, routeMissingVideo } from './keptLaunch';
 import type { KeepAudioRow } from '../utils/keepAudioPure';
@@ -23,7 +24,7 @@ import type { WatchInitialReplay } from '../utils/markReplayPure';
 export type PanelSession = { record: VideoRecord; lm: LearningMode; read?: number };
 export type CustomSession = { record: VideoRecord; lm: LearningMode; cfg: CustomConfig; watch: Set<number>; end: number };
 // kept: the original file is gone and this runs on the episode's kept original sound (docs/keep-audio.md §5): standalone replay only.
-export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay; kept?: KeepAudioRow };
+export type WatchSession = { record: VideoRecord; startSec?: number; initialReplay?: WatchInitialReplay; kept?: KeepAudioRow; segment?: boolean };
 export type ReadSession = { record: VideoRecord; lm: LearningMode; by: ReadBy; startSec?: number; audioMissing?: boolean; direct?: boolean; kept?: KeepAudioRow }; // direct: opened straight from Learn, closing goes straight back
 export type ListenSession = { record: VideoRecord; lm: LearningMode; startSec?: number };
 
@@ -193,10 +194,14 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
           setAppState(AppState.READ);
           return true;
         }
+        const isWatchSeg = effectiveChoice.kind === 'watch' && !effectiveChoice.initialReplay && !isAudioRecord(record) && !!effectiveChoice.segment;
         // Browsing marks must not move a library result or replace a reading / dictation shortcut.
         if (effectiveChoice.kind !== 'watch' || !effectiveChoice.initialReplay) {
           VideoStorage.patchVideoRecord(record.id, { lastPracticed: Date.now() }).catch(console.error);
           if (!record.podcast) setLastWay(record.id, 'watch');
+          if (effectiveChoice.kind === 'watch' && !isAudioRecord(record) && !kept) {
+            ensureSegmentVideo(record.id, isWatchSeg);
+          }
         }
         if (effectiveChoice.kind === 'listen') {
           setListening({ record: withPath, lm, startSec: anchorSec });
@@ -204,7 +209,7 @@ export function useSessionLaunch(params: UseSessionLaunchParams) {
           return true;
         }
         if (kept && !effectiveChoice.initialReplay) return false; // kept sound: standalone replay only (routeMissingVideo already said so)
-        setWatching({ record: withPath, startSec: anchorSec, initialReplay: effectiveChoice.initialReplay, kept });
+        setWatching({ record: withPath, startSec: anchorSec, initialReplay: effectiveChoice.initialReplay, kept, segment: isWatchSeg });
         setAppState(AppState.WATCH);
         return true;
       }

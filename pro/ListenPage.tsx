@@ -3,7 +3,7 @@ import { ArrowDown } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
 import { Btn, useToast } from '../components/ui';
 import WayBar from '../components/WayBar';
-import type { StudyWay } from '../utils/studyWays';
+import type { StudyWay, WaySelectOpts } from '../utils/studyWays';
 import ReaderLine from './ReaderLine';
 import { JaBanner } from '../components/JaSetup';
 import { useSavedLines } from '../hooks/useSavedLines';
@@ -38,7 +38,7 @@ import { ListenOverlays, useListenCondensed, useListenRelisten, useListenTutor }
 const SEEK = 5;
 type Mark = 'open' | 'ok' | 'more'; // a hard line: not worked on yet / got it now / needs more work
 
-const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?: boolean; onSwitchWay?: (way: StudyWay, sec: number) => void; onExit: () => void; onPractice: () => void; onOpen?: (r: VideoRecord) => void }> = ({ record, startSec, hasReader, onSwitchWay, onExit, onPractice, onOpen }) => {
+const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?: boolean; onSwitchWay?: (way: StudyWay, sec: number, opts?: WaySelectOpts) => void; onExit: () => void; onPractice: () => void; onOpen?: (r: VideoRecord) => void }> = ({ record, startSec, hasReader, onSwitchWay, onExit, onPractice, onOpen }) => {
   const t = useT();
   const lines = useMemo(() => [...parseSRT(record.subtitleText)].sort((a, b) => a.startTime - b.startTime), [record.subtitleText]);
   const sections = useMemo(() => buildSections(lines, sectionLengthOf(record)), [lines]);
@@ -236,7 +236,7 @@ const ListenPage: React.FC<{ record: VideoRecord; startSec?: number; hasReader?:
     };
   }, [record.id, startSec]);
   useEffect(() => { if (audio.current) audio.current.playbackRate = speed; }, [speed]);
-  const switchWay = (way: StudyWay) => { audio.current?.pause(); stopGap(); onSwitchWay?.(way, !loadedRef.current ? (startSec ?? getWatchPos(record.id)) : (cur?.startTime ?? audio.current?.currentTime ?? 0)); };
+  const switchWay = (way: StudyWay, opts?: WaySelectOpts) => { audio.current?.pause(); stopGap(); onSwitchWay?.(way, !loadedRef.current ? (startSec ?? getWatchPos(record.id)) : (cur?.startTime ?? audio.current?.currentTime ?? 0), opts); };
 
   const curId = cur?.id ?? null;
   const { scroller, follow, setFollow, armBack, leave, hasTrans, trans, transBusy, openT, onTrans } = useListenText(record, lines, audio, curId, effMode, sec, playing);

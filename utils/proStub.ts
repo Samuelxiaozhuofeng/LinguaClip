@@ -1,7 +1,7 @@
 import type React from 'react';
 import type { VideoRecord } from '../types';
 import type { ReadBy } from './storage';
-import type { StudyWay } from './studyWays';
+import type { StudyWay, WaySelectOpts } from './studyWays';
 import type { TransTo } from './transCache';
 import type { TranslateSelectedLines } from './speakDrill/contract';
 import type { KeepAudioRow } from './keepAudioPure';
@@ -13,7 +13,7 @@ export type ProReader = React.FC<{
   by: ReadBy;
   startSec?: number;
   hasListen?: boolean;
-  onSwitchWay?: (way: StudyWay, sec: number) => void;
+  onSwitchWay?: (way: StudyWay, sec: number, opts?: WaySelectOpts) => void;
   direct?: boolean;
   keptSound?: KeepAudioRow; // original gone, its kept original sound (docs/keep-audio.md §5)
   onExit: (looked: number) => void;
@@ -45,7 +45,7 @@ export type ProListen = React.FC<{
   record: VideoRecord;
   startSec?: number;
   hasReader?: boolean;
-  onSwitchWay?: (way: StudyWay, sec: number) => void;
+  onSwitchWay?: (way: StudyWay, sec: number, opts?: WaySelectOpts) => void;
   onExit: () => void;
   onPractice: () => void;
   onOpen?: (r: VideoRecord) => void;

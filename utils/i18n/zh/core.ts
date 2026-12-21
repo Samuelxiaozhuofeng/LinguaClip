@@ -184,6 +184,8 @@ export const zhCore: Record<keyof typeof enCore, string> = {
   'way.label': '切换练法',
   'way.read': '读字幕',
   'way.watch': '看剧',
+  'way.segmentWatch': '分段看',
+  'way.watchMenu': '选择看剧方式',
   'way.listen': '精听',
   'way.blur': '模糊',
   'way.dict': '听写',

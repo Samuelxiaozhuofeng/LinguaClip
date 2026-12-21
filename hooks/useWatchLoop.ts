@@ -5,6 +5,7 @@ import { lineAt, lineEnded } from '../utils/srtParser';
 import { LOOP_GAP_MS, type LoopTimes, pageLoopHeld, useLoop } from '../utils/loop';
 import type { DictKey } from '../utils/i18n';
 import { exposureBreak } from '../utils/exposure';
+import { advanceSegmentOnPlay, segmentForTime, shouldHoldSegmentEnd, type WatchSegment } from '../utils/segmentWatch';
 
 // Watch page single-line loop and playback clock: page-local on/off (always defaults to off on
 // entry, never writes global linguaclip_loop.on), shared repeat count from utils/loop, plus
@@ -118,14 +119,28 @@ export function useWatchLoop() {
   };
 }
 
+export interface WatchClockSegment {
+  enabled: boolean;
+  segments: readonly WatchSegment[];
+  curSegRef: { current: number };
+  heldSegRef: { current: number };
+  blocked: boolean;
+  onCurSeg: (idx: number) => void;
+  onEnd: (seg: WatchSegment) => void;
+  onSeek?: () => void;
+}
+
+const readAutoPause = (v: boolean | (() => boolean)) => (typeof v === 'function' ? v() : v);
+
 export function useWatchClock(opts: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   lines: Subtitle[];
   loop: ReturnType<typeof useWatchLoop>;
-  autoPause: boolean;
+  autoPause: boolean | (() => boolean);
   busy: () => boolean;
   blocked: boolean;
   suspended?: () => boolean;
+  segment?: WatchClockSegment;
   onCur: (at: number, on: boolean) => void;
 }) {
   const prevT = useRef(0);
@@ -180,6 +195,13 @@ export function useWatchClock(opts: {
     setTime(v, to);
     prevT.current = to;
     lastPlayT.current = to;
+    if (o.segment?.enabled && o.segment.segments.length > 0) {
+      const idx = segmentForTime(o.segment.segments, o.lines, to);
+      o.segment.curSegRef.current = idx;
+      o.segment.heldSegRef.current = -1;
+      o.segment.onCurSeg(idx);
+      if (!keepPlays) o.segment.onSeek?.();
+    }
     if (play) v.play().catch(() => {});
   }, []);
 
@@ -209,12 +231,17 @@ export function useWatchClock(opts: {
   }, []);
 
   const gapLine = useCallback(() => (optsRef.current.loop.inGap() ? heldAt.current : -1), []);
+  // 段末回听退出回到段末时补回 heldAt，防止开着句尾暂停时 Esc+空格 又被同一句停住。
+  const holdLine = useCallback((lineIdx: number) => {
+    heldAt.current = lineIdx;
+    completedAt.current = lineIdx;
+  }, []);
 
-  const checkClock = useCallback(() => {
+  const checkClock = useCallback((): boolean => {
     const o = optsRef.current;
-    if (o.suspended?.()) return;
+    if (o.suspended?.()) return false;
     const v = o.videoRef.current;
-    if (!v) return;
+    if (!v) return false;
     const now = v.currentTime, before = prevT.current;
     const oneShot = oneShotRef.current;
     if (oneShot) {
@@ -222,7 +249,7 @@ export function useWatchClock(opts: {
         oneShotRef.current = null;
         pinnedRef.current = null;
       } else if (o.blocked) {
-        return;
+        return false;
       } else if (!v.paused && now >= oneShot.endTime - 0.001) {
         oneShotRef.current = null;
         const back = Math.max(oneShot.startTime, oneShot.endTime - 0.02);
@@ -235,13 +262,13 @@ export function useWatchClock(opts: {
         completedAt.current = atBack;
         pinnedRef.current = atBack >= 0 ? { lineId: oneShot.lineId, index: atBack, endTime: oneShot.endTime } : null;
         o.onCur(atBack, atBack >= 0 && back < o.lines[atBack].endTime);
-        return;
+        return false;
       } else {
         prevT.current = now;
         if (!v.paused) lastPlayT.current = now;
         const at = oneShot.index >= 0 && oneShot.index < o.lines.length ? oneShot.index : lineAt(o.lines, now);
         o.onCur(at, at >= 0 && now < o.lines[at].endTime);
-        return;
+        return false;
       }
     }
     const pinned = pinnedRef.current;
@@ -252,24 +279,30 @@ export function useWatchClock(opts: {
         prevT.current = now;
         if (pinned.index >= 0 && pinned.index < o.lines.length) {
           o.onCur(pinned.index, true);
-          return;
+          return false;
         }
         pinnedRef.current = null;
       }
     }
+    // 裁决顺序：oneShot（上方已处理）→ 单句循环 → 段末停 → 句尾暂停。
     const was = lineAt(o.lines, before);
-    if (!v.paused && was >= 0 && was !== heldAt.current
-      && lineEnded(o.lines[was], before, now) && now - before < 0.5 * Math.max(1, v.playbackRate)) {
+    const tol = 0.5 * Math.max(1, v.playbackRate);
+    let lineEndedHere = false;
+    let loopWillContinue = false;
+    let deferredLinePause = false;
+    if (!v.paused && was >= 0 && was !== heldAt.current && lineEnded(o.lines[was], before, now) && now - before < tol) {
+      lineEndedHere = true;
       const plays = o.loop.lineEndedAt(was);
       const action = decideWatchLineEnd({
         loopOn: o.loop.loopOnRef.current,
         times: o.loop.timesRef.current,
         plays,
-        autoPause: o.autoPause,
+        autoPause: readAutoPause(o.autoPause),
         busy: o.busy(),
         blocked: o.blocked || pageLoopHeld(),
       });
       if (action === 'loop') {
+        loopWillContinue = true;
         const line = o.lines[was];
         const back = Math.max(line.startTime, line.endTime - 0.02);
         v.pause();
@@ -285,25 +318,68 @@ export function useWatchClock(opts: {
       } else {
         o.loop.resetPlays();
         completedAt.current = was;
-        if (action === 'pause') {
-          const back = Math.max(o.lines[was].startTime, o.lines[was].endTime - 0.02);
-          v.pause();
+        if (action === 'pause') deferredLinePause = true;
+      }
+    }
+    const segCfg = o.segment;
+    if (segCfg?.enabled && segCfg.segments.length > 0 && !loopWillContinue) {
+      const curIdx = Math.max(0, Math.min(segCfg.curSegRef.current, segCfg.segments.length - 1));
+      const curSeg = segCfg.segments[curIdx] ?? null;
+      if (shouldHoldSegmentEnd({
+        enabled: true,
+        seg: curSeg,
+        isLast: curIdx >= segCfg.segments.length - 1,
+        heldSeg: segCfg.heldSegRef.current,
+        before,
+        now,
+        playbackRate: v.playbackRate,
+        paused: v.paused,
+        loopWillContinue,
+        blocked: o.busy() || o.blocked || pageLoopHeld() || segCfg.blocked,
+      })) {
+        o.loop.resetPlays();
+        if (lineEndedHere && was >= 0) {
           heldAt.current = was;
-          setTime(v, back);
-          prevT.current = back;
-          lastPlayT.current = back;
-        } else {
-          prevT.current = now;
-          lastPlayT.current = now;
+          completedAt.current = was;
+        }
+        segCfg.heldSegRef.current = curSeg!.index;
+        const back = Math.max(curSeg!.start, curSeg!.end - 0.02);
+        v.pause();
+        setTime(v, back);
+        prevT.current = back;
+        lastPlayT.current = back;
+        segCfg.onEnd(curSeg!);
+        const atBack = lineAt(o.lines, back);
+        o.onCur(atBack, atBack >= 0 && back < o.lines[atBack].endTime);
+        return true;
+      }
+    }
+    if (deferredLinePause && was >= 0) {
+      const back = Math.max(o.lines[was].startTime, o.lines[was].endTime - 0.02);
+      v.pause();
+      heldAt.current = was;
+      setTime(v, back);
+      prevT.current = back;
+      lastPlayT.current = back;
+    } else if (!loopWillContinue) {
+      prevT.current = now;
+      if (!v.paused) {
+        lastPlayT.current = now;
+        if (segCfg?.enabled && segCfg.segments.length > 0) {
+          const curIdx = segCfg.curSegRef.current;
+          const nextIdx = advanceSegmentOnPlay(segCfg.segments, curIdx, before, now);
+          if (nextIdx !== curIdx) {
+            segCfg.curSegRef.current = nextIdx;
+            segCfg.heldSegRef.current = -1;
+            segCfg.onCurSeg(nextIdx);
+          }
         }
       }
-    } else {
-      prevT.current = now;
-      if (!v.paused) lastPlayT.current = now;
     }
     const tNow = v.currentTime;
     const at = lineAt(o.lines, tNow);
     o.onCur(at, at >= 0 && tNow < o.lines[at].endTime);
+    return false;
   }, [seek]);
 
   // If the final subtitle extends to or past video.duration (or ended fires right after a paused
@@ -342,7 +418,7 @@ export function useWatchClock(opts: {
       loopOn: o.loop.loopOnRef.current,
       times: o.loop.timesRef.current,
       plays,
-      autoPause: o.autoPause,
+      autoPause: readAutoPause(o.autoPause),
       busy: o.busy(),
       blocked: o.blocked || pageLoopHeld(),
       lastEnd: line.endTime,
@@ -377,7 +453,7 @@ export function useWatchClock(opts: {
     return () => cancelAnimationFrame(raf);
   }, [checkClock]);
 
-  return { seek, playLineOnce, clearOneShot, checkClock, tryEndLoop, gapLine };
+  return { seek, playLineOnce, clearOneShot, checkClock, tryEndLoop, gapLine, holdLine };
 }
 
 export const watchLegend = (key: (id: string) => string, t: (k: DictKey) => string, ankiReady: boolean): [string, string][] => [

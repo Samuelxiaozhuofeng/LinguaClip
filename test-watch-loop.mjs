@@ -329,6 +329,65 @@ assert.equal(shouldLoopAtVideoEnd({ ...base, loopOn: true, times: 0, plays: 1, b
     clock.seek(3.5, false);
     clock.checkClock();
     assert.equal(curState.at, 1, 'Item4: seeking releases pin and updates to line 1');
+
+    // 10. Dynamic autoPause reader (shadowing gap on while prefs.autoPause is off) & segment-end priority.
+    W.__reset();
+    const gapLines = [
+      { id: 1, startTime: 0, endTime: 10, text: 'line 1' },
+      { id: 2, startTime: 10, endTime: 20, text: 'line 2' },
+    ];
+    const prefsAutoPause = false;
+    const shadowGapOnRef = { current: false };
+    const segs = [
+      { index: 0, start: 0, end: 10, firstLine: 0, lastLine: 0, lineCount: 1 },
+      { index: 1, start: 10, end: 20, firstLine: 1, lastLine: 1, lineCount: 1 },
+    ];
+    const curSegRef = { current: 0 };
+    const heldSegRef = { current: -1 };
+    let segEndedCount = 0;
+    const vGap = { currentTime: 0, duration: 20, paused: false, playbackRate: 1, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
+    const renderGap = (segEnabled) => W.__render(() => {
+      const loop = W.useWatchLoop();
+      return W.useWatchClock({
+        videoRef: { current: vGap },
+        lines: gapLines,
+        loop,
+        autoPause: () => prefsAutoPause || shadowGapOnRef.current,
+        busy: () => false,
+        blocked: false,
+        segment: {
+          enabled: segEnabled, segments: segs, curSegRef, heldSegRef, blocked: false,
+          onCurSeg: () => {}, onEnd: () => { segEndedCount += 1; },
+        },
+        onCur: () => {},
+      });
+    });
+
+    // 10a. prefs.autoPause=false and shadowGapOnRef=false -> must NOT pause at line 0 end.
+    let gapClock = renderGap(false);
+    vGap.currentTime = 9.95; vGap.paused = false; gapClock.checkClock();
+    vGap.currentTime = 10.02; gapClock.checkClock();
+    assert.equal(vGap.paused, false, 'shadow gap off + autoPause off must keep playing past line end');
+
+    // 10b. shadowGapOnRef flips true without re-rendering autoPause -> MUST pause at line 1 end.
+    gapClock.seek(9.0, true);
+    shadowGapOnRef.current = true;
+    vGap.currentTime = 9.95; gapClock.checkClock();
+    vGap.currentTime = 10.02; gapClock.checkClock();
+    assert.equal(vGap.paused, true, 'shadow gap on + autoPause off must pause at line end');
+    assert.ok(vGap.currentTime < 10 && vGap.currentTime >= 0, 'rewinds slightly inside finished line');
+
+    // 10c. Same line end coincides with segment 0 end -> segment end wins over shadowing gap pause.
+    W.__reset();
+    curSegRef.current = 0; heldSegRef.current = -1; segEndedCount = 0;
+    vGap.currentTime = 9.95; vGap.paused = false;
+    gapClock = renderGap(true);
+    gapClock.seek(9.95, true);
+    vGap.currentTime = 10.02;
+    const hitSegEnd = gapClock.checkClock();
+    assert.equal(hitSegEnd, true, 'segment end must win when shadowing gap pause coincides');
+    assert.equal(segEndedCount, 1, 'segment onEnd fires once');
+    assert.equal(vGap.paused, true, 'video paused at segment end');
   } finally {
     W.__reset();
     globalThis.requestAnimationFrame = prevRaf;

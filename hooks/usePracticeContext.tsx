@@ -1,7 +1,7 @@
 import React, { createContext, useContext } from 'react';
 import { PracticeMode, Subtitle, VideoRecord, VideoSection, AnkiConfig, LearningMode, BlurPlaybackMode } from '../types';
 import type { DictLang } from '../utils/dictionary';
-import type { StudyWay } from '../utils/studyWays';
+import type { StudyWay, WaySelectOpts } from '../utils/studyWays';
 
 export interface PracticeContextPractice {
   videoId: string | null;
@@ -18,7 +18,7 @@ export interface PracticeContextPractice {
   videoName: string;
   videoLang?: DictLang;
   watch: Set<number> | null; // custom set: ids of lines only watched; null = section by section
-  practiceRecord?: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> | null;
+  practiceRecord?: Pick<VideoRecord, 'id' | 'podcast' | 'videoPath' | 'videoFileName'> | null;
   hasReader?: boolean;
   hasListen?: boolean;
 }
@@ -75,7 +75,7 @@ export interface PracticeContextActions {
   onDeleteSavedItem: (id: number, e: React.MouseEvent) => void;
   onJumpToSaved: (id: number) => void;
   onSetBlurPlaybackMode: (mode: BlurPlaybackMode) => void;
-  onSwitchWay?: (way: StudyWay) => void;
+  onSwitchWay?: (way: StudyWay, opts?: WaySelectOpts) => void;
 }
 
 export interface PracticeContextValue {

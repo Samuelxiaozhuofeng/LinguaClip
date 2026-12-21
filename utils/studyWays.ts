@@ -11,6 +11,7 @@ import type { ReadBy } from './storage';
 // Four levels from easiest to hardest — read · watch/listen · blur · dict.
 // Podcasts omit "read"; builds without the Pro reader omit "read" as well.
 export type StudyWay = 'read' | 'watch' | 'blur' | 'dict';
+export type WaySelectOpts = { segment?: boolean; explicit?: boolean };
 
 export const WAY_SHORTCUT: Record<StudyWay, 'dict.way1' | 'dict.way2' | 'dict.way3' | 'dict.way4'> = {
   read: 'dict.way1',
@@ -61,16 +62,17 @@ export function sectionSubAt(
 // Audio files default to intensive listening when Listen is available; regular videos
 // follow the user's global preference (`chosen`: true = watch, false = section practice,
 // defaulting to watch on a fresh install).
-export type NewVideoChoice = { kind: 'all' } | { kind: 'watch' } | { kind: 'listen' } | { kind: 'read'; by: ReadBy };
+export type NewVideoChoice = { kind: 'all' } | { kind: 'watch'; segment?: boolean } | { kind: 'listen' } | { kind: 'read'; by: ReadBy };
 export function defaultChoiceForNew(
   record: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>,
   chosenWatch: boolean,
   hasListen: boolean,
+  segmentLast = false,
 ): NewVideoChoice {
   if (isTextOnly(record)) return { kind: 'read', by: 'all' };
   const audio = isAudioRecord(record);
   if (audio) return { kind: hasListen ? 'listen' : 'watch' };
-  return chosenWatch ? { kind: 'watch' } : { kind: 'all' };
+  return chosenWatch ? (segmentLast ? { kind: 'watch', segment: true } : { kind: 'watch' }) : { kind: 'all' };
 }
 
 // Which manual replays slow the line (docs/watch.md「重听自动放慢」): each span (the whole line,

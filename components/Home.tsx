@@ -3,6 +3,7 @@ import { MoreHorizontal, Loader2 } from 'lucide-react';
 import { LearningMode, VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
 import { getLastWay, getLibraryFilter, getPictureWords, getPracticeConfig, saveLibraryFilter, type LibraryFilter } from '../utils/storage';
+import { getSegmentWatchLen, segmentWatchVersion, subscribeSegmentWatch } from '../utils/segmentWatch';
 import { cardFinished, cardModeKey, cardWhere, continueModeLabel } from '../utils/lastWayCard';
 import { isImage, isTextOnly } from '../utils/mediaKind';
 import { epubSupported, fileNameFromPath, isPictureFile, isVideoFile, listenDragDrop } from '../utils/desktop';
@@ -136,8 +137,10 @@ const Home: React.FC<HomeProps> = ({ onResume, onReplayMarks, onOpenWay, onOther
 
   const hasAi = canCloze();
   const sectionLength = getPracticeConfig().sectionLength;
+  const segVer = useSyncExternalStore(subscribeSegmentWatch, segmentWatchVersion);
+  const segLen = getSegmentWatchLen();
   const vocabPcts = useRecordsVocabPct(videos);
-  const shelfPosition = useMemo(() => buildShelfPositions(videos, !!Listen), [videos, sectionLength]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shelfPosition = useMemo(() => buildShelfPositions(videos, !!Listen), [videos, sectionLength, segLen, segVer]); // eslint-disable-line react-hooks/exhaustive-deps
   const counts = useMemo(() => filterCounts(allRecords), [allRecords]);
   const showFilter = allRecords.length > 0;
   const activeFilter: LibraryFilter = showFilter && (pictureWordsOn || filter !== 'image') ? filter : 'all';

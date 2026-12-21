@@ -44,6 +44,7 @@ export function useMarkReplay(opts: {
   initialReplay?: WatchInitialReplay;
   loaded: boolean;
   onInitialFallback: () => void;
+  getWatchPos?: () => number; // 分段看时由页面传入分段断点读取，避免读写 linguaclip_watch_pos
 }) {
   const t = useT();
   const optsRef = useRef(opts);
@@ -179,8 +180,8 @@ export function useMarkReplay(opts: {
       : fromSum
         ? 0
         : enterOpts?.fromHome
-          ? (enterOpts.initialW ?? getWatchPos(o.videoId))
-          : (o.videoRef.current?.currentTime ?? getWatchPos(o.videoId));
+          ? (enterOpts.initialW ?? (o.getWatchPos ? o.getWatchPos() : getWatchPos(o.videoId)))
+          : (o.videoRef.current?.currentTime ?? (o.getWatchPos ? o.getWatchPos() : getWatchPos(o.videoId)));
     o.onPrepareEnter();
     activeRef.current = true;
     const copy = rawQueue.slice();
@@ -223,7 +224,7 @@ export function useMarkReplay(opts: {
       return;
     }
     const q = resolveInitialReplayQueue(opts.marks, init, opts.markSession);
-    start(q, init.mode === 'every' ? q[0]?.id : undefined, { fromHome: true, initialW: getWatchPos(opts.videoId), standalone: true });
+    start(q, init.mode === 'every' ? q[0]?.id : undefined, { fromHome: true, initialW: optsRef.current.getWatchPos ? optsRef.current.getWatchPos() : getWatchPos(opts.videoId), standalone: true });
   }, [opts.initialReplay, opts.loaded, opts.markStatus, opts.marks, opts.markSession, opts.videoId, opts.onInitialFallback, start]);
 
   const finishCurrentClip = useCallback(() => {

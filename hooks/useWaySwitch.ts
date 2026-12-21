@@ -10,7 +10,8 @@ import { buildSections, sectionLengthOf } from '../utils/sections';
 export { sectionLengthOf };
 import { parseSRT } from '../utils/srtParser';
 import { formatTimeCode, getWatchPrefs, saveLocalWatchChosen } from '../utils/storage';
-import { sectionSubAt, StudyWay } from '../utils/studyWays';
+import { recordWayChoice, watchKindIsSegment } from '../utils/segmentWatch';
+import { sectionSubAt, StudyWay, type WaySelectOpts } from '../utils/studyWays';
 
 export interface AnchorPos {
   sectionIndex: number;
@@ -57,17 +58,17 @@ export function useWaySwitch(params: UseWaySwitchParams) {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const saySwitched = useCallback((way: StudyWay, rec: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>, sec: number) => {
+  const saySwitched = useCallback((way: StudyWay, rec: Pick<VideoRecord, 'podcast' | 'videoPath' | 'videoFileName'> & Partial<Pick<VideoRecord, 'mediaKind'>>, sec: number, seg = false) => {
     const label =
       way === 'read' ? t('way.read')
-      : way === 'watch' ? t(hasListen && isAudioRecord(rec) ? 'way.listen' : 'way.watch')
+      : way === 'watch' ? t(hasListen && isAudioRecord(rec) ? 'way.listen' : seg ? 'way.segmentWatch' : 'way.watch')
       : way === 'blur' ? t('way.blur')
       : t('way.dict');
     const text = t('way.switched', { way: label, time: formatTimeCode(sec) });
     setToast(s => ({ text, n: (s?.n ?? 0) + 1 }));
   }, [hasListen]);
 
-  const switchWay = useCallback(async (fromRecord: VideoRecord, targetWay: StudyWay, anchorSec: number) => {
+  const switchWay = useCallback(async (fromRecord: VideoRecord, targetWay: StudyWay, anchorSec: number, opts?: WaySelectOpts) => {
     // Allocate a token before any await so rapid switches or exits invalidate stale requests.
     const token = ++launchRef.current;
 
@@ -78,7 +79,7 @@ export function useWaySwitch(params: UseWaySwitchParams) {
       setLearningMode(nextLm);
       if (customRef.current) customRef.current.lm = nextLm;
       VideoStorage.patchVideoRecord(fromRecord.id, { learningMode: nextLm }).catch(console.error);
-      if (!isAudioRecord(fromRecord)) saveLocalWatchChosen(false);
+      if (!isAudioRecord(fromRecord)) recordWayChoice('practice');
       if (mode === PracticeMode.FEEDBACK) setMode(PracticeMode.LISTENING);
       setPracticeRecord(r => (r && r.id === fromRecord.id ? { ...r, learningMode: nextLm } : r));
       saySwitched(targetWay, fromRecord, anchorSec);
@@ -98,7 +99,9 @@ export function useWaySwitch(params: UseWaySwitchParams) {
       targetChoice = { kind: 'read', by: getWatchPrefs().readBy };
     } else if (targetWay === 'watch') {
       targetLm = fresh.learningMode ?? LearningMode.DICTATION;
-      targetChoice = { kind: hasListen && isAudioRecord(fresh) ? 'listen' : 'watch' };
+      const audio = isAudioRecord(fresh);
+      const seg = !audio && (opts?.segment ?? watchKindIsSegment(fresh.id));
+      targetChoice = hasListen && audio ? { kind: 'listen' } : { kind: 'watch', segment: seg };
     } else {
       targetLm = targetWay === 'blur' ? LearningMode.BLUR : LearningMode.DICTATION;
       targetChoice = { kind: 'all' };
@@ -106,8 +109,16 @@ export function useWaySwitch(params: UseWaySwitchParams) {
 
     const ok = await openPractice(fresh, targetLm, targetChoice, anchorSec, token);
     if (ok && launchRef.current === token) {
-      if (!isAudioRecord(fresh) && targetWay !== 'read') saveLocalWatchChosen(targetWay === 'watch');
-      saySwitched(targetWay, fresh, anchorSec);
+      const seg = targetChoice.kind === 'watch' && !!targetChoice.segment;
+      if (!isAudioRecord(fresh) && targetWay !== 'read') {
+        if (targetWay === 'watch') {
+          if (opts?.explicit) recordWayChoice(seg ? 'segment' : 'watch', fresh.id);
+          else saveLocalWatchChosen(true);
+        } else {
+          recordWayChoice('practice');
+        }
+      }
+      saySwitched(targetWay, fresh, anchorSec, seg);
     }
   }, [appState, currentVideoId, learningMode, mode, hasListen, launchRef, customRef, setLearningMode, setMode, setPracticeRecord, openPractice, saySwitched]);
 

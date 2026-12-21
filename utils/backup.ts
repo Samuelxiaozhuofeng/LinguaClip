@@ -76,6 +76,7 @@ export const DEVICE_ONLY = [
   'import_trash_original',
   'linguaclip_anki_config', // desktop AnkiConnect settings; AnkiDroid export has its own fixed deck
   'linguaclip_keep_visual', // kept-picture level when freeing space (utils/keepVisual.ts): desktop only
+  'linguaclip_segment_watch', // desktop-only segment watch length, last choice & breakpoints (utils/segmentWatch.ts)
 ];
 // In backups, but a restore only fills them in when missing: never overwritten, never removed.
 // `linguaclip_saved_lines` is the read-only original the old-bookmark move reads (utils/reviewLegacy.ts).

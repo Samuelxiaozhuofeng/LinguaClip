@@ -12,7 +12,8 @@ import { defaultChoiceForNew } from '../utils/studyWays';
 import type { WatchInitialReplay } from '../utils/markReplayPure';
 import { KeywordBlock } from './KeywordCard';
 import { getLevelJob, prepareLevels, readLevels, subscribeLevels } from '../utils/levelPrep';
-import { formatTimeCode, getCustomConfig, getCustomPos, getLastWay, getWatchPrefs, ReadBy, saveCustomConfig, saveLocalWatchChosen, saveWatchPrefs } from '../utils/storage';
+import { formatTimeCode, getCustomConfig, getCustomPos, getLastWay, getWatchPrefs, ReadBy, saveCustomConfig, saveWatchPrefs } from '../utils/storage';
+import { getSegmentWatchLast, getSegmentWatchLen, isDefaultSegmentWatch, isVideoSegmentWatch, recordWayChoice } from '../utils/segmentWatch';
 
 // Asked before every practice session: section by section as before, or a
 // custom set — so many minutes, at a level, from where the last set stopped —
@@ -25,7 +26,7 @@ import { formatTimeCode, getCustomConfig, getCustomPos, getLastWay, getWatchPref
 // (pro/ListenPage.tsx) where the Pro module is there; a podcast episode starts on it, and so does
 // a sound file with no last way of its own.
 
-export type PanelChoice = { kind: 'all' } | { kind: 'watch'; initialReplay?: WatchInitialReplay } | { kind: 'listen' } | { kind: 'read'; by: ReadBy } | { kind: 'custom'; cfg: CustomConfig; pick: CustomPick };
+export type PanelChoice = { kind: 'all' } | { kind: 'watch'; segment?: boolean; initialReplay?: WatchInitialReplay } | { kind: 'listen' } | { kind: 'read'; by: ReadBy } | { kind: 'custom'; cfg: CustomConfig; pick: CustomPick };
 
 export const paceOf = (lm: LearningMode, bpm?: BlurPlaybackMode): PaceMode =>
   lm === LearningMode.DICTATION ? 'dictation' : bpm === BlurPlaybackMode.CONTINUOUS ? 'flow' : 'step';
@@ -67,8 +68,11 @@ export async function resumeChoice(record: VideoRecord, lm: LearningMode, practi
   if (isTextOnly(record)) return Reader ? { kind: 'read', by: 'all' } : null;
   let way = getLastWay(record.id);
   if ((way === 'watch' || way === 'read') && practiceOnly) way = 'all';
-  if (!way) return practiceOnly ? { kind: 'all' } : defaultChoiceForNew(record, getWatchPrefs().chosen, !!Listen);
-  if (way === 'watch') return { kind: Listen && isAudioRecord(record) ? 'listen' : 'watch' };
+  if (!way) return practiceOnly ? { kind: 'all' } : defaultChoiceForNew(record, getWatchPrefs().chosen, !!Listen, getSegmentWatchLast());
+  if (way === 'watch') {
+    if (Listen && isAudioRecord(record)) return { kind: 'listen' };
+    return !isAudioRecord(record) && isVideoSegmentWatch(record.id) ? { kind: 'watch', segment: true } : { kind: 'watch' };
+  }
   if (way === 'read') return Reader ? { kind: 'read', by: getWatchPrefs().readBy } : null;
   if (way === 'all') return { kind: 'all' };
   const cfg = getCustomConfig();
@@ -93,8 +97,12 @@ const CustomPanel: React.FC<{
     return hasAi ? c : { ...c, level: null };
   });
   const textOnly = isTextOnly(record);
-  const listen = !!Listen && isAudioRecord(record);
+  const audio = isAudioRecord(record);
+  const listen = !!Listen && audio;
+  const canSegment = !textOnly && !audio;
   const [watch, setWatch] = useState(() => !textOnly && ((listen && (!!record.podcast || !last)) || (last ? last === 'watch' : getWatchPrefs().chosen)));
+  const [segWatch, setSegWatch] = useState(() => canSegment && (last === 'watch' ? isVideoSegmentWatch(record.id) : !last && isDefaultSegmentWatch()));
+  const segLen = getSegmentWatchLen();
   // A podcast episode: intensive listening or dictation only (docs/private/podcast.md, 精听).
   const pod = listen && !!record.podcast;
   const [read, setRead] = useState(textOnly);
@@ -135,8 +143,8 @@ const CustomPanel: React.FC<{
   };
   const start = (timeOnly = false) => {
     if (read) { if (readBy !== getWatchPrefs().readBy) saveWatchPrefs({ readBy }); onStart({ kind: 'read', by: readBy }); return; }
-    if (!isAudioRecord(record)) saveLocalWatchChosen(watch); // a podcast's / sound file's own default isn't the videos' last choice
-    if (watch) { onStart({ kind: listen ? 'listen' : 'watch' }); return; }
+    if (!audio) recordWayChoice(watch ? (segWatch ? 'segment' : 'watch') : 'practice', record.id); // a podcast's / sound file's own default isn't the videos' last choice
+    if (watch) { onStart(listen ? { kind: 'listen' } : segWatch ? { kind: 'watch', segment: true } : { kind: 'watch' }); return; }
     if (!cfg.on) { saveCfgIfChanged(); onStart({ kind: 'all' }); return; }
     if (want && !labels && !timeOnly) { if (!failed) setWaiting(true); return; }
     const pick = pickWith(timeOnly);
@@ -205,9 +213,9 @@ const CustomPanel: React.FC<{
             </div>
           )}
           <KeywordBlock record={record} />
-          <Row label={t('custom.way')} hint={read ? t('custom.readHint') : watch ? t(listen ? 'custom.listenHint' : 'custom.watchHint') : cfg.on ? undefined : t('custom.allHint')}>
-            <Seg value={read ? 'read' : watch ? 'watch' : cfg.on ? 'custom' : 'all'} onChange={v => {
-              setWaiting(false); setRead(v === 'read'); setWatch(v === 'watch');
+          <Row label={t('custom.way')} hint={read ? t('custom.readHint') : watch ? (segWatch ? t('custom.segmentWatchHint', { n: segLen }) : t(listen ? 'custom.listenHint' : 'custom.watchHint')) : cfg.on ? undefined : t('custom.allHint')}>
+            <Seg value={read ? 'read' : watch ? (segWatch ? 'segment' : 'watch') : cfg.on ? 'custom' : 'all'} onChange={v => {
+              setWaiting(false); setRead(v === 'read'); setWatch(v === 'watch' || v === 'segment'); setSegWatch(v === 'segment');
               if (v === 'all' || v === 'custom') set({ on: v === 'custom' });
             }} options={textOnly ? [
               { value: 'read', label: t('custom.read') },
@@ -215,6 +223,7 @@ const CustomPanel: React.FC<{
               { value: 'all', label: t(pod ? 'custom.allListen' : 'custom.all') },
               ...(pod ? [] : [{ value: 'custom', label: t('custom.custom') }]),
               { value: 'watch', label: t(listen ? 'custom.listen' : 'custom.watch') },
+              ...(canSegment ? [{ value: 'segment', label: t('custom.segmentWatch') }] : []),
               ...(Reader && !pod ? [{ value: 'read', label: t('custom.read') }] : []),
             ]} />
           </Row>
@@ -252,7 +261,7 @@ const CustomPanel: React.FC<{
         <div className="px-6 pt-2 pb-6 flex justify-end gap-3 shrink-0">
           <Btn onClick={onCancel}>{t('dialog.cancel')}</Btn>
           <Btn tone="accent" onClick={() => start()} disabled={!!empty || (want && failed) || waiting} autoFocus>
-            {waiting ? t('custom.waiting') : read ? t('custom.startRead') : watch ? t(listen ? 'custom.startListen' : 'custom.startWatch') : t('custom.start')}
+            {waiting ? t('custom.waiting') : read ? t('custom.startRead') : watch ? (segWatch ? t('custom.startSegmentWatch') : t(listen ? 'custom.startListen' : 'custom.startWatch')) : t('custom.start')}
           </Btn>
         </div>
       </Card>

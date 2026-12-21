@@ -182,6 +182,8 @@ export const enCore = {
   'way.label': 'Switch way',
   'way.read': 'Read',
   'way.watch': 'Watch',
+  'way.segmentWatch': 'By segment',
+  'way.watchMenu': 'Choose watch mode',
   'way.listen': 'Listen',
   'way.blur': 'Blur',
   'way.dict': 'Dictate',

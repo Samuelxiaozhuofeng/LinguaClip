@@ -75,6 +75,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-picture-prewarm', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.prewarmVoice', hintKey: 'picture.prewarmVoiceHint', anchorId: 's-picture-prewarm', extra: '看图学词 发音 预取 提前 朗读 TTS prewarm', when: c => c.pictureWords !== false },
   { id: 's-picture-ignore', page: 'practice', cardKey: 'settings.card.practiceAids', titleKey: 'picture.ignoreTitle', hintKey: 'picture.ignoreHint', anchorId: 's-picture-ignore', extra: '看图学词 屏蔽 不要 拿掉 不再显示 名单 hidden words ignore block', when: c => c.pictureWords !== false },
   { id: 's-section-length', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.sectionLength', hintKey: 'settingsGeneral.sectionLengthHintFull', foldIds: ['practice-detail'], anchorId: 's-section-length' },
+  { id: 's-segment-watch-len', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsPractice.segmentWatchLen', hintKey: 'settingsPractice.segmentWatchLenHint', foldIds: ['practice-detail'], anchorId: 's-segment-watch-len', extra: '分段看 segment watch 分钟' },
   { id: 's-loose-judge', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.looseJudge', hintKey: 'settingsGeneral.looseJudgeHint', foldIds: ['practice-detail'], anchorId: 's-loose-judge' },
   { id: 's-listen-tries', page: 'practice', cardKey: 'settings.fold.practiceDetail', titleKey: 'settingsGeneral.listenTries', hintKey: 'settingsGeneral.listenTriesHint', foldIds: ['practice-detail'], anchorId: 's-listen-tries' },
 

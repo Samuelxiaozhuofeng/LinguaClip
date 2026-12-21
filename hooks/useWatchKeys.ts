@@ -61,6 +61,11 @@ export interface WatchKeysParams {
   markReplayActive: boolean;
   markReplayEnded: boolean;
   markReplayCanUnaid: boolean;
+  segEndOpen?: boolean;
+  segMarkCount?: number;
+  onCloseSegEnd?: () => void;
+  onSegNext?: () => void;
+  onSegReplayMarks?: () => void;
   onCloseLookup: () => void;
   onCloseReplayEnd: () => void;
   onCloseList: () => void;
@@ -107,16 +112,17 @@ export function useWatchKeys(params: WatchKeysParams) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (nativeKey(e)) return;
 
-      // Esc 层级：查词卡 → 回听求助面板（听写 / 拆开教我 / 跟读）→ 回听结束小卡 → 侧栏 → 退出回听 → 看完小结 → 全屏；从不退出页面。
+      // Esc 层级：查词卡 → 回听求助面板（听写 / 拆开教我 / 跟读）→ 回听结束小卡 → 侧栏 → 段末小卡 → 退出回听 → 看完小结 → 全屏；从不退出页面。
       const helper = p.markReplayActive ? markHelper.get() : null;
       if (loose(e, 'watch.close')) {
-        if (p.defOpen || helper || p.markReplayEnded || p.listOpen || p.markReplayActive || p.summary || p.full) {
+        if (p.defOpen || helper || p.markReplayEnded || p.listOpen || p.segEndOpen || p.markReplayActive || p.summary || p.full) {
           e.preventDefault();
         }
         if (p.defOpen) p.onCloseLookup();
         else if (helper) helper.close();
         else if (p.markReplayEnded) p.onCloseReplayEnd();
         else if (p.listOpen) p.onCloseList();
+        else if (p.segEndOpen) p.onCloseSegEnd?.();
         else if (p.markReplayActive) p.onExitMarkReplay();
         else if (p.summary) p.onCloseSummary();
         else if (p.full) p.onToggleFull();
@@ -128,6 +134,24 @@ export function useWatchKeys(params: WatchKeysParams) {
       if (listen) { e.preventDefault(); listen(); return; }
 
       if (p.summary || p.recording) return;
+
+      // 段末小卡开着：焦点不在按钮上时 ↵/空格 = 下一段；R = 回听本段标记（N=0 吞掉）；←/→/⇧空格 吞掉。
+      if (p.segEndOpen && !p.markReplayActive && !p.defOpen) {
+        if (matches(e, 'watch.markReplay')) {
+          e.preventDefault();
+          if ((p.segMarkCount ?? 0) > 0) p.onSegReplayMarks?.();
+          return;
+        }
+        if (matches(e, 'watch.replay') || lineKey(e, 'prev') || lineKey(e, 'next')) {
+          e.preventDefault();
+          return;
+        }
+        if ((e.code === 'Enter' || e.code === 'NumpadEnter' || matches(e, 'watch.play')) && !e.altKey && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (!e.repeat) p.onSegNext?.();
+          return;
+        }
+      }
 
       if (p.markReplayActive) {
         if (p.markReplayEnded) return;

@@ -2,6 +2,7 @@
 import type { VideoRecord } from '../types';
 import * as VideoStorage from '../utils/videoStorage';
 import { forgetCustomPos, forgetWatchPos, setLastWay } from '../utils/storage';
+import { forgetSegmentWatch } from '../utils/segmentWatch';
 import { isImage, isTextOnly } from '../utils/mediaKind';
 import { cacheFilePaths, fileNameFromPath, isAudioRecord, keepAudioPresence, relatedFilePaths, trashFile } from '../utils/desktop';
 import { cancelImport } from '../utils/importJob';
@@ -79,7 +80,7 @@ export async function deleteRecordFlow(v: VideoRecord, { t, setDeletingId, dropR
     await VideoStorage.deleteVideoRecord(v.id);
     if (v.importJob) cancelImport(v.id).catch(console.error);
     dropRecord(v.id);
-    forgetCustomPos(v.id); forgetWatchPos(v.id); setLastWay(v.id, null); forgetLooked(v.id); forgetMask(v.id);
+    forgetCustomPos(v.id); forgetWatchPos(v.id); forgetSegmentWatch(v.id); setLastWay(v.id, null); forgetLooked(v.id); forgetMask(v.id);
   } catch {
     dialog.alert(t('home.deleteFailTitle'), t('home.deleteFailBody'));
     setDeletingId(null);

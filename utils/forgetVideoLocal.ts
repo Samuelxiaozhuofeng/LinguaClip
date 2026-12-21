@@ -1,5 +1,6 @@
 // Clears every per-video localStorage entry when a record is deleted (shared across desktop & mobile).
 import { forgetCustomPos, forgetWatchPos, setLastWay } from './storage';
+import { forgetSegmentWatch } from './segmentWatch';
 import { forgetLooked } from './readLooked';
 import { forgetMask } from './subtitleMask';
 
@@ -7,6 +8,7 @@ const KEYWORDS_SEEN_KEY = 'linguaclip_keywords_seen';
 
 export function forgetVideoLocal(videoId: string): void {
   forgetWatchPos(videoId);
+  forgetSegmentWatch(videoId);
   forgetCustomPos(videoId);
   setLastWay(videoId, null);
   forgetLooked(videoId);

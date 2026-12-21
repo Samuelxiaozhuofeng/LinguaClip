@@ -4,7 +4,7 @@ import { Loader2, Play, Volume2, X } from 'lucide-react';
 import type { Subtitle, VideoRecord } from '../types';
 import { Btn, useToast } from '../components/ui';
 import BookTocModal, { BookChapterBar, BookHeaderControls, useBookChapters } from '../components/BookTocModal';
-import { waysForRecord, type StudyWay } from '../utils/studyWays';
+import { waysForRecord, type StudyWay, type WaySelectOpts } from '../utils/studyWays';
 import { requestOpenBookChapter } from '../utils/importEpub';
 import { isTextOnly, mediaKindOf } from '../utils/mediaKind';
 import ReaderLine from './ReaderLine';
@@ -59,7 +59,7 @@ const ReaderPage: React.FC<{
   by: ReadBy;
   startSec?: number;
   hasListen?: boolean;
-  onSwitchWay?: (way: StudyWay, sec: number) => void;
+  onSwitchWay?: (way: StudyWay, sec: number, opts?: WaySelectOpts) => void;
   direct?: boolean;
   keptSound?: KeepAudioRow; // original gone: covered lines play their kept sound, the rest a labelled synthetic voice (docs/keep-audio.md §5)
   onExit: (looked: number) => void;
@@ -269,7 +269,7 @@ const ReaderPage: React.FC<{
     closePlayer();
     onExit(words.length);
   };
-  const switchWay = (way: StudyWay) => onSwitchWay?.(way, leaveForWay());
+  const switchWay = (way: StudyWay, opts?: WaySelectOpts) => onSwitchWay?.(way, leaveForWay(), opts);
   const leave = () => {
     if (by !== 'section' || sections.length > 0) countReadWords(by === 'section' ? activeSec : -1);
     if (activity.current <= shownAt.current) { exit(); return; }

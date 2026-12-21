@@ -7,6 +7,7 @@ import {
   getCondensedPlay, getLooseJudge, getPictureAutoZoom, getPicturePrewarmVoice, getPictureWords, getSlowReplay, getSubtitleMaskOn, getVocabMarks,
   getWatchPrefs, LISTEN_TRIES, saveWatchPrefs, setPicturePrewarmVoice, setPracticeFlag,
 } from '../utils/storage';
+import { getSegmentWatchLen, saveSegmentWatchLen, SEGMENT_LEN_CHOICES } from '../utils/segmentWatch';
 import SettingsFold from './SettingsFold';
 import SettingsPictureIgnore from './SettingsPictureIgnore';
 import { SettingControlRow, SettingsCard, SettingsPageHeader, SettingSwitchRow } from './SettingsRows';
@@ -40,6 +41,7 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
   const [pictureWords, setPictureWords] = useState(getPictureWords);
   const [pictureAutoZoom, setPictureAutoZoom] = useState(getPictureAutoZoom);
   const [prewarmVoice, setPrewarmVoice] = useState(getPicturePrewarmVoice);
+  const [segLen, setSegLen] = useState(getSegmentWatchLen);
 
   const SECTION_OPTS = [
     { value: 0, label: t('settingsGeneral.optFull') },
@@ -140,6 +142,20 @@ const SettingsPractice: React.FC<SettingsPracticeProps> = ({
             highlighted={highlightId === 's-section-length'}
           >
             <Seg size="sm" options={SECTION_OPTS} value={sectionLength} onChange={setSectionLength} className="flex-wrap" />
+          </SettingControlRow>
+
+          <SettingControlRow
+            id="s-segment-watch-len"
+            label={t('settingsPractice.segmentWatchLen')}
+            hint={t('settingsPractice.segmentWatchLenHint', { n: segLen })}
+            highlighted={highlightId === 's-segment-watch-len'}
+          >
+            <Seg
+              size="sm"
+              options={SEGMENT_LEN_CHOICES.map(n => ({ value: n, label: String(n) }))}
+              value={segLen}
+              onChange={n => { setSegLen(n); saveSegmentWatchLen(n); onSaved?.(); }}
+            />
           </SettingControlRow>
 
           <SettingSwitchRow

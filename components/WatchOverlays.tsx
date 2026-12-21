@@ -18,7 +18,7 @@ import SubtitleEditModal, { type ApplyLineEditResult } from './SubtitleEditModal
 import { isFullscreen, setFullscreen } from '../utils/desktop';
 import { IS_WINDOWS } from '../utils/platform';
 import WayBar from './WayBar';
-import type { StudyWay } from '../utils/studyWays';
+import type { StudyWay, WaySelectOpts } from '../utils/studyWays';
 import { useT, type DictKey } from '../utils/i18n';
 import type { LoopTimes } from '../utils/loop';
 import type { DictLang } from '../utils/dictionary';
@@ -57,10 +57,12 @@ export const WatchHeader: React.FC<{
   record: VideoRecord;
   hasReader?: boolean;
   hasListen?: boolean;
+  segment?: boolean;
+  segmentPill?: React.ReactNode;
   wayBlocked: boolean;
   onLeave: () => void;
-  onSwitchWay?: (way: StudyWay) => void;
-}> = ({ showTop, displayName, recording, record, hasReader, hasListen, wayBlocked, onLeave, onSwitchWay }) => {
+  onSwitchWay?: (way: StudyWay, opts?: WaySelectOpts) => void;
+}> = ({ showTop, displayName, recording, record, hasReader, hasListen, segment, segmentPill, wayBlocked, onLeave, onSwitchWay }) => {
   const t = useT();
   return (
     <header
@@ -71,8 +73,8 @@ export const WatchHeader: React.FC<{
         className="h-10 pl-3 pr-4 flex items-center gap-1.5 min-w-0 max-w-[42%] rounded-full bg-page border border-line text-ink text-[13px] hover:bg-shade disabled:opacity-60">
         <ArrowLeft size={16} className="shrink-0" /><span className="truncate">{displayName}</span>
       </button>
-      {onSwitchWay && <WayBar current="watch" record={record} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" disabled={recording} blocked={wayBlocked} onSelect={onSwitchWay} />}
-      {onSwitchWay && <span className="w-28 min-w-0 shrink-[99] pointer-events-none" />}
+      {onSwitchWay && <WayBar current="watch" record={record} hasReader={!!hasReader} hasListen={!!hasListen} variant="cinema" segment={segment} disabled={recording} blocked={wayBlocked} onSelect={onSwitchWay} />}
+      {segmentPill ?? (onSwitchWay && <span className="w-28 min-w-0 shrink-[99] pointer-events-none" />)}
     </header>
   );
 };
@@ -97,8 +99,9 @@ export const WatchControls: React.FC<WatchMenuProps & {
   onToggleList: () => void;
   onToggleFull: () => void;
   extra?: React.ReactNode; // a light entry beside the time (「轮到你说 · N」 after a pause by hand)
+  segmentTrack?: React.ReactNode; // segment watch band tint & boundary ticks behind progress fill
 }> = ({
-  showBottom, time, duration, playing, recording, isMarked, isSessionMarked, marks, loopOn, loopTimes, full, extra,
+  showBottom, time, duration, playing, recording, isMarked, isSessionMarked, marks, loopOn, loopTimes, full, extra, segmentTrack,
   onSeek, onMark, onReplay, onTogglePlay, onToggleLoop, onToggleList, onToggleFull,
   ...menu
 }) => {
@@ -117,7 +120,8 @@ export const WatchControls: React.FC<WatchMenuProps & {
       <div className="h-4 flex items-center cursor-pointer" onPointerDown={scrub} onPointerMove={scrub} role="slider" aria-label={t('transport.seek')}
         aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)}>
         <div className="relative w-full h-1 rounded-full bg-line">
-          <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${duration ? (time / duration) * 100 : 0}%` }} />
+          {segmentTrack}
+          <div className="relative z-[1] h-full rounded-full bg-accent" style={{ width: `${duration ? (time / duration) * 100 : 0}%` }} />
           {duration > 0 && marks.map(m => {
             if (m.start < 0 || m.start > duration) return null;
             const left = `${(m.start / duration) * 100}%`;
@@ -127,7 +131,7 @@ export const WatchControls: React.FC<WatchMenuProps & {
                 data-mark-tick={m.id}
                 onPointerDown={e => { e.stopPropagation(); onSeek(m.start); }}
                 style={{ left }}
-                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-2.5 rounded-full bg-accent hover:scale-y-125 transition-transform"
+                className="absolute z-[2] top-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-2.5 rounded-full bg-accent hover:scale-y-125 transition-transform"
               />
             );
           })}

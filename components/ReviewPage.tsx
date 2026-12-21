@@ -3,14 +3,13 @@ import type { VideoRecord } from '../types';
 import { ReviewCard, Deck, getAllCards, subscribeCards, deckCounts, dueQueue, inReview } from '../utils/review';
 import { DeckLang, DECK_LANGS, cardLangs, langName } from '../utils/deckLang';
 import { getAllVideoRecords } from '../utils/videoStorage';
-import { parseSRT } from '../utils/srtParser';
-import { buildSections, sectionAt, sectionLengthOf } from '../utils/sections';
-import { exprWriteMixOn, getLastWay, getSpeakDrill, getStoryStudio, getWatchPos, subscribePracticeConfig } from '../utils/storage';
+import { exprWriteMixOn, getLastWay, getSpeakDrill, getStoryStudio, subscribePracticeConfig } from '../utils/storage';
+import { segmentWatchVersion, subscribeSegmentWatch } from '../utils/segmentWatch';
 import { aiRouter, subscribeAIConfig } from '../utils/aiConfig';
 import { exprDueAll, exprDueQueue, exprLangOf, exprStoreReadable } from '../utils/exprWrite/mixQueue';
 import { exprState, loadExpr, subscribeExpr } from '../utils/speakDrill/exprStore';
 import type { Expr } from '../utils/speakDrill/exprModel';
-import { ShelfPos, cardFinished, cardModeKey, cardWhere, continueModeLabel, lastWaySec } from '../utils/lastWayCard';
+import { cardFinished, cardModeKey, cardWhere, computeShelfPos, continueModeLabel } from '../utils/lastWayCard';
 import { speakDrill } from '../utils/speakDrill';
 import { recordIdsSignature } from '../utils/speakDrillAlign';
 import { Listen } from '@pro';
@@ -89,38 +88,20 @@ const ReviewPage: React.FC<{ initialDeck?: Deck; onResume?: (record: VideoRecord
     try { localStorage.setItem(LANG_KEY, v); } catch { /* storage off: forgotten next launch */ }
   };
 
+  const segVer = useSyncExternalStore(subscribeSegmentWatch, segmentWatchVersion);
   const lead = useMemo(() => {
     if (!records) return undefined;
     const isFinished = (v: VideoRecord) => {
-      try {
-        const subs = parseSRT(v.subtitleText);
-        const way = getLastWay(v.id);
-        const customSec = lastWaySec(v.id, way);
-        const end = subs[subs.length - 1]?.endTime ?? 0;
-        const sections = buildSections(subs, sectionLengthOf(v));
-        if (sections.length === 0) return v.completionRate >= 100;
-        let pos: ShelfPos;
-        if (v.podcast && Listen) {
-          pos = { part: sectionAt(sections, getWatchPos(v.id)), parts: sections.length, line: 0, lines: 0, listen: true };
-        } else {
-          const part = Math.min(Math.max(v.currentSectionIndex, 0), sections.length - 1);
-          const lines = sections[part].subtitles.length;
-          pos = {
-            part, parts: sections.length, line: Math.min(Math.max(v.currentSubtitleIndex, 0), lines), lines,
-            ...(customSec !== undefined ? { customSec, customPct: end ? Math.min(100, customSec / end * 100) : 0, watch: way === 'watch', read: way === 'read' } : {}),
-          };
-        }
-        return cardFinished(cardWhere(v, pos, t).pct, pos);
-      } catch {
-        return v.completionRate >= 100;
-      }
+      const pos = computeShelfPos(v, !!Listen);
+      if (!pos) return v.completionRate >= 100;
+      return cardFinished(cardWhere(v, pos, t).pct, pos);
     };
     // Only suggest unfinished material still on Learn. Manual cover changes stay on Learn.
     const shelf = getHomeShelf();
     const e = pickHomeLead(records.filter(r => !!r.subtitleText && !offHome(r.id, shelf) && shelf.done[r.id] === undefined && !keptStates.has(r.id)), isFinished);
     const v = e && entryRecord(e);
     return v && !isFinished(v) ? v : undefined;
-  }, [records, keptStates, t]);
+  }, [records, keptStates, segVer, t]);
 
   const recordById = useMemo(
     () => (records ? new Map(records.map(r => [r.id, r])) : null),
