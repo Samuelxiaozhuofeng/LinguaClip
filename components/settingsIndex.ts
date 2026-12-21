@@ -6,6 +6,7 @@ import { zh } from '../utils/i18n.zh';
 import { en } from '../utils/i18n.en';
 import type { Level } from '../utils/customPick';
 import { getExprWrite, getSpeakDrill, getUserLevel } from '../utils/storage';
+import { KEEP_AUDIO_TO_PHONE_READY } from '../utils/keepToPhoneGate';
 
 export type SettingsPageId = 'general' | 'practice' | 'speak' | 'lookup' | 'cards' | 'ai' | 'import' | 'data';
 export type SettingsGroupId = 'daily' | 'connect';
@@ -162,7 +163,7 @@ export const SETTINGS_INDEX: SettingsIndexItem[] = [
   { id: 's-kept-audio', page: 'data', cardKey: 'keepSettings.title', titleKey: 'keepSettings.title', hintKey: 'keepSettings.hint', foldIds: ['data-kept'], anchorId: 's-kept-audio', extra: '原声 片段 清理 空间 画面 截图 视频 kept sound clips cleanup picture still video' },
   { id: 's-sync', page: 'data', cardKey: 'settings.group.sync', titleKey: 'settings.group.sync', hintKey: 'sync.subtitle', foldIds: ['data-sync'], anchorId: 's-sync', extra: 'WebDAV 坚果云 手机' },
   { id: 's-picture-to-phone', page: 'data', cardKey: 'settings.group.sync', titleKey: 'pictureSync.toPhone', hintKey: 'pictureSync.toPhoneHint', foldIds: ['data-sync'], anchorId: 's-sync', extra: '看图学词 图片 手机 网盘 picture' },
-  { id: 's-keep-to-phone', page: 'data', cardKey: 'settings.group.sync', titleKey: 'keepSync.toggle', hintKey: 'keepSync.hint', foldIds: ['data-sync'], anchorId: 's-sync', extra: '保留原声 标记 回听 离线 手机 kept audio offline replay' },
+  { id: 's-keep-to-phone', page: 'data', cardKey: 'settings.group.sync', titleKey: 'keepSync.toggle', hintKey: 'keepSync.hint', foldIds: ['data-sync'], anchorId: 's-sync', extra: '保留原声 标记 回听 离线 手机 kept audio offline replay', when: () => KEEP_AUDIO_TO_PHONE_READY },
   { id: 's-anki', page: 'data', cardKey: 'settings.group.anki', titleKey: 'settings.group.anki', hintKey: 'settingsAnki.url', foldIds: ['data-anki'], anchorId: 's-anki', extra: 'AnkiConnect 牌组 导出' },
   { id: 's-shortcuts', page: 'data', cardKey: 'settings.group.shortcuts', titleKey: 'settings.group.shortcuts', hintKey: 'settings.fold.keysSum', foldIds: ['data-keys'], anchorId: 's-shortcuts', extra: '按键 hotkeys' },
   { id: 's-about', page: 'data', cardKey: 'settings.group.about', titleKey: 'settings.group.about', anchorId: 's-about', extra: '支持者 激活码 更新 版本 update license' },

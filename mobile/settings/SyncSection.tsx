@@ -27,6 +27,7 @@ import { btnPrimary, btnSmall, btnSoft, sheet } from '../ui';
 import { ConfigSyncSheet, PackPreviewSheet, SafetyConfirmSheet } from './SyncDialogs';
 import { PairSheet } from './PairSheet';
 import { KeepPhoneToggle } from '../kept/KeepPhoneToggle';
+import { KEEP_AUDIO_TO_PHONE_READY } from '../../utils/keepToPhoneGate';
 
 function formatSyncWhen(ts: number, lang: string): string {
   if (!ts) return '';
@@ -222,7 +223,7 @@ export const SyncSection: React.FC = () => {
                 </button>
               </div>
             )}
-            {cfg.enabled && <KeepPhoneToggle cfg={cfg} disabled={disabled} onCfg={setCfg} />}
+            {KEEP_AUDIO_TO_PHONE_READY && cfg.enabled && <KeepPhoneToggle cfg={cfg} disabled={disabled} onCfg={setCfg} />}
           </div>
         ) : (
           <p className="px-4 py-3 text-[13px] text-mute leading-relaxed border-b border-shade">{t('sync.pwaNote')}</p>

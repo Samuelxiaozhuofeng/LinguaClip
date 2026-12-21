@@ -3,7 +3,7 @@
 // 另含把批改结果 / 用户改判变成「我的表达」一次作答（打字、证据 ai / user、目标没用对记「还想再练」= 次日）的纯函数。
 import { chat, type ChatOptions, type ChatResult } from '../aiClient';
 import { EXPR_MAX_LEVEL } from '../speakDrill/exprModel';
-import { outcomeOf, schedAfter } from '../speakDrill/exprSchedule';
+import { outcomeOf, roundSched } from '../speakDrill/exprSchedule';
 import { DAY_MS } from '../speakDrill/schedule';
 import { startAttempt, type TurnAttempt } from '../speakDrill/turnSession';
 import { pickRules } from './mining';
@@ -60,11 +60,12 @@ export async function gradeAnswer(i: GradeInput, deps: GradeDeps = {}): Promise<
   return g;
 }
 
-// Preview the schedule outcome & interval in whole days using the exact round base (for "独立用上了 · 3 天后再练").
-export function previewWriteOutcome(base: { stage: number; dueAt: number }, a: TurnAttempt, firstAlone: boolean | null, now = Date.now()) {
+// Preview the schedule outcome & interval in whole days using the exact round base (for "独立用上了 · 3 天后再练");
+// `ahead` = the same 提前练 snapshot the report carries, so the preview and the stored schedule never disagree.
+export function previewWriteOutcome(base: { stage: number; dueAt: number }, a: TurnAttempt, firstAlone: boolean | null, now = Date.now(), ahead = false) {
   const alone = firstAlone ?? (a.way === 'typed' && a.hintLevel === 0 && !a.sawExample && !a.sawTarget && a.targetUse === 'used' && (a.evidence === 'user' || a.evidence === 'ai'));
   const outcome = outcomeOf({ alone, again: a.again, use: a.targetUse, hint: a.hintLevel, saw: a.sawTarget || a.sawExample });
-  const next = schedAfter(base, outcome, now);
+  const next = roundSched(base, outcome, now, ahead);
   return { alone, outcome, days: Math.max(1, Math.round((next.dueAt - now) / DAY_MS)) };
 }
 

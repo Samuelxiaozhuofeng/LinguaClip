@@ -265,7 +265,8 @@ export const ExprWriteFooter: React.FC<{
     <div className="flex flex-wrap items-center gap-2 w-full">
       <WriteMic key={`first-${it.attempt.attemptId}`} lang={it.expr.lang} disabled={busy || !it.scene} onText={onText} />
       <span className="flex-1" />
-      <Btn size="sm" flat disabled={busy} onClick={onSkip}>{t('ew.skip')}</Btn>
+      {/* also while it is being checked: the request is dropped and the item counts as not done */}
+      <Btn size="sm" flat onClick={onSkip} data-ew-skip>{t('ew.skip')}</Btn>
       {(it.phase === 'noAi' || it.phase === 'failed')
         ? <Btn size="sm" tone="accent" onClick={onSubmit}>{t('ew.retry')}</Btn>
         : <Btn size="sm" tone="accent" disabled={busy || !it.scene || !it.answer.trim()} onClick={onSubmit}>{t('ew.send')}</Btn>}

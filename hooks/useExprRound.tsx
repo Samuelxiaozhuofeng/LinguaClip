@@ -4,6 +4,7 @@
 import React, { lazy, Suspense, useCallback, useRef, useState } from 'react';
 import { exprRoundItems, type CtxTurn } from '../utils/speakDrill/exprRound';
 import { exprState, reportExprAttempt } from '../utils/speakDrill/exprStore';
+import { aheadAt } from '../utils/speakDrill/exprSchedule';
 import { flushSeen } from '../utils/speakDrill/exprSeenRec';
 import { loadMaterials, seenNow } from '../utils/speakDrill/exprMaterials';
 import type { Expr } from '../utils/speakDrill/exprModel';
@@ -17,6 +18,7 @@ export function useExprRound(onReportFail: () => void) {
   const [round, setRound] = useState<{ items: CtxTurn[]; lang: string; id: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  const ahead = useRef(new Map<string, boolean>()); // 提前练 per expression, judged when this round began (docs/expr-write.md「排期」)
   const failRef = useRef(onReportFail);
   failRef.current = onReportFail;
 
@@ -30,6 +32,8 @@ export function useExprRound(onReportFail: () => void) {
       const list = exprs.filter(e => e.lang === lang);
       const mats = await loadMaterials([...new Set(list.flatMap(e => e.sources.map(s => s.videoId)))], true);
       const logs = exprState().logs;
+      const now = Date.now(); // a new round: its base is the stored schedule, and none of its lines exist yet
+      ahead.current = new Map(list.map(e => [e.id, aheadAt(logs[e.id], '', e.sched.dueAt, now)]));
       setRound({ items: exprRoundItems(list, mats, seenNow, e => logs[e.id]?.entries.length ?? 0), lang, id: ++seq.current });
       return true;
     } catch (e) {
@@ -42,7 +46,7 @@ export function useExprRound(onReportFail: () => void) {
     const c = it as CtxTurn;
     if (!c.exprId) return;
     const topic = c.question && c.ctx?.key ? { videoId: c.ctx.key, line: c.question[0] } : null;
-    reportExprAttempt(c.exprId, { roundId: a.roundId, attempt: a, topic }).catch(e => { console.error('[myExpr] report failed:', e); failRef.current(); });
+    reportExprAttempt(c.exprId, { roundId: a.roundId, attempt: a, topic, ahead: ahead.current.get(c.exprId) }).catch(e => { console.error('[myExpr] report failed:', e); failRef.current(); });
   }, []);
 
   const view = round ? (

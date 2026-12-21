@@ -141,10 +141,10 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, kept
   const resumeAfter = useRef(false);
   const resumeLoopAt = useRef(-1);
   const playbackRef = useRef<{ watchPosDirtyRef: { current: boolean } } | null>(null);
-  const seek = useCallback((sec: number, play = false, keepPlays = false) => {
+  const seek = useCallback((sec: number, play = false, keepPlays = false): boolean => {
     if (!keepPlays) { resumeAfter.current = false; resumeLoopAt.current = -1; }
     if (!markReplayActiveRef.current && playbackRef.current) playbackRef.current.watchPosDirtyRef.current = true;
-    rawSeek(sec, play, keepPlays);
+    return rawSeek(sec, play, keepPlays);
   }, [rawSeek]);
 
   const shadowRecordingRef = useRef(false);
@@ -345,7 +345,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, kept
         onLoadedMetadata={playback.onLoaded} onTimeUpdate={playback.onTime}
         onPlay={paused => {
           replayRestoreHold.current = restoreHoldAfterPlay(replayRestoreHold.current, paused); playback.setPlaying(true);
-          if (seg.endSegOpenRef.current && !markReplay.activeRef.current) seg.closeEndCard(); // 底栏 / 点画面接着放：小卡不再指着刚停的那段（heldSeg 保留，不在同处再停）
+          if (seg.endSegOpenRef.current && !markReplay.activeRef.current && !busy()) seg.closeEndCard(); // 底栏 / 点画面接着放：小卡不再指着刚停的那段（heldSeg 保留，不在同处再停）；录音内部 play 不关卡
         }}
         onPause={() => playback.setPlaying(false)} onEnded={onEnded}
         onError={() => playback.setFailed(true)} onClick={tapVideo} />
@@ -414,6 +414,7 @@ const WatchPage: React.FC<WatchProps> = ({ record, startSec, initialReplay, kept
           {seg.cardOpen && seg.endSeg && !summary && (
             <WatchSegmentEndCard
               segment={seg.endSeg} markCount={seg.endMarks.length}
+              disabled={recording || wordRecording.current || shadow.phase === 'recording'}
               onReplayMarks={() => seg.startEndReplay(q => markReplay.start(q))}
               onReplayAll={() => seg.replayAll(seek)}
               onNext={() => seg.nextSegment(seek)}

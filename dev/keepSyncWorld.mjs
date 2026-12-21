@@ -22,6 +22,11 @@ for (const f of ['keepPhoneView', 'keepSyncIngest', 'keepSyncUpload']) if (exist
 await build({
   stdin: { contents: mods.join('\n'), resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, format: 'esm', outfile: out, logLevel: 'silent',
+  // 这里测的是开放后的协议本身：总闸（utils/keepToPhoneGate.ts）打开；关着的情况见 test-keep-to-phone-gate.mjs。
+  plugins: [{ name: 'gate-open', setup(b) {
+    b.onResolve({ filter: /keepToPhoneGate$/ }, () => ({ path: 'gate', namespace: 'stub' }));
+    b.onLoad({ filter: /^gate$/, namespace: 'stub' }, () => ({ contents: 'export const KEEP_AUDIO_TO_PHONE_READY = true;', loader: 'js' }));
+  } }],
 });
 export const K = await import(out);
 

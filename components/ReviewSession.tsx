@@ -29,10 +29,10 @@ import { isPictureId } from '../utils/picture/ids';
 import { hasListenFace, leaveAction } from '../utils/listenFocusUi';
 import { useListenCard } from '../hooks/useListenCard';
 import { useTakeOutUndo } from '../hooks/useTakeOutUndo';
-import { canRetry, firstDone, useExprItem, type StepUndo } from '../hooks/useExprWrite';
+import { canRetry, skipItem, useExprItem, type StepUndo } from '../hooks/useExprWrite';
 import { exprKeyAction } from '../utils/exprWrite/keys';
 import { ExprStepUndoBar, ExprWriteBody, ExprWriteFooter } from './ExprWriteParts';
-import { exprDeferKey, exprDueQueue, exprLangOf, exprMixActive, exprStoreReadable, interleaveReview, type MixedItem } from '../utils/exprWrite/mixQueue';
+import { doneCountOf, exprDeferKey, exprDueQueue, exprLangOf, exprMixActive, exprStoreReadable, interleaveReview, type MixedItem } from '../utils/exprWrite/mixQueue';
 import { cueMeaning } from '../utils/exprWrite/scene';
 import { exprState, loadExpr } from '../utils/speakDrill/exprStore';
 import { newRoundId } from '../utils/speakDrill/turnSession';
@@ -72,6 +72,7 @@ const ReviewSession: React.FC<{
   const masteredBtn = useMemo(getMasteredBtn, []);
   const repeats = useRef(new Set<string>()); // cards already graded "Again" this round
   const removed = useRef(new Set<string>()); // taken out this round (deleted or stopped): not counted as done
+  const skipped = useRef(new Set<string>()); // expressions skipped (推后) this round: not counted as done either
   const [restored, setRestored] = useState(0); // an undone take-out: work out "one more round" again
   const writes = useRef<Promise<unknown>[]>([]);
   const roundIdRef = useRef(newRoundId());
@@ -151,14 +152,22 @@ const ReviewSession: React.FC<{
   // Deferring un-graded items on skip / quit / unmount (cards & expressions share the same store via `expr:` prefix).
   const deferNow = () => {
     if (isExpr && curExpr) {
-      if (!firstDone(exprCtrl.item)) deferCard(exprDeferKey(curExpr.id)); // a graded first answer is done, whatever its extra try did
+      // a first answer whose result is in is done, whatever its extra try did (a ref: the screen may not show it yet)
+      if (!exprCtrl.settled()) deferCard(exprDeferKey(curExpr.id));
       return;
     }
     const act = leaveAction({ card: !!card && !done, grade: listenFace ? lc.state() : null, repeated: !!card && repeats.current.has(card.id) });
     if (act === 'commit') lc.commit(); else if (act === 'defer') deferCard(card!.id);
   };
   const next = () => { clip.stop(); blankEmptyRef.current = true; setMode(PracticeMode.INPUT); setTurned(false); setSuggest(undefined); setAt(0); setIdx(i => i + 1); };
-  const skip = () => { setStepUndo(null); deferNow(); next(); };
+  // An expression whose result is already in (screen not updated yet): the skip is ignored and the feedback shows (skipItem).
+  const skip = () => {
+    if (isExpr && curItem) {
+      if (!skipItem(exprCtrl, () => { deferNow(); skipped.current.add(curItem.id); })) return;
+    } else deferNow();
+    setStepUndo(null);
+    next();
+  };
   const left = useRef(false);
   const leave = () => { if (left.current) return; left.current = true; deferNow(); };
   const quit = () => { leave(); onClose(); };
@@ -167,7 +176,8 @@ const ReviewSession: React.FC<{
   const unmountTimer = useRef(0);
   useEffect(() => { window.clearTimeout(unmountTimer.current); return () => { unmountTimer.current = window.setTimeout(() => leaving.current()); }; }, []);
   const committing = useRef(() => {});
-  committing.current = () => { if (listenFace) lc.commit(); };
+  // window closed / reloaded (no unmount first): an expression not yet graded is deferred like quit; a listen card commits
+  committing.current = () => { if (isExpr) deferNow(); else if (listenFace) lc.commit(); };
   useEffect(() => { const f = () => committing.current(); window.addEventListener('pagehide', f); return () => window.removeEventListener('pagehide', f); }, []);
 
   const langOfRef = useRef(langOf);
@@ -305,6 +315,7 @@ const ReviewSession: React.FC<{
     setAt(0);
     repeats.current.clear();
     removed.current.clear();
+    skipped.current.clear();
   };
 
   const defOpen = !isExpr && def.word !== null;
@@ -355,7 +366,7 @@ const ReviewSession: React.FC<{
             {stepUndo && !isExpr && <ExprStepUndoBar undo={stepUndo} onUndo={exprUndoStep} className="self-center" />}
             {done ? (
               <ReviewDone
-                doneCount={new Set(queue.map(it => it.id).filter(id => !removed.current.has(id))).size}
+                doneCount={doneCountOf(queue, removed.current, skipped.current)}
                 moreCount={more?.length ?? 0}
                 resume={resume} onAgain={again} onFinish={onFinish} onClose={onClose}
               />

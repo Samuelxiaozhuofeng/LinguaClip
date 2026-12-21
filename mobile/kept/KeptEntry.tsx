@@ -3,12 +3,13 @@ import React, { useEffect, useState } from 'react';
 import { useT } from '../../utils/i18n';
 import { keepPhoneStore, subscribeKeepPhone } from '../../utils/keepPhoneStore';
 import { isAndroidNative } from '../platform/androidBridge';
+import { KEEP_AUDIO_TO_PHONE_READY } from '../../utils/keepToPhoneGate';
 
 export const KeptEntry: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
   const t = useT();
   const [has, setHas] = useState(false);
   useEffect(() => {
-    if (!isAndroidNative()) return;
+    if (!KEEP_AUDIO_TO_PHONE_READY || !isAndroidNative()) return; // 总闸关着：入口不出现（已下载的片段留着，复习卡回退照用）
     let alive = true;
     const check = () => {
       keepPhoneStore.copies()

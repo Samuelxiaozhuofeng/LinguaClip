@@ -181,10 +181,10 @@ export function useWatchClock(opts: {
     }
   }, []);
 
-  const seek = useCallback((sec: number, play = false, keepPlays = false) => {
+  const seek = useCallback((sec: number, play = false, keepPlays = false): boolean => {
     const o = optsRef.current;
     const v = o.videoRef.current;
-    if (!v || o.busy()) return;
+    if (!v || o.busy()) return false;
     oneShotRef.current = null;
     pinnedRef.current = null;
     o.loop.clearGap();
@@ -203,6 +203,7 @@ export function useWatchClock(opts: {
       if (!keepPlays) o.segment.onSeek?.();
     }
     if (play) v.play().catch(() => {});
+    return true;
   }, []);
 
   // One-shot single-line playback (e.g. Watch shadowing "原声" A/B compare):

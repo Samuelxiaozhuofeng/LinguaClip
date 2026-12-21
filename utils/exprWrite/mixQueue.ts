@@ -98,3 +98,7 @@ export function interleaveReview(cards: readonly ReviewCard[], exprs: readonly E
   const exprs1 = exprs.filter(defExpr);
   return [...weave(lines0, words0, exprs0), ...weave(lines1, words1, exprs1)];
 }
+
+// The round-over count: taken out (deleted / stopped) and skipped expressions (推后, still due → in 「再来一轮」) are not done.
+export const doneCountOf = (queue: readonly Pick<MixedItem, 'id'>[], removed: ReadonlySet<string>, skipped: ReadonlySet<string>) =>
+  new Set(queue.map(it => it.id).filter(id => !removed.has(id) && !skipped.has(id))).size;

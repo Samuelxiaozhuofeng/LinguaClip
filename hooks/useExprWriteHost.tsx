@@ -4,14 +4,14 @@
 import React, { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Subtitle, VideoRecord } from '../types';
 import { ExprKeepBtn } from '../components/ExprKeepBtn';
-import { loadExpr } from '../utils/speakDrill/exprStore';
+import { exprState, loadExpr } from '../utils/speakDrill/exprStore';
+import { sceneInputOf } from './useExprWrite';
 import { keepId, type ExprInput } from '../utils/speakDrill/exprEdit';
 import { ensureScene, shortMeaning } from '../utils/exprWrite/scene';
 import { findWord, keywordLines } from '../utils/keywordPrep';
 import { srtHash } from '../utils/syncClock';
 import { aiRouter } from '../utils/aiConfig';
-import { getLang } from '../utils/i18n';
-import { getExprWrite, getUserLevel, subscribePracticeConfig } from '../utils/storage';
+import { getExprWrite, subscribePracticeConfig } from '../utils/storage';
 import type { Phrase } from '../utils/phraseParse';
 
 export type WantWord = { base: string; text: string; meaning: string };
@@ -29,16 +29,20 @@ export function useExprWriteHost({ record, lang, foreign }: Opts) {
     return { videoId: record.id, srt, line, at, len, start: l.startTime, end: l.endTime, text: l.text };
   }, [parsed, srt, record.id]);
 
-  // Saved → its scene, in the background (the original line and at most one line either side).
-  const prep = useCallback((id: string, inp: ExprInput, line: number) => {
+  // Saved → its scene, in the background, from the stored record (same step / round signature as the practice uses, so one that is
+  // already there and has its scene cached costs no request); the lines either side only when its source is this very line.
+  const prep = useCallback((id: string, line: number) => {
     if (!aiRouter('teacher')) return;
-    const ctx = [parsed[line - 1]?.text, parsed[line + 1]?.text].filter((s): s is string => !!s);
-    void ensureScene({ id, lang: inp.lang, base: inp.base, text: inp.text, meaning: inp.meaning, line: parsed[line]?.text, context: ctx, level: getUserLevel(), ui: getLang() },
-      { background: true });
+    const e = exprState().exprs[id];
+    if (!e) return;
+    const inp = sceneInputOf(e);
+    const here = parsed[line]?.text;
+    const ctx = here && inp.line === here ? [parsed[line - 1]?.text, parsed[line + 1]?.text].filter((s): s is string => !!s) : [];
+    void ensureScene(ctx.length ? { ...inp, context: ctx } : inp, { background: true });
   }, [parsed]);
 
   const btn = (inp: ExprInput, line: number, onSave?: () => void) =>
-    <ExprKeepBtn key={keepId(inp)} input={inp} label="want" pill onSave={onSave} onAdded={id => prep(id, inp, line)} />;
+    <ExprKeepBtn key={keepId(inp)} input={inp} label="want" pill onSave={onSave} onAdded={id => prep(id, line)} />;
 
   // The phrase card: the phrase as seen there.
   const phraseBtn = useCallback((p: Phrase, onSave?: () => void) => {

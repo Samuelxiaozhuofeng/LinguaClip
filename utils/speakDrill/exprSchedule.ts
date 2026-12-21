@@ -28,7 +28,20 @@ export function schedAfter(base: { stage: number; dueAt: number }, outcome: Roun
 }
 
 // write: an answer typed in 「写一句」(docs/expr-write.md) — independence judged by wroteAlone, not spokeAlone.
-export type AttemptReport = { roundId: string; attempt: TurnAttempt; topic?: ExprLogEntry['topic']; write?: boolean };
+// ahead (memory only, never stored): 提前练 as judged when the round began (aheadAt); a re-rate of the round passes the same value.
+// Left out (看剧 / 精听浮卡、对照页「加入我的表达」) = judged at the time of the report.
+export type AttemptReport = { roundId: string; attempt: TurnAttempt; topic?: ExprLogEntry['topic']; write?: boolean; ahead?: boolean };
+
+// Ahead of time (随便练练, or named in 开口练): practised before (this round's own lines aside) and not yet due at `at`.
+export const aheadAt = (log: ExprLog | undefined, roundId: string, dueAt: number, at: number) =>
+  dueAt > at && !isFresh({ entries: (log?.entries ?? []).filter(e => e.r !== roundId) });
+
+// The schedule after a round; ahead of time it can keep or shorten (got it wrong → tomorrow) but never step up or push the due
+// date later (docs/expr-write.md「排期」). Shared by applyReport and the 「N 天后再练」preview.
+export function roundSched(base: { stage: number; dueAt: number }, outcome: RoundOutcome, now: number, ahead: boolean) {
+  const s = schedAfter(base, outcome, now);
+  return ahead ? { stage: Math.min(s.stage, base.stage), dueAt: Math.min(s.dueAt, base.dueAt) } : s;
+}
 
 // One attempt of a round reported for an expression already in the list. null = nothing to change.
 // A late report of an older round only fixes that round's log line (never moves the schedule again).
@@ -60,7 +73,7 @@ export function applyReport(expr: Expr, log: ExprLog | undefined, rep: AttemptRe
   const older = !!prev && cur?.id !== rep.roundId;
   if (older || expr.out) return { expr, log: nextLog };
   const base = cur?.id === rep.roundId ? cur : { id: rep.roundId, stage: expr.sched.stage, dueAt: expr.sched.dueAt };
-  const s = schedAfter(base, outcomeOf(entry), now);
+  const s = roundSched(base, outcomeOf(entry), now, rep.ahead ?? aheadAt(log, rep.roundId, base.dueAt, now));
   return { expr: { ...expr, sched: { stage: s.stage, dueAt: s.dueAt, lastAt: now, round: base } }, log: nextLog };
 }
 

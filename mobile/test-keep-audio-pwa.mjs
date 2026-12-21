@@ -24,6 +24,9 @@ await build({
   },
   bundle: true, format: 'esm', outfile: out, logLevel: 'silent',
   plugins: [{ name: 'pwa-platform', setup(b) {
+    // 总闸（utils/keepToPhoneGate.ts）在这里打开：测的是「PWA 自己拒跑」这一层，不能被总闸短路。
+    b.onResolve({ filter: /keepToPhoneGate$/ }, () => ({ path: 'gate', namespace: 'stub' }));
+    b.onLoad({ filter: /^gate$/, namespace: 'stub' }, () => ({ contents: 'export const KEEP_AUDIO_TO_PHONE_READY = true;', loader: 'js' }));
     b.onResolve({ filter: /^@tauri-apps\/plugin-http$/ }, () => ({ path: here('mobile/platform/http.ts') }));
     b.onResolve({ filter: /^@pro$/ }, () => ({ path: here('pro/index.ts') }));
     b.onResolve({ filter: /^@tauri-apps\// }, a => ({ errors: [{ text: `PWA 不能用 Tauri：${a.path}（${a.importer}）` }] }));

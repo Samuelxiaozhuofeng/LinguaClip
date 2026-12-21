@@ -124,4 +124,34 @@ test('a skip is not practice: a new one skipped stays new (still in the next rou
   assert.deepEqual(S.pickAuto([older, newer], { older: skipped }, T0).map(e => e.id), ['newer', 'older']);
 });
 
+test('ahead of time (随便练练 / named, practised before, not yet due): never raised nor pushed later; getting it wrong still counts', () => {
+  let e = expr(), log;
+  ({ expr: e, log } = run(e, log, 'r0', 'a0', {}, T0)); // the first time (fresh): 3 days as before
+  assert.equal(e.sched.stage, 1);
+  const due = e.sched.dueAt;
+  for (let i = 1; i <= 3; i++) { // the same day, a new round each minute, written on one's own each time
+    const r = run(e, log, `r${i}`, `a${i}`, {}, T0 + i * 60_000);
+    ({ expr: e, log } = r);
+    assert.equal(e.sched.stage, 1, `round ${i}: no step up`);
+    assert.equal(e.sched.dueAt, due, `round ${i}: due date not pushed`);
+  }
+  assert.equal(log.entries.length, 4, 'still logged');
+  assert.equal(log.alone, 4, 'logged as on one\'s own');
+  // early and wrong: back tomorrow (shorter) — that one does count
+  const now = T0 + D / 2;
+  ({ expr: e, log } = run(e, log, 'r9', 'a9', { again: true, targetUse: 'alternative' }, now));
+  assert.equal(e.sched.dueAt, now + D);
+  // a re-rate of that early round to right: back to the round base, not up
+  ({ expr: e, log } = run(e, log, 'r9', 'a9', {}, now + 1000));
+  assert.deepEqual([e.sched.stage, e.sched.dueAt], [1, due], 're-rated: from the round base, never up');
+  // early, "soon" but the due date is nearer than tomorrow: not pushed later
+  let e2 = expr({ sched: { stage: 2, dueAt: T0 + 3600_000 } });
+  const r2 = run(e2, { entries: [{ r: 'old', way: 'typed' }] }, 'q1', 'b1', { hintLevel: 2 }, T0);
+  assert.equal(r2.expr.sched.dueAt, T0 + 3600_000);
+  // once due: steps up as before
+  const r3 = run(e, log, 'r10', 'a10', {}, due + 1);
+  assert.equal(r3.expr.sched.stage, 2);
+  assert.equal(r3.expr.sched.dueAt, due + 1 + 7 * D);
+});
+
 console.log(`test-speak-expr-schedule: ${n} passed`);

@@ -21,6 +21,9 @@ await test('同步阶段入口：开关关着（或手机网页版）时探测�
     plugins: [{ name: 'stub-desktop', setup(b) {
       b.onResolve({ filter: /^\.\/desktop$/ }, () => ({ path: 'desk', namespace: 'stub' }));
       b.onResolve({ filter: /^@tauri-apps\// }, () => ({ path: 'tauri', namespace: 'stub' }));
+      // 总闸（utils/keepToPhoneGate.ts）在这里打开，测的是「开关」这一层；总闸关着的情况见 test-keep-to-phone-gate.mjs。
+      b.onResolve({ filter: /^\.\/keepToPhoneGate$/ }, () => ({ path: 'gate', namespace: 'stub' }));
+      b.onLoad({ filter: /^gate$/, namespace: 'stub' }, () => ({ contents: 'export const KEEP_AUDIO_TO_PHONE_READY = true;', loader: 'js' }));
       b.onLoad({ filter: /^desk$/, namespace: 'stub' }, () => ({ contents: `
         const hit = name => (...a) => { globalThis.__keepCalls.push(name); return Promise.reject(new Error('sync:network:stub')); };
         export const syncWebdavList = hit('list'), syncWebdavGetGz = hit('get'), syncWebdavPutGz = hit('put'), syncWebdavDelete = hit('del');

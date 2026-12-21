@@ -46,6 +46,7 @@ export function useWatchPlayback(opts: {
     watchPosDirtyRef.current = true;
     if (o.startSec !== undefined) {
       if (o.startSec > 0) o.rawSeek(Math.min(o.startSec, Math.max(0, v.duration - 0.1)));
+      else if (!o.kept) o.writePos(0);
     } else {
       const pos = o.readResumePos(v.duration);
       if (pos > 0) o.rawSeek(pos);

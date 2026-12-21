@@ -79,6 +79,8 @@ await test('reader cards: 加入复习 and 我想表达 side by side, both indep
   assert.match(def, /action=\{action\(`\$\{ei\}:\$\{si\}`\)\}/, 'per-meaning bookmark still there');
   // 我想表达 only through the one add path, no word card needed
   assert.match(src('hooks/useExprWriteHost.tsx'), /<ExprKeepBtn [^>]*label="want"/);
+  // one already there: its background scene uses the stored record's step / round (same signature as practice → cached = no request)
+  assert.match(src('hooks/useExprWriteHost.tsx'), /const e = exprState\(\)\.exprs\[id\];[\s\S]*?const inp = sceneInputOf\(e\);/);
   assert.match(src('components/ExprKeepBtn.tsx'), /saveExpr\(input, report\?\.\(\)\)\.then\(r => \{ put\('done'.*onAdded\?\.\(r\.id\)/);
 });
 
@@ -402,9 +404,9 @@ await test('hook: a half grade ({"used":true}, or wrong with no fix) = failed: a
 
 await test('hook: scene comes in; a late grade after moving on is dropped (never lands on the next item)', async () => {
   globalThis.__ai = true;
-  let releaseGrade;
+  let releaseGrade, gradeSignal;
   globalThis.__chat = async o => {
-    if (/learner's answer/.test(o.messages[0].content)) { await new Promise(r => { releaseGrade = r; }); return { content: '{"used":true,"ok":true,"points":[]}' }; }
+    if (/learner's answer/.test(o.messages[0].content)) { gradeSignal = o.signal; await new Promise(r => { releaseGrade = r; }); return { content: '{"used":true,"ok":true,"points":[]}' }; }
     return { content: sceneJson };
   };
   const m = await mount([item(), item({ base: 'hacer cola', text: 'hacer cola', meaning: '排队' })]);
@@ -412,7 +414,9 @@ await test('hook: scene comes in; a late grade after moving on is dropped (never
   assert.equal(w.item.scene.partner, '¿Qué te pasó?');
   w.setAnswer('Me sonó la alarma'); w = m.render(); w.submit(); m.render();
   await until(() => !!releaseGrade);
+  assert.equal(gradeSignal?.aborted, false);
   w = m.render(); w.skip(); w = m.render();
+  assert.equal(gradeSignal.aborted, true, 'skip while checking aborts the grading request');
   assert.equal(w.cur.base, 'hacer cola');
   releaseGrade(); await wait(20); w = m.render();
   assert.equal(w.item.phase, 'write', 'the late grade did not land here');

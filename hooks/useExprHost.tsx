@@ -46,7 +46,8 @@ export function useExprHost({ record, key, where, parsed, lang }: Opts) {
 
   const topicOf = (it: ReplyTurn) => (it.question ? { videoId: record.id, line: it.question[0] } : null);
   // Already in the list → this round's use goes into it. Not in it → this round only.
-  // Looked up inside the write's own transaction (never this window's possibly stale copy).
+  // Looked up inside the write's own transaction (never this window's possibly stale copy). No 提前练 snapshot here: the
+  // expression is not picked for this round, so it is judged at the time of the report (exprSchedule.applyReport).
   const onAttempt = useCallback((it: ReplyTurn, a: TurnAttempt) => {
     if (!it.target) return;
     reportExprAttemptFor({ lang, base: it.target.base || it.target.text, meaning: it.target.meaning }, { roundId: a.roundId, attempt: a, topic: topicOf(it) })

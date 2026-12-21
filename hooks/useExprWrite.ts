@@ -7,8 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { aiRouter } from '../utils/aiConfig';
 import { getLang } from '../utils/i18n';
 import { getUserLevel } from '../utils/storage';
-import { reportExprAttempt, setExprLevel } from '../utils/speakDrill/exprStore';
-import { pickAuto } from '../utils/speakDrill/exprSchedule';
+import { exprState, reportExprAttempt, setExprLevel } from '../utils/speakDrill/exprStore';
+import { aheadAt, pickAuto } from '../utils/speakDrill/exprSchedule';
 import { wroteAlone } from '../utils/speakDrill/turnAlone';
 import { newRoundId, type TurnAttempt } from '../utils/speakDrill/turnSession';
 import { EXPR_MAX_LEVEL, exprLevel, type Expr, type ExprLog } from '../utils/speakDrill/exprModel';
@@ -38,6 +38,7 @@ export type WriteItemState = {
   roundId: string;
   prevRoundId: string | null;
   prevSched: { stage: number; dueAt: number };
+  ahead: boolean; // 提前练, judged once when this item opened (first answer and every re-rate use it)
   step: number; // opened challenge step 0..3
   scene: Scene | null;
   answer: string;
@@ -74,6 +75,14 @@ export const levelQualified = (it: WriteItemState | null | undefined) =>
   !!it && it.phase === 'graded' && it.attempt.targetUse === 'used' && it.step < EXPR_MAX_LEVEL;
 export const canRetry = (it: WriteItemState | null | undefined) => !!it && it.phase === 'graded' && !!it.retryScene && !it.retryUsed;
 
+// 跳过 on an expression item: false = its result has already come back (scheduled, even if the screen still shows 「批改中」) —
+// the skip is ignored and the feedback shows; otherwise the request is dropped and `defer` (mixed review: 推后) runs.
+export function skipItem(ctrl: { drop: () => boolean }, defer?: () => void): boolean {
+  if (!ctrl.drop()) return false;
+  defer?.();
+  return true;
+}
+
 type ItemOpts = {
   onReportFail: () => void;
   onWrite?: (p: Promise<unknown>) => void; // so ReviewDone waits for pending writes before counting 「再来一轮」
@@ -85,6 +94,7 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
   const seq = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const committing = useRef(false);
+  const settledRef = useRef(false); // the first answer's result has come back (set before it is reported): 跳过 no longer applies
   const live = useRef(true);
   const failRef = useRef(onReportFail);
   failRef.current = onReportFail;
@@ -102,6 +112,7 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
   const open = useCallback((e: Expr | null, roundId: string) => {
     abort.current?.abort();
     committing.current = false;
+    settledRef.current = false;
     const token = ++seq.current;
     if (!e) { setItem(null); return; }
     const step = exprLevel(e);
@@ -109,11 +120,12 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
     const prevSched = e.sched.round?.id === roundId
       ? { stage: e.sched.round.stage, dueAt: e.sched.round.dueAt }
       : { stage: e.sched.stage, dueAt: e.sched.dueAt };
+    const ahead = aheadAt(exprState().logs[e.id], roundId, prevSched.dueAt, Date.now());
     const inp = sceneInputOf(e, { step, round: prevRoundId ?? '' });
     const hit = cachedScene(inp);
     const a = writeAttempt(roundId, e.id, null);
     setItem({
-      expr: e, roundId, prevRoundId, prevSched, step,
+      expr: e, roundId, prevRoundId, prevSched, ahead, step,
       scene: hit, answer: '', hint: false, phase: 'write', grade: null,
       attempt: a, firstAttemptId: a.attemptId, firstAlone: null, days: 1,
       levelPick: false, retryScene: null, retryUsed: false, retry: null,
@@ -132,16 +144,27 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
     });
   }, []);
 
+  // Leave this item now (跳过, even while it is being checked): the request is aborted and a late result is dropped (never reported).
+  // false = too late, the result is already in (see skipItem).
+  const drop = useCallback(() => {
+    if (settledRef.current) return false;
+    abort.current?.abort();
+    ++seq.current;
+    return true;
+  }, []);
+  const settled = useCallback(() => settledRef.current, []);
+
   // Back to a graded item (undo): the extra try and anything in flight are dropped.
   const restore = useCallback((snapshot: WriteItemState) => {
     abort.current?.abort();
     committing.current = false;
+    settledRef.current = snapshot.phase === 'graded';
     ++seq.current;
     setItem({ ...snapshot, retry: null });
   }, []);
 
   const report = useCallback((it: WriteItemState, a: TurnAttempt) => {
-    track(reportExprAttempt(it.expr.id, { roundId: it.roundId, attempt: a, topic: null, write: true }));
+    track(reportExprAttempt(it.expr.id, { roundId: it.roundId, attempt: a, topic: null, write: true, ahead: it.ahead }));
   }, [track]);
 
   const setAnswer = useCallback((answer: string) => setItem(it => (it && it.phase !== 'checking' && it.phase !== 'graded' ? { ...it, answer } : it)), []);
@@ -163,9 +186,10 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
     setItem({ ...snap, phase: 'checking' });
     request(snap.scene!, snap.answer.trim(), snap, false, ac.signal).then(g => {
       if (!live.current || seq.current !== token) return;
+      settledRef.current = true; // before anything is written: a 跳过 from a screen not yet updated is refused from here on
       const done = judged(snap.attempt, g.used, 'ai');
       const firstAlone = wroteAlone(done);
-      const pv = previewWriteOutcome(snap.prevSched, done, firstAlone);
+      const pv = previewWriteOutcome(snap.prevSched, done, firstAlone, Date.now(), snap.ahead);
       const rs = retryScene(g, snap.scene, { base: snap.expr.base, text: snap.expr.text, line: snap.expr.sources.find(x => !x.off)?.text }, snap.step);
       setItem(it => (it ? { ...it, phase: 'graded', grade: g, attempt: done, firstAlone, days: pv.days, retryScene: rs } : it));
       gradedRef.current?.(done.attemptId);
@@ -183,7 +207,7 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
     if (!item?.grade || item.phase !== 'graded') return;
     const a = judged(item.attempt, item.attempt.targetUse !== 'used', 'user');
     const firstAlone = wroteAlone(a);
-    const pv = previewWriteOutcome(item.prevSched, a, firstAlone);
+    const pv = previewWriteOutcome(item.prevSched, a, firstAlone, Date.now(), item.ahead);
     const next = { ...item, attempt: a, firstAlone, days: pv.days };
     setItem({ ...next, levelPick: next.levelPick && levelQualified(next) });
     report(item, a);
@@ -254,7 +278,7 @@ export function useExprItem({ onReportFail, onWrite, onGraded }: ItemOpts) {
   }, [track, restore]);
 
   return {
-    item, open, restore, setAnswer, showHint, submit, flip, toggleLevel, commit, undoCommit,
+    item, open, drop, settled, restore, setAnswer, showHint, submit, flip, toggleLevel, commit, undoCommit,
     startRetry, leaveRetry, setRetryAnswer, submitRetry,
   };
 }
@@ -304,7 +328,7 @@ export function useExprWrite(onReportFail: () => void) {
 
   const setAnswer = useCallback((s: string) => { if (s) setUndo(null); core.setAnswer(s); }, [core.setAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
   const clearUndo = useCallback(() => setUndo(null), []);
-  const skip = useCallback(() => { setUndo(null); go(i + 1); }, [go, i]);
+  const skip = useCallback(() => { if (skipItem(core)) { setUndo(null); go(i + 1); } }, [go, i, core.drop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     queue, i, cur, item: it, wrote, undo, clearUndo, undoStep,

@@ -18,10 +18,13 @@ import { keepPhoneStore } from './keepPhoneStore';
 import { phoneKeepHolders } from './keepPhoneView';
 import { getKeepExclude, loadKeepSyncState, saveKeepSyncState } from './keepSyncState';
 import type { KeepDav, KeepDesktopDeps, KeepPhoneDeps, KeepRemoteEntry, KeepRoundArgs } from './keepSyncTypes';
+import { KEEP_AUDIO_TO_PHONE_READY } from './keepToPhoneGate';
 
 const errStr = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isDesktop = (p: SyncPlatform) => p === 'mac' || p === 'windows';
-export const keepSyncOn = (platform: SyncPlatform, cfg: WebDavConfig) => !!cfg.keepAudioToPhone && (isDesktop(platform) || platform === 'android');
+// 总闸（keepToPhoneGate.ts）关着时，即使本机配置存过 true 也当作关：零请求、零上传 / 删除、不应用手机回传的标记操作。
+export const keepSyncOn = (platform: SyncPlatform, cfg: WebDavConfig) =>
+  KEEP_AUDIO_TO_PHONE_READY && !!cfg.keepAudioToPhone && (isDesktop(platform) || platform === 'android');
 
 function realDav(cfg: WebDavConfig): KeepDav {
   return {

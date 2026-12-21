@@ -8,8 +8,6 @@ import { getHomeShelf, offHome, restoreShelfFlags, setShelfFlag, shelfFlagsOf, s
 import { readAllMarkTotals, subscribeWatchMarks } from '../utils/watchMarks';
 import { subscribeSyncApplied } from '../utils/syncEngine';
 import { getLastWay } from '../utils/storage';
-import { isAudioRecord } from '../utils/desktop';
-import { getSegmentVideo, setSegmentPos } from '../utils/segmentWatch';
 import type { ReplayBack, WatchInitialReplay } from '../utils/markReplayPure';
 import type { ShelfPos } from '../utils/lastWayCard';
 import { isPlayable, shelfActions, type ShelfAct, type ShelfState } from './homeShelfPick';
@@ -61,10 +59,7 @@ export function useHomeShelf(o: {
     if (act === 'resume') {
       const st = stateOf(v);
       if (isPlayable(v) && st.resumeWay === 'read' && st.hasReader && o.onOpenWay) o.onOpenWay(v, 'read');
-      else if (st.done && !v.podcast && o.onOpenWay) {
-        if (!isAudioRecord(v) && getSegmentVideo(v.id)?.on) setSegmentPos(v.id, 0);
-        o.onOpenWay(v, 'watch', 0);
-      }
+      else if (st.done && !v.podcast && o.onOpenWay) o.onOpenWay(v, 'watch', 0);
       else o.onResume(v);
     }
     else if (act === 'replay') o.onReplayMarks?.(v, { mode: 'every', back: o.back });
@@ -94,7 +89,7 @@ export function useHomeShelf(o: {
       if (st.kept && o.onOpenWay) items.push({ label: t('shelf.menuRelink'), onClick: () => runAct(v, 'relink') });
       if (st.done) {
         items.push({ label: t('shelf.menuUnfinish'), onClick: () => flip(v, 'done', false, t('shelf.toastUnfinished')) });
-        if (!v.podcast && !st.kept && o.onOpenWay) items.push({ label: t('shelf.menuRewatch'), onClick: () => { if (!isAudioRecord(v) && getSegmentVideo(v.id)?.on) setSegmentPos(v.id, 0); o.onOpenWay!(v, 'watch', 0); } });
+        if (!v.podcast && !st.kept && o.onOpenWay) items.push({ label: t('shelf.menuRewatch'), onClick: () => o.onOpenWay!(v, 'watch', 0) });
       } else {
         items.push({ label: t(v.podcast ? 'shelf.menuFinishListen' : 'shelf.menuFinish'), onClick: () => flip(v, 'done', true, t('shelf.toastFinished')) });
       }

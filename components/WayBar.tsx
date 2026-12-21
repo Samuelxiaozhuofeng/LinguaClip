@@ -222,8 +222,8 @@ const WayBar: React.FC<WayBarProps> = ({
               {watchMenuOpen && (
                 <div role="menu" aria-label={t('way.watchMenu')}
                   className="absolute left-0 top-[calc(100%+8px)] z-50 min-w-[148px] p-1.5 rounded-xl bg-page border border-line shadow-lift flex flex-col gap-0.5">
-                  {watchMenuItem(false, !isSeg, false)}
-                  {watchMenuItem(true, isSeg, false)}
+                  {watchMenuItem(false, current === 'watch' && !isSeg, false)}
+                  {watchMenuItem(true, current === 'watch' && isSeg, false)}
                 </div>
               )}
             </div>

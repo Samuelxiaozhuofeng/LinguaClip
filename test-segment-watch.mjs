@@ -292,6 +292,7 @@ const fakeT = (k, v) => {
       contents: [
         "export { useWatchSegments } from './hooks/useWatchSegments';",
         "export { useWatchClock, useWatchLoop } from './hooks/useWatchLoop';",
+        "export { useWatchPlayback } from './hooks/useWatchPlayback';",
         "export { __reset, __render } from 'react';",
       ].join('\n'),
       resolveDir: '.',
@@ -392,14 +393,65 @@ const fakeT = (k, v) => {
     clock.checkClock();
     ({ seg, clock } = render());
     assert.equal(seg.cardOpen, true);
-    let startedQueue = null;
-    seg.startEndReplay(q => { startedQueue = q; });
+
+    // Issue 3: busy=true 时点段末小卡四个按钮都不能改状态、不能关卡、不能写断点/far、不能留 segReplayRef
+    busyFlag = true;
+    let clearedDirty = false, left = false;
+    M.setSegmentPos('s1', 12);
+    seg.replayAll(clock.seek);
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true, 'busy replayAll keeps end card open');
+    assert.equal(Math.round(video.currentTime), 179, 'busy replayAll does not seek');
+
+    seg.nextSegment(clock.seek);
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true, 'busy nextSegment keeps end card open');
+    assert.equal(Math.round(video.currentTime), 179, 'busy nextSegment does not seek');
+
+    seg.stopHere({ clearDirty: () => { clearedDirty = true; }, leave: () => { left = true; } });
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true, 'busy stopHere keeps end card open');
+    assert.equal(M.getSegmentPos('s1'), 12, 'busy stopHere must not overwrite segment pos');
+    assert.equal(clearedDirty, false, 'busy stopHere must not clear dirty');
+    assert.equal(left, false, 'busy stopHere must not call leave');
+
+    seg.startEndReplay(() => {}); // blocked, prepareReplayEnter not called
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true, 'busy startEndReplay keeps end card open');
+    assert.equal(seg.replayBackKeys, null, 'busy startEndReplay must not set replayBackKeys');
+    assert.equal(seg.consumeReplayRestore(false), null, 'busy startEndReplay must not leave segReplayRef');
+
+    // busy=false 但 startReplay 因 blockedStart() / 空队列没真正进入（未调用 prepareReplayEnter）
+    busyFlag = false;
+    seg.startEndReplay(() => {});
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true, 'blocked startEndReplay keeps end card open');
+    assert.equal(seg.replayBackKeys, null, 'blocked startEndReplay must not set replayBackKeys');
+    assert.equal(seg.consumeReplayRestore(false), null, 'blocked startEndReplay must not leave segReplayRef');
+
+    // 之后正常回听（直接调用 prepareReplayEnter）不能误显示「回到段末」
+    seg.prepareReplayEnter();
     markReplayActiveRef.current = true;
     ({ seg, clock } = render());
+    assert.equal(seg.replayBackKeys, null, 'later normal replay must not show segReplayBack');
+    markReplayActiveRef.current = false;
+
+    // 回到段末 -> 真正进入段末回听（startReplay 调用 prepareReplayEnter）
+    clock.seek(178.9, true);
+    video.currentTime = 179.05;
+    clock.checkClock();
+    ({ seg, clock } = render());
+    assert.equal(seg.cardOpen, true);
+    let startedQueue = null;
+    seg.startEndReplay(q => { startedQueue = q; seg.prepareReplayEnter(); markReplayActiveRef.current = true; });
+    ({ seg, clock } = render());
     assert.equal(seg.cardOpen, false);
+    assert.ok(seg.replayBackKeys, 'active segment replay exposes segReplayBack keys');
     assert.equal(startedQueue?.length, 1);
     const back = seg.consumeReplayRestore(false);
     assert.ok(back && back.segIndex === 0);
+    ({ seg, clock } = render());
+    assert.equal(seg.replayBackKeys, null, 'consuming restore clears segReplayBack');
     markReplayActiveRef.current = false;
     clock.seek(back.back, false);
     seg.restoreEndCardAt(back.segIndex);
@@ -423,11 +475,190 @@ const fakeT = (k, v) => {
     assert.equal(seg.cardOpen, false);
     assert.equal(video.currentTime, 190);
     assert.equal(seg.curSeg?.index, 1);
+
+    // Issue 4b: useWatchPlayback 真正进入看剧页且 startSec=0 时立刻 writePos(0)；kept=true 或 startSec>0 不写 0。
+    for (const [startSec, kept, expectZero] of [[0, false, true], [0, true, false], [120, false, false]]) {
+      H.__reset();
+      const writes = [];
+      const pbVideo = { currentTime: 0, duration: 210, paused: true, ended: false, playbackRate: 1, defaultPlaybackRate: 1, play() { return Promise.resolve(); } };
+      const pb = H.__render(() => H.useWatchPlayback({
+        recordId: 'p1', startSec, initialReplay: false, kept, lines, speed: 1,
+        videoRef: { current: pbVideo }, busy: () => false, turnHeld: { current: false }, markReplayActiveRef: { current: false },
+        markReplayCheckTick: () => {}, checkClock: () => false, seek: () => true, rawSeek: () => true,
+        readResumePos: () => 150, writePos: s => writes.push(s), condensedBlocked: () => true, onStartNormal: () => {},
+      }));
+      pb.onLoaded();
+      assert.deepEqual(writes, expectZero ? [0] : [], `startNormalPlayback(startSec=${startSec}, kept=${kept})`);
+    }
   } finally {
     H.__reset();
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCaf;
   }
+}
+
+// 9. 审查回归测试：WayBar 横排版菜单勾选态、WatchSegmentEndCard 居中定位与禁用、useHomeShelf「从头重看」不提前清零断点。
+{
+  clearStore();
+  const uiOut = join(tmpdir(), `segment-watch-ui-${process.pid}.mjs`);
+  await build({
+    stdin: {
+      contents: [
+        "export { default as WayBar } from './components/WayBar';",
+        "export { default as WatchSegmentEndCard } from './components/WatchSegmentEndCard';",
+        "export { useHomeShelf } from './components/useHomeShelf';",
+        "export { __reset, __render } from 'react';",
+      ].join('\n'),
+      resolveDir: '.',
+      loader: 'tsx',
+    },
+    bundle: true,
+    format: 'esm',
+    outfile: uiOut,
+    platform: 'node',
+    jsx: 'automatic',
+    logLevel: 'error',
+    plugins: [{
+      name: 'ui-stubs',
+      setup(b) {
+        b.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, a => ({ path: a.path === 'react' ? 'react-ui' : 'react-jsx', namespace: 'shim' }));
+        b.onResolve({ filter: /^@pro$|^@tauri-apps\// }, a => ({ path: a.path, namespace: 'tauri-stub' }));
+        b.onLoad({ filter: /^react-jsx$/, namespace: 'shim' }, () => ({
+          loader: 'js',
+          contents: `
+            export const Fragment = Symbol.for('react.fragment');
+            export const jsx = (type, props, key) => ({ type, props: props || {}, key });
+            export const jsxs = jsx;
+          `,
+        }));
+        b.onLoad({ filter: /^react-ui$/, namespace: 'shim' }, () => ({
+          loader: 'js',
+          contents: `
+            let states = [], refs = [], memos = [], cbs = [], effects = [], si = 0, ri = 0, mi = 0, ci = 0, ei = 0;
+            const same = (a, b) => !!a && !!b && a.length === b.length && a.every((d, k) => Object.is(d, b[k]));
+            export const __reset = () => { states = []; refs = []; memos = []; cbs = []; effects = []; si = ri = mi = ci = ei = 0; };
+            export const __render = (fn) => { si = ri = mi = ci = ei = 0; return fn(); };
+            export const Fragment = Symbol.for('react.fragment');
+            export const createElement = (type, props, ...children) => ({ type, props: { ...(props || {}), children: children.length <= 1 ? children[0] : children } });
+            export const useState = init => { const i = si++; if (!(i in states)) states[i] = typeof init === 'function' ? init() : init; return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; };
+            export const useRef = init => { const i = ri++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; };
+            export const useMemo = (fn, deps) => { const i = mi++; if (memos[i] && same(deps, memos[i].deps)) return memos[i].val; const val = fn(); memos[i] = { val, deps }; return val; };
+            export const useCallback = (fn, deps) => { const i = ci++; if (cbs[i] && same(deps, cbs[i].deps)) return cbs[i].fn; cbs[i] = { fn, deps }; return fn; };
+            export const useEffect = (cb, deps) => { const i = ei++; effects[i] = { cb, deps }; };
+            export const useSyncExternalStore = (_s, g) => g();
+            export const useContext = () => null;
+            export const createContext = v => ({ Provider: () => null, _v: v });
+            export const forwardRef = fn => fn;
+            export const memo = fn => fn;
+            export default { Fragment, createElement, useState, useRef, useMemo, useCallback, useEffect, useSyncExternalStore, useContext, createContext, forwardRef, memo };
+          `,
+        }));
+        b.onLoad({ filter: /.*/, namespace: 'tauri-stub' }, a => ({
+          contents: a.path === '@pro'
+            ? 'export const Reader = () => null, Listen = () => null, cancelTrans = async () => {};'
+            : a.path === '@tauri-apps/plugin-http'
+              ? 'export const fetch = globalThis.fetch;'
+              : 'export const convertFileSrc = p => p, invoke = async () => {}, homeDir = async () => "", join = async (...p) => p.join("/"), getCurrentWebview = () => ({}), getCurrentWindow = () => ({}), listen = async () => () => {}, open = async () => null, save = async () => null, openUrl = async () => {}, revealItemInDir = async () => {}, exists = async () => false, readFile = async () => new Uint8Array(), readTextFile = async () => "", check = async () => null, relaunch = async () => {}, getVersion = async () => "0.0.0";',
+        }));
+      },
+    }],
+  });
+  const U = await import(uiOut);
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type(node.props || {}));
+    const ch = node.props?.children;
+    return { ...node, props: { ...(node.props || {}), children: ch !== undefined ? expand(ch) : undefined } };
+  };
+  const findAll = (node, pred, acc = []) => {
+    if (!node || typeof node !== 'object') return acc;
+    if (Array.isArray(node)) { node.forEach(n => findAll(n, pred, acc)); return acc; }
+    if (pred(node)) acc.push(node);
+    const ch = node.props?.children;
+    if (ch !== undefined) findAll(ch, pred, acc);
+    return acc;
+  };
+  const fakeEvent = () => ({ currentTarget: { blur() {} } });
+
+  // 9a. WayBar cinema/light 下拉菜单在非 watch 页不误标当前、点击可触发 onSelect；在 watch 页保持原行为。
+  const recWay = vid('w1', [sub(1, 0, 10)]);
+  for (const [cur, variant, segOn] of [
+    ['dict', 'cinema', false],
+    ['dict', 'cinema', true],
+    ['read', 'light', false],
+    ['watch', 'cinema', false],
+    ['watch', 'cinema', true],
+  ]) {
+    clearStore();
+    M.recordWayChoice(segOn ? 'segment' : 'watch', recWay.id);
+    U.__reset();
+    const calls = [];
+    const props = {
+      current: cur, record: recWay, hasReader: true, hasListen: false, variant, segment: segOn,
+      onSelect: (w, o) => calls.push([w, o]),
+    };
+    let tree = U.__render(() => U.WayBar(props));
+    const trigger = findAll(tree, n => n.type === 'button' && n.props['aria-haspopup'] === 'menu')[0];
+    assert.ok(trigger, `WayBar(${cur},${variant}) has watch menu trigger`);
+    trigger.props.onClick(fakeEvent());
+    tree = U.__render(() => U.WayBar(props));
+    const items = findAll(tree, n => n.type === 'button' && n.props.role === 'menuitemradio');
+    assert.equal(items.length, 2, 'watch menu has 2 items');
+    const [fullItem, segItem] = items;
+    if (cur !== 'watch') {
+      assert.equal(fullItem.props['aria-checked'], false, `WayBar(${cur},${variant},seg=${segOn}) full must not be checked`);
+      assert.equal(segItem.props['aria-checked'], false, `WayBar(${cur},${variant},seg=${segOn}) seg must not be checked`);
+      (segOn ? segItem : fullItem).props.onClick(fakeEvent());
+      assert.deepEqual(calls, [['watch', { segment: segOn, explicit: true }]], `WayBar(${cur},${variant},seg=${segOn}) clicking preferred item must switch`);
+    } else {
+      assert.equal(fullItem.props['aria-checked'], !segOn);
+      assert.equal(segItem.props['aria-checked'], segOn);
+      (segOn ? segItem : fullItem).props.onClick(fakeEvent());
+      assert.equal(calls.length, 0, 'WayBar(watch) clicking active item does nothing');
+      (segOn ? fullItem : segItem).props.onClick(fakeEvent());
+      assert.deepEqual(calls, [['watch', { segment: !segOn, explicit: true }]], 'WayBar(watch) clicking other item switches');
+    }
+  }
+
+  // 9b. WatchSegmentEndCard 外层改为 absolute（跟随视频区居中，不压侧栏），支持 disabled 传给所有按钮。
+  U.__reset();
+  const seg0 = { index: 0, start: 0, end: 100, firstLine: 0, lastLine: 1, lineCount: 2 };
+  const cardTree = expand(U.__render(() => U.WatchSegmentEndCard({
+    segment: seg0, markCount: 2, disabled: true,
+    onReplayMarks: () => {}, onReplayAll: () => {}, onNext: () => {}, onStopHere: () => {},
+  })));
+  const outerCls = String(cardTree.props?.className ?? '');
+  assert.ok(/\babsolute\b/.test(outerCls) && !/\bfixed\b/.test(outerCls), `WatchSegmentEndCard outer must be absolute not fixed, got: ${outerCls}`);
+  const cardBtns = findAll(cardTree, n => n.type === 'button');
+  assert.equal(cardBtns.length, 4, 'WatchSegmentEndCard renders 4 buttons when markCount > 0');
+  assert.ok(cardBtns.every(b => b.props.disabled === true), 'WatchSegmentEndCard disables all 4 buttons when disabled=true');
+
+  // 9c. useHomeShelf「从头重看」在 onOpenWay 真正进入看剧页前不得清零分段断点。
+  clearStore();
+  const doneVid = vid('d1', [sub(1, 0, 10), sub(2, 310, 320)]);
+  M.recordWayChoice('segment', doneVid.id);
+  M.setSegmentPos(doneVid.id, 310);
+  store.linguaclip_home_shelf = JSON.stringify({ pin: {}, hide: {}, arch: {}, done: { d1: Date.now() } });
+  const posInsideOpen = [];
+  U.__reset();
+  const shelf = U.__render(() => U.useHomeShelf({
+    hasReader: true,
+    records: [doneVid],
+    onPin: () => {},
+    shelfPosition: new Map(),
+    back: 'home',
+    resumeLabel: () => '继续分段看',
+    onResume: () => {},
+    onOpenWay: (v, way, sec) => { posInsideOpen.push([way, sec, M.getSegmentPos(v.id)]); },
+  }));
+  const [resumeBtn] = shelf.actsFor(doneVid, 'resume');
+  resumeBtn.run();
+  const rewatchItem = shelf.menuItems(doneVid).find(it => it.label === '从头重看' || it.label === 'Watch again from the start');
+  assert.ok(rewatchItem, 'done video menu contains 从头重看');
+  rewatchItem.onClick();
+  assert.deepEqual(posInsideOpen, [['watch', 0, 310], ['watch', 0, 310]], 'segment pos must NOT be zeroed before onOpenWay enters WatchPage');
+  assert.equal(M.getSegmentPos(doneVid.id), 310, 'cancelling missing-video dialog preserves segment pos');
 }
 
 console.log('test-segment-watch: all passed');

@@ -212,7 +212,7 @@ await test('retry: memory only — zero writes to schedule / log / level, failur
   assert.equal(w.item.retry, null, 'a late retry grade after leaving lands nowhere');
   assert.equal(m.snap(m.ids[0]), before, 'zero writes');
   assert.equal(H.canRetry(w.item), false, 'at most once');
-  assert.match(src('components/ReviewSession.tsx'), /if \(!firstDone\(exprCtrl\.item\)\) deferCard/, 'mixed review defers only an unfinished first answer');
+  assert.match(src('components/ReviewSession.tsx'), /if \(!exprCtrl\.settled\(\)\) deferCard/, 'mixed review defers only an unfinished first answer');
 });
 
 await test('level: tick only for a qualified first answer; written only on 下一题, once; flip clears it; same step reuses the backup (no request)', async () => {
@@ -380,6 +380,16 @@ await test('Esc held down (repeat) is swallowed at every layer; IME 229 never cl
   assert.match(ask, /if \(e\.repeat\)/, 'follow-up: repeat swallowed');
   assert.match(src('components/ExprWriteSession.tsx'), /act === 'hold'/);
   assert.match(src('components/ReviewSession.tsx'), /act === 'quit' \|\| act === 'closeAsk'\) return false/);
+});
+
+await test('跳过 works while the answer is being checked (both entries): the request is dropped, the mix defers it', () => {
+  const parts = src('components/ExprWriteParts.tsx'), rs = src('components/ReviewSession.tsx'), hook = src('hooks/useExprWrite.ts');
+  const skipBtn = parts.match(/<Btn [^>]*onClick=\{onSkip\}[^>]*>/)?.[0] ?? '';
+  assert.ok(skipBtn, 'skip button found');
+  assert.doesNotMatch(skipBtn, /disabled/, 'skip is never disabled while checking');
+  assert.match(hook, /if \(settledRef\.current\) return false;\s*abort\.current\?\.abort\(\);\s*\+\+seq\.current;/, 'drop aborts and makes a late grade stale (behaviour: test-expr-write-race.mjs)');
+  assert.match(hook, /const skip = useCallback\(\(\) => \{ if \(skipItem\(core\)\) \{ setUndo\(null\); go\(i \+ 1\); \} \}/, 'standalone skip drops first');
+  assert.match(rs, /if \(!skipItem\(exprCtrl, \(\) => \{ deferNow\(\);/, 'mix skip: dropped, then deferred (not done)');
 });
 
 await test('UI wiring: scene inside the pick scope after grading; notes pick the fix; marks carry why/fix to 问 AI; strong retry under its note only', () => {

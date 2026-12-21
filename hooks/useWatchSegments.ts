@@ -53,6 +53,7 @@ export function useWatchSegments(opts: {
   const [endSegIdx, setEndSegIdx] = useState<number | null>(null);
   const endSegOpenRef = useRef(false);
   const segReplayRef = useRef<{ segIndex: number; end: number } | null>(null);
+  const pendingSegReplayRef = useRef<{ segIndex: number; end: number } | null>(null);
   const [segReplayActive, setSegReplayActive] = useState(false);
 
   const setCurSeg = useCallback((idx: number) => {
@@ -136,36 +137,44 @@ export function useWatchSegments(opts: {
     [endSeg, opts.marks, segments],
   );
 
-  const replayAll = useCallback((seek: (sec: number, play?: boolean) => void) => {
-    if (!endSeg) return;
+  const replayAll = useCallback((seek: (sec: number, play?: boolean) => boolean | void) => {
+    if (!endSeg || opts.busy()) return;
+    if (seek(endSeg.start, true) === false) return;
     setEndCard(null);
-    seek(endSeg.start, true);
-  }, [endSeg, setEndCard]);
+  }, [endSeg, opts, setEndCard]);
 
-  const nextSegment = useCallback((seek: (sec: number, play?: boolean) => void) => {
-    if (!endSeg || !endNextSeg) return;
+  const nextSegment = useCallback((seek: (sec: number, play?: boolean) => boolean | void) => {
+    if (!endSeg || !endNextSeg || opts.busy()) return;
+    if (seek(endNextSeg.start, true) === false) return;
     setEndCard(null);
-    seek(endNextSeg.start, true);
-  }, [endSeg, endNextSeg, setEndCard]);
+  }, [endSeg, endNextSeg, opts, setEndCard]);
 
   const stopHere = useCallback((args: { clearDirty: () => void; leave: () => void }) => {
-    if (!endSeg || !endNextSeg) return;
+    if (!endSeg || !endNextSeg || opts.busy() || opts.markReplayActiveRef.current) return;
     setSegmentPos(opts.record.id, endNextSeg.start);
     setFar(advanceSegmentFar(opts.record.id, endSeg.end));
     args.clearDirty();
     setEndCard(null);
     args.leave();
-  }, [endSeg, endNextSeg, opts.record.id, setEndCard]);
+  }, [endSeg, endNextSeg, opts, setEndCard]);
 
+  // 仅在 startReplay 真正进入回听（调用 prepareReplayEnter）时提交 segReplayRef 与关卡，避免被 busy / blockedStart 拦下后残留状态。
   const startEndReplay = useCallback((startReplay: (q: WatchMark[]) => void) => {
-    if (!endSeg || endMarks.length === 0) return;
-    segReplayRef.current = { segIndex: endSeg.index, end: endSeg.end };
-    setSegReplayActive(true);
-    setEndCard(null);
-    startReplay(endMarks);
-  }, [endSeg, endMarks, setEndCard]);
+    if (!endSeg || endMarks.length === 0 || opts.busy() || opts.markReplayActiveRef.current || opts.turnHeld.current) return;
+    pendingSegReplayRef.current = { segIndex: endSeg.index, end: endSeg.end };
+    try {
+      startReplay(endMarks);
+    } finally {
+      pendingSegReplayRef.current = null;
+    }
+  }, [endSeg, endMarks, opts]);
 
   const prepareReplayEnter = useCallback(() => {
+    if (pendingSegReplayRef.current) {
+      segReplayRef.current = pendingSegReplayRef.current;
+      pendingSegReplayRef.current = null;
+      setSegReplayActive(true);
+    }
     setEndCard(null);
   }, [setEndCard]);
 
