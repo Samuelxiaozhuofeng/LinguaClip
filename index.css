@@ -18,6 +18,17 @@
   --c-accent: 232 73 43;        /* #E8492B */
   --c-accent-soft: 253 236 232; /* #FDECE8 */
   --c-accent-ink: 138 46 27;    /* #8A2E1B: text on bg-accent-soft */
+  /* Feedback semantics (docs/theme.md; only the writing teacher's notes): tone = text / underline / rule, soft = its fill. */
+  --c-ok: 17 104 77;            /* #11684D green: used right */
+  --c-ok-soft: 220 244 232;     /* #DCF4E8 */
+  --c-bad: 176 35 54;           /* #B02336 red: must change */
+  --c-bad-soft: 255 227 230;    /* #FFE3E6 */
+  --c-warn: 146 76 10;          /* #924C0A orange: off the task */
+  --c-warn-soft: 255 237 205;   /* #FFEDCD */
+  --c-polish: 50 82 163;        /* #3252A3 blue: optional polish */
+  --c-polish-soft: 228 235 255; /* #E4EBFF */
+  --c-learn: 116 65 160;        /* #7441A0 purple: worth learning */
+  --c-learn-soft: 240 230 252;  /* #F0E6FC */
   --shadow-card: 0 1px 3px rgba(0,0,0,.08);
   --shadow-lift: 0 16px 40px rgba(0,0,0,.14);
   --shadow-sheet: 0 16px 40px rgba(0,0,0,.12);
@@ -46,6 +57,16 @@ html.dark {
   --c-accent: 232 73 43;        /* unchanged */
   --c-accent-soft: 58 32 26;    /* #3A201A */
   --c-accent-ink: 245 158 139;  /* #F59E8B: text on bg-accent-soft (>= 4.5:1) */
+  --c-ok: 111 214 168;          /* #6FD6A8 */
+  --c-ok-soft: 23 53 40;        /* #173528 */
+  --c-bad: 255 138 149;         /* #FF8A95 */
+  --c-bad-soft: 67 28 34;       /* #431C22 */
+  --c-warn: 243 178 107;        /* #F3B26B */
+  --c-warn-soft: 61 42 20;      /* #3D2A14 */
+  --c-polish: 157 180 255;      /* #9DB4FF */
+  --c-polish-soft: 31 42 74;    /* #1F2A4A */
+  --c-learn: 207 163 245;       /* #CFA3F5 */
+  --c-learn-soft: 51 34 74;     /* #33224A */
   --shadow-card: 0 1px 3px rgba(0,0,0,.5);
   --shadow-lift: 0 16px 40px rgba(0,0,0,.55);
   --shadow-sheet: 0 16px 40px rgba(0,0,0,.5);

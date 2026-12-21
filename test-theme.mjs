@@ -39,7 +39,17 @@ assert.equal(Object.keys(dark).length, Object.keys(light).length, '深色 / 浅�
 assert.ok(contrast(light['c-accent-ink'], light['c-accent-soft']) >= 4.5, '浅色 accent-ink 在 accent-soft 上对比度不足 4.5:1');
 assert.ok(contrast(dark['c-accent-ink'], dark['c-accent-soft']) >= 4.5, '深色 accent-ink 在 accent-soft 上对比度不足 4.5:1');
 
+// Feedback semantic colours (docs/theme.md): each tone readable on its soft fill and on the page, light and dark.
+for (const k of ['ok', 'bad', 'warn', 'polish', 'learn']) {
+  for (const [name, set] of [['浅色', light], ['深色', dark]]) {
+    assert.ok(set[`c-${k}`] && set[`c-${k}-soft`], `${name}缺 --c-${k} / --c-${k}-soft`);
+    assert.ok(contrast(set[`c-${k}`], set[`c-${k}-soft`]) >= 4.5, `${name} ${k} 在 ${k}-soft 上对比度不足 4.5:1`);
+    assert.ok(contrast(set[`c-${k}`], set['c-page']) >= 4.5, `${name} ${k} 在 page 上对比度不足 4.5:1`);
+  }
+}
+const SEM = ['ok', 'ok-soft', 'bad', 'bad-soft', 'warn', 'warn-soft', 'polish', 'polish-soft', 'learn', 'learn-soft'];
 const tw = fs.readFileSync('tailwind.config.js', 'utf8');
+for (const k of SEM) assert.ok(tw.includes(`rgb(var(--c-${k}) / <alpha-value>)`), `tailwind 语义色 ${k} 没走变量`);
 for (const k of Object.keys(ORIGINAL)) {
   assert.ok(tw.includes(`rgb(var(--c-${k}) / <alpha-value>)`), `tailwind 颜色 ${k} 没走变量`);
 }

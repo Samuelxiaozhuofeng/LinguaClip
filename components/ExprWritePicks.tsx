@@ -1,6 +1,7 @@
-// 批改后的点词与拖选共用一张浮卡。选词、短义及撤销凭据只在这次作答内共享。
+// 批改后的点词与拖选共用一张浮卡（短义 + 加入表达 / 词卡 + 问 AI）。选词、短义及撤销凭据只在这次作答内共享。
+// 选区落在要改的片段（× / 偏题批注）里只给「问 AI」，不收藏错误示范；落在批注里时把那条的原因 / 改法一起带给「问 AI」（话题仍是用户选的那段）。
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Loader2, Plus, X } from 'lucide-react';
+import { Check, Loader2, MessageCircle, Plus, X } from 'lucide-react';
 import { usePhraseDrag } from '../hooks/usePhraseDrag';
 import { useLang, useT } from '../utils/i18n';
 import { tokenizeText, TokenType } from '../utils/textTokenizer';
@@ -8,10 +9,14 @@ import { normBase } from '../utils/speakDrill/exprModel';
 import { lookupPick, type PickItem } from '../utils/exprWrite/mining';
 import { hasPick, keepPick, releasePick } from '../utils/exprWrite/keep';
 import { Btn, Card } from './ui';
+import { useAsk } from './ExprAsk';
 
 type Kind = 'expr' | 'word';
 type Saved = { busy?: boolean; done?: boolean; failed?: boolean; undo?: () => Promise<void> };
-type Choice = { text: string; context: string; anchor: HTMLElement; item?: PickItem };
+// note: the teacher's why / fix of the note the selection falls in — it goes with 问 AI (the selection itself stays the topic).
+type Choice = { text: string; context: string; anchor: HTMLElement; item?: PickItem; askOnly?: boolean; note?: { why?: string; fix?: string } };
+// A span marked on a line: its look, whether picks inside it are ask-only (a piece that must change), and its note's why / fix.
+export type TextMark = { at: number; len: number; cls: string; askOnly?: boolean; kind?: string; why?: string; fix?: string };
 type Picks = {
   open: (choice: Choice) => void;
   save: (kind: Kind, item: PickItem) => void;
@@ -103,7 +108,7 @@ export function PickScope({ lang, answer, fixed, picks, children }: {
   );
 }
 
-export function PickText({ text, context, mark }: { text: string; context?: string; mark?: { at: number; len: number } }) {
+export function PickText({ text, context, mark, marks }: { text: string; context?: string; mark?: { at: number; len: number }; marks?: TextMark[] }) {
   const picks = useContext(PicksContext);
   const row = useRef<HTMLSpanElement>(null);
   const tokens = tokenizeText(text);
@@ -112,11 +117,21 @@ export function PickText({ text, context, mark }: { text: string; context?: stri
   const [start, setStart] = useState<number | null>(null);
 
   const button = (i: number) => row.current?.querySelector<HTMLButtonElement>(`[data-phrase-i="${i}"]`);
+  const spans: TextMark[] = [...(marks ?? []), ...(mark && mark.at >= 0 && mark.len > 0 ? [{ ...mark, cls: 'bg-ok-soft text-ok rounded-sm' }] : [])];
+  const offsets: number[] = [];
+  tokens.reduce((o, tk) => { offsets.push(o); return o + tk.value.length; }, 0);
+  const markAt = (from: number, to: number) => spans.find(m => from < m.at + m.len && to > m.at);
   function select(a: number, b: number) {
     const anchor = button(b);
     if (!anchor) return;
-    const run = tokens.slice(Math.min(a, b), Math.max(a, b) + 1).map(x => x.value).join('');
-    picks?.open({ text: run, context: context || text, anchor });
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    const run = tokens.slice(lo, hi + 1).map(x => x.value).join('');
+    const from = offsets[lo] ?? 0, to = from + run.length;
+    const hit = spans.filter(m => from < m.at + m.len && to > m.at);
+    const askOnly = hit.some(m => m.askOnly);
+    const n = hit.find(m => m.askOnly && (m.why || m.fix)) ?? hit.find(m => m.why || m.fix);
+    const note = n ? { ...(n.why ? { why: n.why } : {}), ...(n.fix ? { fix: n.fix } : {}) } : undefined;
+    picks?.open({ text: run, context: context || text, anchor, askOnly, ...(note ? { note } : {}) });
     setStart(null);
   }
   const { bind, inSel } = usePhraseDrag(select);
@@ -128,8 +143,7 @@ export function PickText({ text, context, mark }: { text: string; context?: stri
       {tokens.map(({ index, value, type }) => {
         const from = offset;
         offset += value.length;
-        const marked = mark && from < mark.at + mark.len && offset > mark.at;
-        const hl = marked ? 'bg-accent-soft text-accent-ink' : '';
+        const hl = markAt(from, offset)?.cls ?? '';
         if (type !== TokenType.WORD) return <span key={index} className={hl}>{value}</span>;
         const i = words.findIndex(w => w.index === index);
         const selected = inSel(index) || (start !== null && index >= Math.min(active, start) && index <= Math.max(active, start));
@@ -199,10 +213,13 @@ function PickPopover({ choice, lang, full, close, onLookup }: {
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ choice: Choice; item?: PickItem; expr?: boolean; word?: boolean }>();
   const { anchor, text, context } = choice;
-  const blocked = text.length > 80 || full.includes(normBase(text));
+  const ask = useAsk();
+  const askOnly = !!choice.askOnly;
+  const note = choice.note;
+  const blocked = !askOnly && (text.length > 80 || full.includes(normBase(text)));
   const ready = result?.choice === choice ? result : null;
   useEffect(() => {
-    if (blocked) return;
+    if (blocked || askOnly) return;
     const ac = new AbortController();
     const job = choice.item ? Promise.resolve(choice.item) : lookupPick(lang, text, context, ui, ac.signal);
     job.then(async item => {
@@ -235,8 +252,10 @@ function PickPopover({ choice, lang, full, close, onLookup }: {
     resize.observe(box);
     function outside(e: Event) { if (!box.contains(e.target as Node)) close(); }
     function escape(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || e.isComposing) return;
-      e.preventDefault(); e.stopPropagation(); closeAndRestore();
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return; // an input method is composing
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return; // held down: one press closes only the card
+      closeAndRestore();
     }
     document.addEventListener('keydown', escape, true);
     document.addEventListener('pointerdown', outside, true);
@@ -263,13 +282,18 @@ function PickPopover({ choice, lang, full, close, onLookup }: {
           <Btn square flat size="sm" aria-label={t('common.close')} onClick={closeAndRestore}><X size={14} /></Btn>
         </div>
         <div role="status" className="text-sm text-mute break-words">
-          {blocked ? t('ew.pickShorter') : !ready ? t('ew.looking') : ready.item ? ready.item.meaning :
+          {askOnly ? t('ew.pickAskOnly') : blocked ? t('ew.pickShorter') : !ready ? t('ew.looking') : ready.item ? ready.item.meaning :
             <button type="button" className="underline underline-offset-2" onClick={() => { setResult(undefined); setRetry(v => v + 1); }}>{t('ew.lookupRetry')}</button>}
         </div>
-        {ready?.item && <div className="mt-3 flex gap-2 flex-wrap items-center">
-          <SavePick kind="expr" item={ready.item} existing={ready.expr} />
-          <SavePick kind="word" item={ready.item} existing={ready.word} />
-        </div>}
+        <div className="mt-3 flex gap-2 flex-wrap items-center">
+          {!askOnly && ready?.item && <>
+            <SavePick kind="expr" item={ready.item} existing={ready.expr} />
+            <SavePick kind="word" item={ready.item} existing={ready.word} />
+          </>}
+          {ask && text.length <= 120 && <Btn size="sm" flat data-ew-ask-open onClick={() => { close(); ask.open({ text, ...note }); }}>
+            <MessageCircle size={13} /> {t('ew.askAi')}
+          </Btn>}
+        </div>
       </Card>
     </div>
   );

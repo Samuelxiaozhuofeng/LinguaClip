@@ -1,11 +1,13 @@
 // 「我想表达 · 写一句」的情境（docs/expr-write.md「情境」）：按目标说法、干净短义、原句与至多前后各一行上下文、用户水平出一个
-// 简单明确的互动情境；模型输出逐字段校验 + 防泄题（不许含目标说法与原句），作废就用本地兜底；屏上的短义也过同一道防泄题（cueMeaning）。
+// 简单明确的互动情境，同一次请求顺带一个备用情境（只给「再练」用，同一说法 / 教学点 / 难度、换个情境）；模型输出逐字段校验 + 防泄题
+// （不许含目标说法与原句），作废就用本地兜底，备用不合格只丢备用；屏上的短义也过同一道防泄题（cueMeaning）。
 // 缓存在 localStorage（LOCAL_ONLY，可丢弃、有界、不进备份同步），键 = 表达 id + 签名；同一表达同时只发一个请求。
 import { chat, type ChatOptions, type ChatResult } from '../aiClient';
 import { EXPR_MAX_LEVEL, normBase } from '../speakDrill/exprModel';
 
 export type SceneAvoid = { situation?: string; partner?: string; task?: string };
-export type Scene = { situation: string; partner?: string; task: string; challenge?: string; ai: boolean };
+export type SceneCore = { situation: string; partner?: string; task: string; challenge?: string };
+export type Scene = SceneCore & { ai: boolean; backup?: SceneCore }; // backup: the retry's other setting (optional; old cache has none)
 export type SceneInput = {
   id: string; lang: string; base: string; text: string; meaning: string;
   line?: string; context?: string[]; level?: string | null; ui: 'zh' | 'en';
@@ -25,7 +27,7 @@ export const clampStep = (n?: number): number =>
   typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(EXPR_MAX_LEVEL, Math.floor(n))) : 0;
 export const sceneSig = (i: Pick<SceneInput, 'base' | 'text' | 'meaning' | 'level' | 'ui' | 'step' | 'round'>) =>
   [normBase(i.base), normBase(i.text), i.meaning.trim(), i.level ?? '', i.ui, String(clampStep(i.step)), i.round ?? ''].join('\u0001');
-export const avoidOf = (s?: Scene | null): SceneAvoid | undefined =>
+export const avoidOf = (s?: SceneCore | null): SceneAvoid | undefined =>
   s && s.task ? { ...(s.situation ? { situation: s.situation } : {}), ...(s.partner ? { partner: s.partner } : {}), task: s.task } : undefined;
 
 // A clean short meaning from a dictionary / AI gloss: no markup, the first sense before a semicolon, at most 60 characters.
@@ -104,14 +106,29 @@ export function scenePrompt(i: SceneInput): string {
     avoid ? 'Write a DIFFERENT everyday setting and task from the previous prompt inside <data>. Do NOT reuse or lightly rephrase it.' : '',
     `Rules: "situation" (1–2 short sentences) and "task" (one short sentence saying precisely what to express) are in ${ui}. "partner" is optional: one short line the other person says, in ${i.lang}, simple for the level.`,
     step > 0 ? `"challenge" (required for step > 0): one short phrase in ${ui} naming this item's concrete extra twist (e.g. comparing today with usual), without giving any ${i.lang} words.` : '',
+    '"backup": a SECOND, clearly different everyday setting with the same fields, for one extra try: same expression, same meaning and teaching point, same difficulty step, but a different situation and task.',
     'NEVER write the target expression, any form of it, or the original line in any field. Do not give the answer.',
     step > 0
-      ? 'Reply with JSON only: {"situation":"...","partner":"...","task":"...","challenge":"..."}'
-      : 'Reply with JSON only: {"situation":"...","partner":"...","task":"..."}',
+      ? 'Reply with JSON only: {"situation":"...","partner":"...","task":"...","challenge":"...","backup":{"situation":"...","partner":"...","task":"...","challenge":"..."}}'
+      : 'Reply with JSON only: {"situation":"...","partner":"...","task":"...","backup":{"situation":"...","partner":"...","task":"..."}}',
   ].filter(Boolean).join('\n');
 }
 
+// One set of fields → a clean scene core, or null (no task, leaks, or repeats one of `avoid`). A leaking partner line is dropped.
+export function sceneCore(r: unknown, t: Pick<SceneInput, 'base' | 'text' | 'line'>, step: number | undefined, avoid: readonly (SceneAvoid | undefined)[] = []): SceneCore | null {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+  const o = r as Record<string, unknown>;
+  const situation = clip(o.situation, 240), task = clip(o.task, 160);
+  let partner = clip(o.partner, 160);
+  const challenge = clampStep(step) > 0 ? clip(o.challenge, 140) : '';
+  if (!task || leaks(situation, t) || leaks(task, t) || (challenge && leaks(challenge, t))) return null;
+  if (avoid.some(a => repeatsScene({ situation, task }, a))) return null;
+  if (partner && leaks(partner, t)) partner = '';
+  return { situation, ...(partner ? { partner } : {}), task, ...(challenge ? { challenge } : {}) };
+}
+
 // Model output → a scene, or null (wrong shape, empty, repeats the avoided prompt, or gives the answer away).
+// The backup is checked the same way and must differ from the main scene and `avoid`; a bad backup is only dropped.
 export function parseScene(content: string, t: Pick<SceneInput, 'base' | 'text' | 'line'>, opts?: { avoid?: SceneAvoid; step?: number }): Scene | null {
   let o: unknown;
   try {
@@ -119,15 +136,10 @@ export function parseScene(content: string, t: Pick<SceneInput, 'base' | 'text' 
     const m = (fence ? fence[1] : content).match(/\{[\s\S]*\}/);
     o = m ? JSON.parse(m[0]) : null;
   } catch { return null; }
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-  const r = o as Record<string, unknown>;
-  const situation = clip(r.situation, 240), task = clip(r.task, 160);
-  let partner = clip(r.partner, 160);
-  const challenge = clampStep(opts?.step) > 0 ? clip(r.challenge, 140) : '';
-  if (!task || leaks(situation, t) || leaks(task, t) || (challenge && leaks(challenge, t))) return null;
-  if (repeatsScene({ situation, task }, opts?.avoid)) return null;
-  if (partner && leaks(partner, t)) partner = '';
-  return { situation, ...(partner ? { partner } : {}), task, ...(challenge ? { challenge } : {}), ai: true };
+  const main = sceneCore(o, t, opts?.step, [opts?.avoid]);
+  if (!main) return null;
+  const backup = sceneCore((o as Record<string, unknown>).backup, t, opts?.step, [opts?.avoid, avoidOf(main)]);
+  return { ...main, ai: true, ...(backup ? { backup } : {}) };
 }
 
 type Cached = { s: string; at: number; v: Scene };
@@ -153,7 +165,31 @@ export function cachedScene(i: SceneInput): Scene | null {
   const v = c.v, partner = typeof v.partner === 'string' && !leaks(v.partner, i) ? v.partner : '';
   const challenge = clampStep(i.step) > 0 && typeof v.challenge === 'string' ? clip(v.challenge, 140) : '';
   if (!v.task.trim() || leaks(v.task, i) || leaks(v.situation, i) || (challenge && leaks(challenge, i))) return null;
-  return { situation: v.situation, ...(partner ? { partner } : {}), task: v.task, ...(challenge ? { challenge } : {}), ai: true };
+  const main: SceneCore = { situation: v.situation, ...(partner ? { partner } : {}), task: v.task, ...(challenge ? { challenge } : {}) };
+  const backup = v.backup ? sceneCore(v.backup, i, i.step, [avoidOf(main)]) : null; // old cache: none (再练 hidden or calibrated by the grade)
+  return { ...main, ai: true, ...(backup ? { backup } : {}) };
+}
+
+// 「下一题」at the same difficulty without using the backup: it becomes the next prompt as is (zero requests).
+// A changed difficulty (another signature) never gets it. Returns whether it was stored.
+export function reuseBackup(next: SceneInput, s: Scene | null | undefined, now = Date.now()): boolean {
+  if (!s?.ai || !s.backup || cachedScene(next)) return false;
+  const core = sceneCore(s.backup, next, next.step, [next.avoid, avoidOf(s)]);
+  if (!core) return false;
+  storeScene(next, { ...core, ai: true }, now);
+  return !!cachedScene(next);
+}
+// Undo of that 下一题: drop the prompt it stored — only if the entry is still exactly that one (same signature, same write time);
+// another signature or a newer entry is left alone. Returns whether it was dropped.
+export function forgetReused(next: SceneInput, at: number): boolean {
+  try {
+    const all = readAll();
+    const c = all[next.id];
+    if (!c || c.s !== sceneSig(next) || c.at !== at) return false;
+    delete all[next.id];
+    localStorage.setItem(SCENE_KEY, JSON.stringify(all));
+    return true;
+  } catch { return false; }
 }
 function storeScene(i: SceneInput, v: Scene, now = Date.now()) {
   try {

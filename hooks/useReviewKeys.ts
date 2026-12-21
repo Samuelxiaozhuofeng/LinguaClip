@@ -27,6 +27,7 @@ export interface ReviewKeyBindings {
   canRemove: boolean;
   isWord: boolean;
   isExpr?: boolean; // when an expression writing item is showing, all card shortcuts are isolated (only Esc quits)
+  exprKey?: (e: KeyboardEvent) => boolean; // the expression item's own keys (utils/exprWrite/keys.ts): true = handled
   playWord: () => void;
   maskId: string | null | undefined;
   // A listening card (docs/relisten.md 3b): 1 / 3 pick (and turn; picking again changes it), Enter = next once picked,
@@ -43,8 +44,10 @@ export function useReviewKeys(bindings: ReviewKeyBindings) {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return; // Esc / Enter inside a Japanese input method
       const k = keys.current;
-      // The selection popover handles Escape at document capture before the session closes.
-      if (k.isExpr && e.key === 'Escape' && k.rootRef.current?.querySelector?.('[data-ew-popover]')) return;
+      // The pick card and the follow-up box handle Escape themselves at document capture, before the session closes.
+      if (k.isExpr && e.key === 'Escape' && k.rootRef.current?.querySelector?.('[data-ew-popover],[data-ew-ask]')) return;
+      // An expression item's own keys first (Enter next / submit, R retry, Esc leaves the extra try); IME is filtered above.
+      if (k.isExpr && k.exprKey?.(e)) { e.preventDefault(); e.stopPropagation(); return; }
       const inside = k.rootRef.current?.contains(e.target as Node);
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // While typing in a sentence card's blank only ⌘ keys and Esc count here.

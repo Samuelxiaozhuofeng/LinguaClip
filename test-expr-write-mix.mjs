@@ -272,8 +272,12 @@ await test('full lo habitual progression: level up → background prefetch (resp
   await until(() => render().item?.phase === 'graded');
   w = render();
   assert.equal(w.item.days, 3, 'schedule preview: 3 days');
-  // Click 下次加点难度 → immediately advances, saves level 1, prefetches step 1 in background.
-  w.levelUp();
+  // Tick 下次加难度 → nothing written yet; 下一题 → advances, saves level 1, prefetches step 1 in background.
+  w.toggleLevel(); w = render();
+  assert.equal(w.item.levelPick, true);
+  await wait(15);
+  assert.equal(M.exprState().exprs[id].level, undefined, 'a tick alone writes nothing');
+  w.next();
   render();
   await until(() => M.exprState().exprs[id].level === 1);
   await until(() => calls.some(c => /Step 1/.test(c.prompt)));
@@ -284,13 +288,17 @@ await test('full lo habitual progression: level up → background prefetch (resp
   w = render();
   assert.equal(w.cur.id, id);
   assert.equal(w.item.phase, 'graded');
-  // Flip to not-used → levelUp falls back to keeping level 0, days becomes 1 (tomorrow).
+  // Undo comes back unticked (下一题 again must not raise it twice); flipping to not-used keeps it off and it cannot be ticked.
+  assert.equal(w.item.levelPick, false, 'undo: back on the graded item with the tick off');
   w.flip();
   w = render();
   assert.equal(w.item.days, 1);
-  w.levelUp();
+  assert.equal(w.item.levelPick, false, 'flip to not used: the tick resets');
+  w.toggleLevel(); w = render();
+  assert.equal(w.item.levelPick, false, 'not qualified: cannot tick');
+  w.next();
   await wait(25);
-  assert.equal(M.exprState().exprs[id].level, undefined, 'not used: levelUp cannot advance level');
+  assert.equal(M.exprState().exprs[id].level, undefined, 'not used: 下一题 cannot advance level');
   // Now simulate advancing directly to level 1 and check 3 days later hits prefetched step 1 scene.
   M.setExprWriteMix(true);
   await M.setExprLevel(id, 1);

@@ -29,7 +29,8 @@ import { isPictureId } from '../utils/picture/ids';
 import { hasListenFace, leaveAction } from '../utils/listenFocusUi';
 import { useListenCard } from '../hooks/useListenCard';
 import { useTakeOutUndo } from '../hooks/useTakeOutUndo';
-import { useExprItem, type StepUndo } from '../hooks/useExprWrite';
+import { canRetry, firstDone, useExprItem, type StepUndo } from '../hooks/useExprWrite';
+import { exprKeyAction } from '../utils/exprWrite/keys';
 import { ExprStepUndoBar, ExprWriteBody, ExprWriteFooter } from './ExprWriteParts';
 import { exprDeferKey, exprDueQueue, exprLangOf, exprMixActive, exprStoreReadable, interleaveReview, type MixedItem } from '../utils/exprWrite/mixQueue';
 import { cueMeaning } from '../utils/exprWrite/scene';
@@ -150,7 +151,7 @@ const ReviewSession: React.FC<{
   // Deferring un-graded items on skip / quit / unmount (cards & expressions share the same store via `expr:` prefix).
   const deferNow = () => {
     if (isExpr && curExpr) {
-      if (exprCtrl.item?.phase !== 'graded') deferCard(exprDeferKey(curExpr.id));
+      if (!firstDone(exprCtrl.item)) deferCard(exprDeferKey(curExpr.id)); // a graded first answer is done, whatever its extra try did
       return;
     }
     const act = leaveAction({ card: !!card && !done, grade: listenFace ? lc.state() : null, repeated: !!card && repeats.current.has(card.id) });
@@ -257,8 +258,8 @@ const ReviewSession: React.FC<{
   };
 
   // Expression actions inside mixed review (shared with standalone ExprWriteSession).
-  const exprAdvance = (wantUp: boolean) => {
-    const u = exprCtrl.commit(wantUp, idx);
+  const exprAdvance = () => {
+    const u = exprCtrl.commit(idx);
     setStepUndo(u);
     next();
   };
@@ -271,11 +272,21 @@ const ReviewSession: React.FC<{
     exprCtrl.undoCommit(u);
   };
   const onExprAnswer = (s: string) => { if (s) setStepUndo(null); exprCtrl.setAnswer(s); };
-  const onExprKey = (ev: React.KeyboardEvent) => {
-    if (ev.key !== 'Enter' || ev.shiftKey || ev.nativeEvent.isComposing) return;
-    const tag = (ev.target as HTMLElement).tagName;
-    if (exprCtrl.item?.phase === 'graded') { if (tag !== 'BUTTON') { ev.preventDefault(); exprAdvance(false); } return; }
-    if (tag === 'TEXTAREA') { ev.preventDefault(); exprCtrl.submit(); }
+  // Keys while an expression is showing (window capture, before anything else): one decision in keys.ts.
+  // true = handled here; false = let it go on (Esc with nothing to close → quit; a pick card / follow-up box closes itself).
+  const onExprKey = (ev: KeyboardEvent): boolean => {
+    const it = exprCtrl.item;
+    const act = exprKeyAction(ev, {
+      phase: it?.phase ?? null, retry: it?.phase === 'graded' ? it.retry?.phase ?? null : null,
+      canRetry: canRetry(it), askOpen: !!rootRef.current?.querySelector('[data-ew-ask]'),
+    });
+    if (!act || act === 'quit' || act === 'closeAsk') return false;
+    if (act === 'next') exprAdvance();
+    else if (act === 'submit') exprCtrl.submit();
+    else if (act === 'submitRetry') exprCtrl.submitRetry();
+    else if (act === 'retry') exprCtrl.startRetry();
+    else if (act === 'leaveRetry') exprCtrl.leaveRetry();
+    return true;
   };
 
   const again = () => {
@@ -303,7 +314,7 @@ const ReviewSession: React.FC<{
   useEffect(() => setPeek(false), [curItem?.id, idx]);
   useReviewKeys({
     rootRef, blankEmptyRef, quit, done, defOpen, closeDef, front0, grading, suggest, grade,
-    turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, isExpr, playWord, maskId,
+    turn, playCard, toggleLoop, master, canMaster, fastPass, remove, canRemove, isWord, isExpr, playWord, maskId, exprKey: onExprKey,
     listen: listenFace && ready ? { pick: lc.pick, flip: lc.flip, again: lc.playAll, next: listenNext, flipped: lc.flipped } : null,
   });
 
@@ -336,10 +347,10 @@ const ReviewSession: React.FC<{
         </div>
       )}
 
-      <section className={`relative ${plainFrame && !(!done && !isExpr && reviewPic) ? 'flex-1' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={plainFrame && !(!done && !isExpr && reviewPic) ? undefined : { flex: listenFace ? '72 1 0' : isWord && turned ? '55 1 0' : '40 1 0' }}>
+      <section className={`relative ${plainFrame && !(!done && !isExpr && reviewPic) ? 'flex-1 min-h-0' : '-mt-6 min-h-[340px] rounded-t-3xl'} bg-page flex flex-col`} style={plainFrame && !(!done && !isExpr && reviewPic) ? undefined : { flex: listenFace ? '72 1 0' : isWord && turned ? '55 1 0' : '40 1 0' }}>
         {!done && <ReviewProgress idx={idx} total={queue.length} kindLabel={kindLabel} videoName={isExpr ? undefined : card?.videoName} />}
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 lg:px-24 py-5 flex flex-col" onKeyDown={isExpr ? onExprKey : undefined}>
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 lg:px-24 py-5 flex flex-col">
           <div className={`${isExpr ? 'mt-[3vh] max-w-xl' : 'mt-[5vh] max-w-4xl'} w-full mx-auto flex flex-col items-center gap-6 text-center`}>
             {stepUndo && !isExpr && <ExprStepUndoBar undo={stepUndo} onUndo={exprUndoStep} className="self-center" />}
             {done ? (
@@ -351,7 +362,8 @@ const ReviewSession: React.FC<{
             ) : isExpr && eIt ? (
               <>
                 {stepUndo && <ExprStepUndoBar undo={stepUndo} onUndo={exprUndoStep} className="self-start" />}
-                <ExprWriteBody it={eIt} cue={exprCue} onAnswer={onExprAnswer} onHint={exprCtrl.showHint} onFlip={exprCtrl.flip} />
+                <ExprWriteBody it={eIt} cue={exprCue} onAnswer={onExprAnswer} onHint={exprCtrl.showHint} onFlip={exprCtrl.flip}
+                  onRetry={exprCtrl.startRetry} onRetryAnswer={exprCtrl.setRetryAnswer} />
               </>
             ) : missing ? (
               <ReviewMissing videoName={card!.videoName} onRelink={() => { relink().catch(console.error); }} onSkip={skip} />
@@ -406,8 +418,9 @@ const ReviewSession: React.FC<{
               <ExprWriteFooter
                 it={eIt}
                 onText={s => onExprAnswer(eIt.answer.trim() ? `${eIt.answer.trim()} ${s}` : s)}
-                onSkip={skip} onSubmit={exprCtrl.submit} onAgain={exprCtrl.again}
-                onNext={() => exprAdvance(false)} onLevelUp={() => exprAdvance(true)}
+                onSkip={skip} onSubmit={exprCtrl.submit} onNext={exprAdvance} onToggleLevel={exprCtrl.toggleLevel}
+                onRetry={exprCtrl.startRetry} onLeaveRetry={exprCtrl.leaveRetry} onSubmitRetry={exprCtrl.submitRetry}
+                onRetryText={s => exprCtrl.setRetryAnswer(eIt.retry?.answer.trim() ? `${eIt.retry.answer.trim()} ${s}` : s)}
               />
             </div>
           </footer>

@@ -1,5 +1,5 @@
 /** @type {import('tailwindcss').Config} */
-// "Cinema": light ground, white sheets, near-black type, one vermilion accent. Nothing else.
+// "Cinema": light ground, white sheets, near-black type, one vermilion accent; the writing feedback alone adds five semantic tones.
 export default {
   darkMode: 'class', // utils/theme.ts puts `dark` on <html>
   content: ['./index.html', './*.tsx', './components/**/*.tsx', './hooks/**/*.{ts,tsx}', './utils/**/*.ts', './pro/**/*.{ts,tsx}', './mobile/**/*.{html,ts,tsx}'],
@@ -19,6 +19,13 @@ export default {
         accent: 'rgb(var(--c-accent) / <alpha-value>)', // the one colour: caret, current word, wrong word, primary action
         'accent-soft': 'rgb(var(--c-accent-soft) / <alpha-value>)',
         'accent-ink': 'rgb(var(--c-accent-ink) / <alpha-value>)', // readable text on bg-accent-soft
+        // Feedback semantics, only for the writing teacher's notes (docs/theme.md): green ok, red must change,
+        // orange off the task, blue optional polish, purple worth learning; each with a soft fill.
+        ok: 'rgb(var(--c-ok) / <alpha-value>)', 'ok-soft': 'rgb(var(--c-ok-soft) / <alpha-value>)',
+        bad: 'rgb(var(--c-bad) / <alpha-value>)', 'bad-soft': 'rgb(var(--c-bad-soft) / <alpha-value>)',
+        warn: 'rgb(var(--c-warn) / <alpha-value>)', 'warn-soft': 'rgb(var(--c-warn-soft) / <alpha-value>)',
+        polish: 'rgb(var(--c-polish) / <alpha-value>)', 'polish-soft': 'rgb(var(--c-polish-soft) / <alpha-value>)',
+        learn: 'rgb(var(--c-learn) / <alpha-value>)', 'learn-soft': 'rgb(var(--c-learn-soft) / <alpha-value>)',
       },
       fontFamily: {
         sans: ['"Instrument Sans"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
